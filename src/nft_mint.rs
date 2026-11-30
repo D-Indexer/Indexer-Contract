@@ -1,7 +1,7 @@
 use soroban_sdk::{Address, Env, String, Vec};
 
-use crate::access_control::require_owner;
-use crate::constants::{DEFAULT_CONTENT_SCHEMA, MAX_PORTFOLIOS_PER_OWNER};
+use crate::access_control::{require_admin, require_owner};
+use crate::constants::MAX_UPDATE_INTERVAL_LEDGERS;
 use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
@@ -44,8 +44,7 @@ pub fn plan_mint_portfolio(
     validation::require_valid_template_id(template_id)?;
     validation::require_valid_ipfs_cid(ipfs_cid)?;
     storage::get_template(env, template_id).ok_or(ContractError::TemplateNotFound)?;
-    require_template_allowed(env, template_id, owner)?;
-    require_schema_supported(env, template_id, content_schema)?;
+    royalties::charge_on_switch(env, owner, template_id)?;
 
     Ok(MintPortfolioPlan {
         nft: PortfolioNFT {
@@ -73,6 +72,8 @@ pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
         }
     }
     storage::set_user_template(env, owner, template_id);
+    // Mint isn't rate-limited, but it starts the owner's update interval.
+    storage::set_last_update(env, owner, storage::get_min_update_interval(env));
     events::portfolio_minted(env, owner, template_id, ipfs_cid);
     Ok(())
 }

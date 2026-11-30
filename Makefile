@@ -23,6 +23,9 @@ help:
 	@echo "  check         Run local pre-PR gates"
 	@echo "  docker-build  Build optimized WASM in the pinned container -> $(DOCKER_WASM)"
 	@echo "  clean         Remove Cargo build artifacts"
+	@echo "  dev           Start a local network, deploy and seed DEV_USERS (default 25) users"
+	@echo "  dev-verify    Verify the seeded local state through reads"
+	@echo "  dev-down      Stop the local network and remove deployments/local.json"
 
 fmt:
 	cargo fmt
@@ -34,10 +37,10 @@ cargo-check:
 	cargo check --locked
 
 clippy:
-	cargo clippy --all-targets --locked -- -D warnings
+	cargo clippy --workspace --all-targets --locked -- -D warnings
 
 test:
-	cargo test --locked
+	cargo test --workspace --locked
 
 # soroban-sdk >= 26 only builds wasm through the Stellar CLI.
 build-wasm:
@@ -75,6 +78,9 @@ events-schema:
 events-schema-check:
 	python3 scripts/events_schema.py --check
 
+preflight-test:
+	./scripts/tests/test-mainnet-preflight.sh
+
 snapshot-list:
 	@find test_snapshots -type f | sort
 
@@ -101,3 +107,12 @@ docker-build:
 
 clean:
 	cargo clean
+
+dev:
+	./scripts/dev.sh up
+
+dev-verify:
+	./scripts/dev.sh verify
+
+dev-down:
+	./scripts/dev.sh down
