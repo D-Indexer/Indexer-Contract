@@ -7,6 +7,7 @@
 |---|---|---|---|
 | `Initialized` | instance | `bool` | 1 |
 | `AdminList` | instance | `Vec<Address>` | `MAX_ADMINS` = 10 |
+| `MinUpdateInterval` | instance | `u32` (unset = 12) | 1 |
 | `Template(u32)` | persistent | `Template` | `MAX_TEMPLATES` = 256 |
 | `TemplateCount` | persistent | `u32` | 1 |
 | `TemplatePage(u32)` | persistent | `Vec<u32>` (≤ 32 IDs) | 8 pages |
