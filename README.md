@@ -287,6 +287,7 @@ that changes `src/events.rs` must update it.
 |---|---|
 | `src/lib.rs` | Public contract interface; delegates to the modules below |
 | `src/identity_map.rs`, `template_registry.rs`, `nft_mint.rs` | Folder names, templates, portfolios |
+| `src/royalties.rs` | Paid templates: price config and designer/treasury split |
 | `src/access_control.rs` | Admin and owner auth checks |
 | `src/storage.rs`, `src/constants.rs` | All ledger I/O, TTL policy, limits |
 | `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |
