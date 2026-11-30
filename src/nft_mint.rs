@@ -1,4 +1,4 @@
-use soroban_sdk::{Address, Env, String};
+use soroban_sdk::{Address, Env, String, Vec};
 
 use crate::access_control::{require_admin, require_owner};
 use crate::constants::MAX_UPDATE_INTERVAL_LEDGERS;
@@ -6,6 +6,7 @@ use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
 use crate::storage;
+use crate::template_registry::{require_schema_supported, require_template_allowed};
 use crate::types::PortfolioNFT;
 use crate::validation;
 
@@ -33,6 +34,11 @@ pub fn plan_mint_portfolio(
     // Prevent double-mint (single read, also refreshes the entry's TTL)
     if storage::load_portfolio(env, owner).is_some() {
         return Err(ContractError::PortfolioAlreadyMinted);
+    }
+    // Slot 0 is always available, so extra slots get one less than the cap.
+    let mut extra_slots = storage::get_extra_slots(env, owner);
+    if slot != 0 && extra_slots.len() >= MAX_PORTFOLIOS_PER_OWNER - 1 {
+        return Err(ContractError::PortfolioLimitReached);
     }
 
     validation::require_valid_template_id(template_id)?;
