@@ -63,7 +63,7 @@ make build-optimized      # stellar contract build --optimize -> target/stellar/
 make wasm-hash            # sha256 = the on-chain wasm hash
 
 # Test
-make test                 # cargo test (61 unit tests, Soroban testutils)
+make test                 # cargo test (unit tests + previous-release upgrade harness)
 make check                # fmt-check, cargo check, clippy -D warnings, tests, wasm build, script syntax
 
 # Deploy to testnet (creates and Friendbot-funds the `folder-deployer` identity if needed,
@@ -144,10 +144,7 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `cancel_recovery` | `owner: Address` | `owner` | `rec_cancel` | 2, 35 |
 | `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
 | `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6 |
-| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5) |
-| `set_treasury` | `admin: Address, treasury: Address` | `admin` (must be an admin) | `treas_set` | 2, 7 |
-| `set_template_price` | `admin: Address, template_id: u32, price: TemplatePrice` | `admin` (must be an admin) | `tmpl_price` | 2, 7, 17, 6, `InvalidRoyaltyShare` (20), `InvalidPrice` (21) |
-| `remove_template_price` | `admin: Address, template_id: u32` | `admin` (must be an admin) | `tmpl_price` | 2, 7, 17 |
+| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
 
 Notes:
 
@@ -206,6 +203,7 @@ Notes:
 | Function | Arguments | Returns | Errors |
 |---|---|---|---|
 | `get_admins` | — | `Vec<Address>` (empty before `initialize`) | — |
+| `get_admin_log` | `start: u32, limit: u32` | `Vec<AdminLogEntry { seq, actor, action, subject, ledger }>`: the last `ADMIN_LOG_SIZE` (50) admin actions (`init`, `add_admin`, `rm_admin`, `reg_tmpl`) in chronological order; `start` is the offset from the oldest retained entry | — |
 | `get_folder` | `folder_name: String` | owner `Address` | `FolderNotFound` (4) |
 | `get_identity` | `owner: Address` | Folder name `String` | `FolderNotFound` (4) |
 | `get_template` | `template_id: u32` | `Template { template_id, metadata_uri, creator }` | `InvalidTemplateID` (17), `TemplateNotFound` (6) |
@@ -221,6 +219,7 @@ Notes:
 | `get_guardians` | `owner: Address` | `Option<GuardianConfig { guardians, threshold }>` | — |
 | `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_ledger }>` | — |
 | `get_user_template` | `owner: Address` | `Option<u32>` | — |
+| `get_min_update_interval` | — | `u32` ledgers between updates per owner (0 = no limit) | — |
 | `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at }` | `PortfolioNotFound` (5) |
 | `verify_portfolio` | `owner: Address` | `bool`: whether the owner has a portfolio | — |
 | `get_portfolio_by_folder` | `folder_name: String` | `PortfolioNFT` for the Folder's owner | `InvalidFolderName` (9), `FolderNotFound` (4), `PortfolioNotFound` (5) |
