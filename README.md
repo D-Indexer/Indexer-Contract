@@ -152,6 +152,8 @@ extends the instance TTL. Reads have no signer and emit nothing.
 Notes:
 
 - `mint_portfolio` requires a claimed Folder name and also sets the owner's selected template.
+- `claim_and_mint` is the one-transaction onboarding path: it runs every check of `claim_folder`
+  and `mint_portfolio` before writing anything, so a failure leaves no partial state.
 - `set_user_template` also updates `template_id` on an existing portfolio.
 - **Front-running and commit-reveal.** `claim_folder` puts the name in the pending transaction,
   so an observer can submit the same claim with a higher fee and take it. For names worth
@@ -226,6 +228,7 @@ Notes:
 | `get_user_template` | `owner: Address` | `Option<u32>` | — |
 | `get_min_update_interval` | — | `u32` ledgers between updates per owner (0 = no limit) | — |
 | `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at }` | `PortfolioNotFound` (5) |
+| `get_portfolio_history` | `owner: Address` | `Vec<CidEntry { cid, at }>`: the last 10 CIDs with ledger timestamps, oldest first (empty if never minted) | — |
 | `verify_portfolio` | `owner: Address` | `bool`: whether the owner has a portfolio | — |
 | `get_portfolio_by_folder` | `folder_name: String` | `PortfolioNFT` for the Folder's owner | `InvalidFolderName` (9), `FolderNotFound` (4), `PortfolioNotFound` (5) |
 | `verify_folder` | `folder_name: String` | `bool`: whether the Folder resolves to a portfolio | `InvalidFolderName` (9), `FolderNotFound` (4) |

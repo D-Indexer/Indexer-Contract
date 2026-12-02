@@ -12,6 +12,8 @@
 
 Tests assert the exact signer for every write and check that writes fail when nobody has signed
 (`test_each_write_requires_the_right_signer`, `test_writes_fail_without_signature`).
+`claim_and_mint` takes exactly one `owner` signature, which also covers the claim fee transfer
+(`onboarding::claim_and_mint_requires_exactly_one_owner_signature`).
 
 ## State invariants
 

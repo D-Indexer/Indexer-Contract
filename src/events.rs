@@ -272,11 +272,18 @@ pub fn withdrawn(env: &Env, admin: &Address, token: &Address, to: &Address, amou
     .publish(env);
 }
 
-pub fn portfolio_minted(env: &Env, owner: &Address, template_id: u32, ipfs_cid: &String) {
+pub fn portfolio_minted(
+    env: &Env,
+    owner: &Address,
+    template_id: u32,
+    ipfs_cid: &String,
+    token_id: u64,
+) {
     PortfolioMinted {
         owner: owner.clone(),
         template_id,
         ipfs_cid: ipfs_cid.clone(),
+        token_id,
     }
     .publish(env);
     PortfolioMintedByOwner {
