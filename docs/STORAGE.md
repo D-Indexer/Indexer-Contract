@@ -97,6 +97,7 @@ Constants are in [`src/constants.rs`](../src/constants.rs). One day is about 17,
 `env.deployer().update_current_contract_wasm`. It replaces the contract **code** only:
 
 - Instance storage (`Initialized`, `AdminList`) and every persistent entry (`Template`,
+  `TemplateHash`,
   `TemplateList`, `FolderOwner`, `OwnerFolder`, `UserTemplate`, `Portfolio`) are preserved
   unchanged. No migration step is needed for a code-only upgrade.
 - The admin list is read from storage, so the same admins keep control after the upgrade.

@@ -77,6 +77,12 @@ pub struct TemplateRegistered {
     pub seq: u64,
 }
 
+#[contractevent(topics = ["tmpl_hash"], data_format = "vec")]
+pub struct TemplateHashRegistered {
+    pub template_id: u32,
+    pub content_sha256: BytesN<32>,
+}
+
 #[contractevent(topics = ["tmpl_set"], data_format = "vec")]
 pub struct TemplateAssigned {
     pub owner: Address,
@@ -293,6 +299,14 @@ pub fn template_registered(env: &Env, template_id: u32, metadata_uri: &String, c
             seq,
         },
     );
+}
+
+pub fn template_hash_registered(env: &Env, template_id: u32, content_sha256: &BytesN<32>) {
+    TemplateHashRegistered {
+        template_id,
+        content_sha256: content_sha256.clone(),
+    }
+    .publish(env);
 }
 
 pub fn template_assigned(env: &Env, owner: &Address, template_id: u32) {
