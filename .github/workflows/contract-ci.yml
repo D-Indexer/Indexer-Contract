@@ -49,10 +49,10 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy (warnings denied)
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Tests
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       - name: Shell script syntax and shellcheck
         run: |
@@ -110,6 +110,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Install pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show active-toolchain
@@ -145,6 +146,9 @@ jobs:
             echo "$META"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify recorded testnet deployment
+        run: make verify-deployment NETWORK=testnet
 
       - name: Report wasm hash
         run: |

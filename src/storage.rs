@@ -1,4 +1,4 @@
-use soroban_sdk::{Address, Env, String, Vec};
+use soroban_sdk::{Address, Env, String, Symbol, Vec};
 
 use crate::constants::{
     CLAIM_COMMIT_TTL, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
@@ -83,7 +83,6 @@ pub fn get_admins(env: &Env) -> Vec<Address> {
         if let Some(admin) = env.storage().instance().get(&DataKey::AdminIndex(i)) {
             admins.push_back(admin);
         }
-        i += 1;
     }
     admins
 }
@@ -224,6 +223,54 @@ pub fn next_admin_change_id(env: &Env) -> u32 {
     id
 }
 
+// ── Admin Log ─────────────────────────────────────────────────────────────────
+
+fn admin_log_head(env: &Env) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::AdminLogHead)
+        .unwrap_or(0)
+}
+
+/// Appends an entry to the admin log ring buffer. Writes exactly one slot and
+/// the head counter, so the cost is O(1) regardless of log size.
+pub fn append_admin_log(env: &Env, actor: &Address, action: Symbol, subject: AdminSubject) {
+    let seq = admin_log_head(env);
+    let slot_key = DataKey::AdminLog(seq % ADMIN_LOG_SIZE);
+    let entry = AdminLogEntry {
+        seq,
+        actor: actor.clone(),
+        action,
+        subject,
+        ledger: env.ledger().sequence(),
+    };
+    env.storage().persistent().set(&slot_key, &entry);
+    extend_persistent(env, &slot_key);
+    env.storage()
+        .persistent()
+        .set(&DataKey::AdminLogHead, &(seq + 1));
+    extend_persistent(env, &DataKey::AdminLogHead);
+}
+
+/// Returns retained admin log entries in chronological order. `start` is the
+/// offset from the oldest retained entry; at most `ADMIN_LOG_SIZE` entries are
+/// returned.
+pub fn get_admin_log(env: &Env, start: u32, limit: u32) -> Vec<AdminLogEntry> {
+    let head = admin_log_head(env);
+    let retained = head.min(ADMIN_LOG_SIZE);
+    let oldest = head - retained;
+    let mut out = Vec::new(env);
+    let mut i = start;
+    while i < retained && out.len() < limit.min(ADMIN_LOG_SIZE) {
+        let key = DataKey::AdminLog((oldest + i) % ADMIN_LOG_SIZE);
+        if let Some(entry) = env.storage().persistent().get(&key) {
+            out.push_back(entry);
+        }
+        i += 1;
+    }
+    out
+}
+
 // ── Identity Map ──────────────────────────────────────────────────────────────
 
 /// Hashed key for a Folder name. `sha256` output is a fixed 32 bytes, so the
@@ -313,9 +360,25 @@ pub fn save_template_with_list(env: &Env, template: &Template, mut list: Vec<u32
         list.push_back(id);
         env.storage()
             .persistent()
-            .set(&DataKey::TemplateList, &list);
+            .set(&page_key, &list.slice(start..end));
+        extend_persistent(env, &page_key);
+        start = end;
     }
-    extend_persistent(env, &DataKey::TemplateList);
+    env.storage()
+        .persistent()
+        .set(&DataKey::TemplateCount, &count);
+    extend_persistent(env, &DataKey::TemplateCount);
+    env.storage().persistent().remove(&DataKey::TemplateList);
+    count
+}
+
+/// Number of registered templates, read from the counter or, before
+/// migration, from the legacy list.
+pub fn get_template_count(env: &Env) -> u32 {
+    match get_template_count_entry(env) {
+        Some(count) => count,
+        None => get_legacy_template_list(env).map_or(0, |list| list.len()),
+    }
 }
 
 /// Read-only getter: does not extend the TTL (see `get_folder_owner`).

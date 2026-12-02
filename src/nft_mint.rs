@@ -1,11 +1,13 @@
 use soroban_sdk::{Address, Env, String, Vec};
 
 use crate::access_control::{require_admin, require_owner};
+use crate::constants::MAX_UPDATE_INTERVAL_LEDGERS;
 use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
 use crate::storage;
-use crate::types::{CidEntry, PortfolioNFT};
+use crate::template_registry::{require_schema_supported, require_template_allowed};
+use crate::types::PortfolioNFT;
 use crate::validation;
 
 /// Validated, side-effect-free description of a portfolio mint.
@@ -67,11 +69,16 @@ fn check_mint(
     if storage::load_portfolio(env, owner).is_some() {
         return Err(ContractError::PortfolioAlreadyMinted);
     }
+    // Slot 0 is always available, so extra slots get one less than the cap.
+    let mut extra_slots = storage::get_extra_slots(env, owner);
+    if slot != 0 && extra_slots.len() >= MAX_PORTFOLIOS_PER_OWNER - 1 {
+        return Err(ContractError::PortfolioLimitReached);
+    }
+
     validation::require_valid_template_id(template_id)?;
     validation::require_valid_ipfs_cid(ipfs_cid)?;
     storage::get_template(env, template_id).ok_or(ContractError::TemplateNotFound)?;
-    Ok(())
-}
+    royalties::charge_on_switch(env, owner, template_id)?;
 
     Ok(MintPortfolioPlan {
         nft: PortfolioNFT {
@@ -99,8 +106,10 @@ pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
         }
     }
     storage::set_user_template(env, owner, template_id);
-    let token_id = storage::assign_token_id(env, owner);
-    events::portfolio_minted(env, owner, template_id, ipfs_cid, token_id);
+    // Mint isn't rate-limited, but it starts the owner's update interval.
+    storage::set_last_update(env, owner, storage::get_min_update_interval(env));
+    events::portfolio_minted(env, owner, template_id, ipfs_cid);
+    Ok(())
 }
 
 pub fn mint_portfolio(
