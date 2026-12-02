@@ -27,6 +27,7 @@ mod storage;
 mod template_registry;
 mod types;
 mod validation;
+mod validation_core;
 
 #[cfg(test)]
 mod test;
@@ -66,6 +67,12 @@ impl FolderContract {
         storage::save_admins(&env, &admins);
         storage::set_initialized(&env);
         storage::extend_instance(&env);
+        storage::append_admin_log(
+            &env,
+            &admin,
+            symbol_short!("init"),
+            AdminSubject::Address(admin.clone()),
+        );
         events::contract_initialized(&env, &admin);
         Ok(())
     }
@@ -372,12 +379,31 @@ impl FolderContract {
         template_registry::register_template(&env, &admin, template_id, &metadata_uri)
     }
 
+    /// Registers a batch of `(template_id, metadata_uri)` items atomically.
+    pub fn register_templates(
+        env: Env,
+        admin: Address,
+        items: Vec<(u32, String)>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        template_registry::register_templates(&env, &admin, &items)
+    }
+
     pub fn get_template(env: Env, template_id: u32) -> Result<Template, ContractError> {
         template_registry::get_template(&env, template_id)
     }
 
+    pub fn get_template_hash(env: Env, template_id: u32) -> Option<BytesN<32>> {
+        storage::get_template_hash(&env, template_id)
+    }
+
     pub fn list_templates(env: Env) -> Vec<u32> {
         template_registry::list_templates(&env)
+    }
+
+    /// Returns up to 25 templates starting at the given index in registration order.
+    pub fn list_templates_page(env: Env, start: u32, limit: u32) -> Vec<Template> {
+        template_registry::list_templates_page(&env, start, limit)
     }
 
     pub fn set_user_template(
@@ -450,6 +476,21 @@ impl FolderContract {
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         nft_mint::update_portfolio(&env, &owner, &ipfs_cid)
+    }
+
+    /// Sets the minimum number of ledgers between portfolio updates per owner
+    /// (0 disables the limit, max `MAX_UPDATE_INTERVAL_LEDGERS`).
+    pub fn set_min_update_interval(
+        env: Env,
+        admin: Address,
+        ledgers: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::set_min_update_interval(&env, &admin, ledgers)
+    }
+
+    pub fn get_min_update_interval(env: Env) -> u32 {
+        storage::get_min_update_interval(&env)
     }
 
     pub fn get_portfolio(env: Env, owner: Address) -> Result<PortfolioNFT, ContractError> {

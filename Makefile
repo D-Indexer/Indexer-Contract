@@ -15,6 +15,7 @@ help:
 	@echo "  build-wasm    Build release WASM with Stellar CLI (unoptimized)"
 	@echo "  build-optimized Build optimized WASM with Stellar CLI -> $(OPTIMIZED_WASM)"
 	@echo "  wasm-hash     Print the sha256 (on-chain wasm hash) of the optimized WASM"
+	@echo "  verify-deployment Verify a deployment's source commit and wasm hash (NETWORK=testnet)"
 	@echo "  script-check  Validate scripts and errors.json drift"
 	@echo "  errors-json   Regenerate errors.json from src/errors.rs"
 	@echo "  sdk-compat    SDK upgrade compatibility report vs origin/main"
@@ -23,6 +24,9 @@ help:
 	@echo "  check         Run local pre-PR gates"
 	@echo "  docker-build  Build optimized WASM in the pinned container -> $(DOCKER_WASM)"
 	@echo "  clean         Remove Cargo build artifacts"
+	@echo "  dev           Start a local network, deploy and seed DEV_USERS (default 25) users"
+	@echo "  dev-verify    Verify the seeded local state through reads"
+	@echo "  dev-down      Stop the local network and remove deployments/local.json"
 
 fmt:
 	cargo fmt
@@ -34,10 +38,10 @@ cargo-check:
 	cargo check --locked
 
 clippy:
-	cargo clippy --all-targets --locked -- -D warnings
+	cargo clippy --workspace --all-targets --locked -- -D warnings
 
 test:
-	cargo test --locked
+	cargo test --workspace --locked
 
 # soroban-sdk >= 26 only builds wasm through the Stellar CLI.
 build-wasm:
@@ -57,6 +61,9 @@ optimize-wasm: build-optimized
 wasm-hash: build-optimized
 	@sha256sum $(OPTIMIZED_WASM) | cut -d' ' -f1
 
+verify-deployment:
+	@./scripts/verify-deployment.sh "$(NETWORK)"
+
 script-check:
 	@for f in scripts/*.sh; do bash -n "$$f" || exit 1; done
 	./scripts/test_smoke_guard.sh
@@ -74,6 +81,9 @@ events-schema:
 
 events-schema-check:
 	python3 scripts/events_schema.py --check
+
+preflight-test:
+	./scripts/tests/test-mainnet-preflight.sh
 
 snapshot-list:
 	@find test_snapshots -type f | sort
@@ -101,3 +111,12 @@ docker-build:
 
 clean:
 	cargo clean
+
+dev:
+	./scripts/dev.sh up
+
+dev-verify:
+	./scripts/dev.sh verify
+
+dev-down:
+	./scripts/dev.sh down

@@ -3,16 +3,17 @@ extern crate std;
 
 use soroban_sdk::{
     testutils::{
-        storage::{Instance as _, Persistent as _},
+        storage::{Instance as _, Persistent as _, Temporary as _},
         Address as _, AuthorizedFunction, Events as _, Ledger as _,
     },
-    Address, Env, Event as _, IntoVal, String, Val, Vec,
+    Address, BytesN, Env, Event as _, IntoVal, String, Val, Vec,
 };
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::xdr::ToXdr;
 
 use crate::constants::{
-    DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, MAX_ADMINS, MAX_TEMPLATES,
+    DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, MAX_ADMINS,
+    MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS, MIN_UPDATE_INTERVAL_LEDGERS,
     PERSISTENT_BUMP_AMOUNT,
 };use crate::errors::ContractError;
 use crate::events::{AdminAdded, AdminRemoved, ContractInitialized, TemplateRegistered};
@@ -91,7 +92,14 @@ impl TestEnv {
     }
 }
 
-type AdminChangeResult = Result<(), Result<ContractError, soroban_sdk::InvokeError>>;
+/// Moves the ledger past the default portfolio update interval.
+fn skip_update_interval(env: &Env) {
+    advance_ledgers(env, MIN_UPDATE_INTERVAL_LEDGERS);
+}
+
+fn advance_ledgers(env: &Env, ledgers: u32) {
+    env.ledger().with_mut(|li| li.sequence_number += ledgers);
+}
 
 fn uninitialized_env() -> TestEnv {
     let env = Env::default();
@@ -622,6 +630,35 @@ fn test_register_and_get_template() {
 }
 
 #[test]
+fn test_template_hash_registration_and_lookup() {
+    let t = TestEnv::new();
+    let uri = template_uri(&t.env);
+    let digest = BytesN::from_array(&t.env, &[42; 32]);
+
+    t.client()
+        .register_template_with_hash(&t.admin, &1, &uri, &digest);
+
+    assert_eq!(t.client().get_template_hash(&1), Some(digest.clone()));
+    assert_eq!(t.client().get_template_hash(&2), None);
+    assert_eq!(
+        t.env.events().all().filter_by_contract(&t.contract_id),
+        [
+            TemplateRegistered {
+                template_id: 1,
+                metadata_uri: uri,
+                creator: t.admin.clone(),
+            }
+            .to_xdr(&t.env, &t.contract_id),
+            TemplateHashRegistered {
+                template_id: 1,
+                content_sha256: digest,
+            }
+            .to_xdr(&t.env, &t.contract_id),
+        ]
+    );
+}
+
+#[test]
 fn test_get_missing_template_rejected() {
     let t = TestEnv::new();
 
@@ -701,6 +738,46 @@ fn test_list_templates() {
 }
 
 #[test]
+fn test_list_templates_page_covers_registry_without_overlap() {
+    let t = TestEnv::new();
+    let uri = String::from_str(
+        &t.env,
+        "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety",
+    );
+    for id in 1..=60 {
+        t.client().register_template(&t.admin, &id, &uri);
+    }
+
+    let first = t.client().list_templates_page(&0, &25);
+    let second = t.client().list_templates_page(&25, &25);
+    let third = t.client().list_templates_page(&50, &25);
+
+    assert_eq!(first.len(), 25);
+    assert_eq!(second.len(), 25);
+    assert_eq!(third.len(), 10);
+    for (offset, template) in first.iter().chain(second.iter()).chain(third.iter()).enumerate() {
+        assert_eq!(template.template_id, offset as u32 + 1);
+    }
+}
+
+#[test]
+fn test_list_templates_page_boundaries_and_limits() {
+    let t = TestEnv::new();
+    let uri = String::from_str(
+        &t.env,
+        "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety",
+    );
+    for id in 1..=3 {
+        t.client().register_template(&t.admin, &id, &uri);
+    }
+
+    assert_eq!(t.client().list_templates_page(&3, &1).len(), 0);
+    assert_eq!(t.client().list_templates_page(&4, &1).len(), 0);
+    assert_eq!(t.client().list_templates_page(&0, &0).len(), 0);
+    assert_eq!(t.client().list_templates_page(&0, &u32::MAX).len(), 3);
+}
+
+#[test]
 fn test_mint_and_get_portfolio() {
     let t = TestEnv::new();
     let user = Address::generate(&t.env);
@@ -766,6 +843,7 @@ fn test_update_portfolio() {
     t.client().register_template(&t.admin, &1u32, &uri);
     t.client().claim_folder(&user, &name);
     t.client().mint_portfolio(&user, &1u32, &cid1);
+    skip_update_interval(&t.env);
     t.client().update_portfolio(&user, &cid2);
 
     assert_eq!(t.client().get_portfolio(&user).ipfs_cid, cid2);
@@ -1629,6 +1707,7 @@ fn test_initialize_emits_event_and_exposes_admins() {
         t.env.events().all().filter_by_contract(&t.contract_id),
         [ContractInitialized {
             admin: t.admin.clone(),
+            seq: 1,
         }
         .to_xdr(&t.env, &t.contract_id)]
     );
@@ -1746,6 +1825,7 @@ fn test_template_registered_event_includes_creator() {
             template_id: 7,
             metadata_uri: uri,
             creator: t.admin.clone(),
+            seq: 2,
         }
         .to_xdr(&t.env, &t.contract_id)]
     );
@@ -1904,6 +1984,7 @@ fn test_cid_format_rules() {
     }
     for good in [VALID_CIDV0, VALID_CIDV1_RAW, VALID_CIDV1_DAG_PB] {
         let cid = String::from_str(&t.env, good);
+        skip_update_interval(&t.env);
         t.client().update_portfolio(&user, &cid);
         assert_eq!(t.client().get_portfolio(&user).ipfs_cid, cid);
     }
