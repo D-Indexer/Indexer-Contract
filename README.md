@@ -279,7 +279,7 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    `port_mint` is `[owner, template_id, ipfs_cid]`). Decode by position and ignore any trailing
    fields you don't know about: fields are only ever appended.
 4. **Apply.** Upsert by owner address: `folder_cl` → identity, `port_mint`/`port_upd` → portfolio
-   CID, `tmpl_set` → selected template *and* the portfolio's `template_id`, `tmpl_reg` → template
+   CID, `port_burn` → delete the portfolio, `tmpl_set` → selected template *and* the portfolio's `template_id`, `tmpl_reg` → template
    cache plus an IPFS fetch of `metadata_uri`. Timestamps and tx hashes come from the `getEvents`
    envelope (`ledger`, `ledgerClosedAt`, `txHash`).
 5. **Reconcile.** Use the read functions (`get_portfolio`, `get_identity`, `get_template`) to
