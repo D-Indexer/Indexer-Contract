@@ -1,4 +1,4 @@
-use soroban_sdk::{Address, Env, String, Vec};
+use soroban_sdk::{Address, Env, String, Symbol, Vec};
 
 use crate::constants::{
     CLAIM_COMMIT_TTL, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
@@ -127,18 +127,26 @@ pub fn add_admin_entry(env: &Env, address: &Address) -> bool {
 }
 
 fn insert_admin(env: &Env, address: &Address) {
-    let store = env.storage().instance();
+    let instance = env.storage().instance();
     let slot = raw_admin_count(env);
-    store.set(&DataKey::Admin(address.clone()), &slot);
-    store.set(&DataKey::AdminAt(slot), address);
-    store.set(&DataKey::AdminCount, &(slot + 1));
+    instance.set(&DataKey::Admin(address.clone()), &slot);
+    instance.set(&DataKey::AdminAt(slot), address);
+    instance.set(&DataKey::AdminCount, &(slot + 1));
 }
 
 /// Removes `address` from the admins. Returns `false` if it was not one.
 /// The last slot is moved into the freed one so `AdminAt` stays dense.
 pub fn remove_admin_entry(env: &Env, address: &Address) -> bool {
-    if !is_admin(env, address) {
+    migrate_admin_list(env);
+    let instance = env.storage().instance();
+    let Some(slot) = instance.get::<_, u32>(&DataKey::Admin(address.clone())) else {
         return false;
+    };
+    let last = raw_admin_count(env) - 1;
+    if slot != last {
+        let moved: Address = instance.get(&DataKey::AdminAt(last)).unwrap();
+        instance.set(&DataKey::AdminAt(slot), &moved);
+        instance.set(&DataKey::Admin(moved), &slot);
     }
     let count = admin_count(env);
     let instance = env.storage().instance();
@@ -179,7 +187,9 @@ fn migrate_admin_list(env: &Env) {
         // Remove first: `add_admin_entry` re-enters this function.
         env.storage().instance().remove(&DataKey::AdminList);
         for admin in admins.iter() {
-            add_admin_entry(env, &admin);
+            if !env.storage().instance().has(&DataKey::Admin(admin.clone())) {
+                insert_admin(env, &admin);
+            }
         }
     }
 }
@@ -211,6 +221,54 @@ pub fn next_admin_change_id(env: &Env) -> u32 {
         .instance()
         .set(&DataKey::NextAdminChangeId, &(id + 1));
     id
+}
+
+// ── Admin Log ─────────────────────────────────────────────────────────────────
+
+fn admin_log_head(env: &Env) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::AdminLogHead)
+        .unwrap_or(0)
+}
+
+/// Appends an entry to the admin log ring buffer. Writes exactly one slot and
+/// the head counter, so the cost is O(1) regardless of log size.
+pub fn append_admin_log(env: &Env, actor: &Address, action: Symbol, subject: AdminSubject) {
+    let seq = admin_log_head(env);
+    let slot_key = DataKey::AdminLog(seq % ADMIN_LOG_SIZE);
+    let entry = AdminLogEntry {
+        seq,
+        actor: actor.clone(),
+        action,
+        subject,
+        ledger: env.ledger().sequence(),
+    };
+    env.storage().persistent().set(&slot_key, &entry);
+    extend_persistent(env, &slot_key);
+    env.storage()
+        .persistent()
+        .set(&DataKey::AdminLogHead, &(seq + 1));
+    extend_persistent(env, &DataKey::AdminLogHead);
+}
+
+/// Returns retained admin log entries in chronological order. `start` is the
+/// offset from the oldest retained entry; at most `ADMIN_LOG_SIZE` entries are
+/// returned.
+pub fn get_admin_log(env: &Env, start: u32, limit: u32) -> Vec<AdminLogEntry> {
+    let head = admin_log_head(env);
+    let retained = head.min(ADMIN_LOG_SIZE);
+    let oldest = head - retained;
+    let mut out = Vec::new(env);
+    let mut i = start;
+    while i < retained && out.len() < limit.min(ADMIN_LOG_SIZE) {
+        let key = DataKey::AdminLog((oldest + i) % ADMIN_LOG_SIZE);
+        if let Some(entry) = env.storage().persistent().get(&key) {
+            out.push_back(entry);
+        }
+        i += 1;
+    }
+    out
 }
 
 // ── Identity Map ──────────────────────────────────────────────────────────────
@@ -302,9 +360,25 @@ pub fn save_template_with_list(env: &Env, template: &Template, mut list: Vec<u32
         list.push_back(id);
         env.storage()
             .persistent()
-            .set(&DataKey::TemplateList, &list);
+            .set(&page_key, &list.slice(start..end));
+        extend_persistent(env, &page_key);
+        start = end;
     }
-    extend_persistent(env, &DataKey::TemplateList);
+    env.storage()
+        .persistent()
+        .set(&DataKey::TemplateCount, &count);
+    extend_persistent(env, &DataKey::TemplateCount);
+    env.storage().persistent().remove(&DataKey::TemplateList);
+    count
+}
+
+/// Number of registered templates, read from the counter or, before
+/// migration, from the legacy list.
+pub fn get_template_count(env: &Env) -> u32 {
+    match get_template_count_entry(env) {
+        Some(count) => count,
+        None => get_legacy_template_list(env).map_or(0, |list| list.len()),
+    }
 }
 
 /// Read-only getter: does not extend the TTL (see `get_folder_owner`).
@@ -431,51 +505,73 @@ pub fn save_portfolio(env: &Env, portfolio: &PortfolioNFT) {
     );
 }
 
-/// Returns the stored change-tracking entry, if any. Portfolios minted before
-/// `PortfolioMeta` existed have none; see `nft_mint::portfolio_meta`.
-pub fn get_portfolio_meta(env: &Env, owner: &Address) -> Option<PortfolioMeta> {
-    let key = DataKey::PortfolioMeta(owner.clone());
-    let result = env.storage().persistent().get(&key);
-    if result.is_some() {
-        extend_persistent(env, &key);
+/// Portfolio CID history, oldest first. Empty for owners who never minted.
+pub fn get_portfolio_history(env: &Env, owner: &Address) -> Vec<CidEntry> {
+    let key = DataKey::PortfolioHistory(owner.clone());
+    match env.storage().persistent().get(&key) {
+        Some(history) => {
+            extend_persistent(env, &key);
+            history
+        }
+        None => Vec::new(env),
     }
-    result
 }
 
-pub fn save_portfolio_meta(env: &Env, owner: &Address, meta: &PortfolioMeta) {
-    let key = DataKey::PortfolioMeta(owner.clone());
-    env.storage().persistent().set(&key, meta);
-    extend_persistent(env, &key);
-}
-
-pub fn get_portfolio_delegate(env: &Env, owner: &Address) -> Option<PortfolioDelegate> {
-    let key = DataKey::PortfolioDelegate(owner.clone());
-    let result = env.storage().persistent().get(&key);
-    if result.is_some() {
-        extend_persistent(env, &key);
-    }
-    result
-}
-
-pub fn set_portfolio_delegate(env: &Env, owner: &Address, delegate: &PortfolioDelegate) {
-    let key = DataKey::PortfolioDelegate(owner.clone());
-    env.storage().persistent().set(&key, delegate);
-    extend_persistent(env, &key);
-}
-
-pub fn remove_portfolio_delegate(env: &Env, owner: &Address) {
-    env.storage()
+/// Appends `cid` at the current ledger timestamp. When the history already
+/// holds `MAX_CID_HISTORY` entries the oldest ones are dropped, so its
+/// length never exceeds the cap.
+pub fn append_portfolio_history(env: &Env, owner: &Address, cid: &String) {
+    let key = DataKey::PortfolioHistory(owner.clone());
+    let mut history: Vec<CidEntry> = env
+        .storage()
         .persistent()
-        .remove(&DataKey::PortfolioDelegate(owner.clone()));
+        .get(&key)
+        .unwrap_or(Vec::new(env));
+    while history.len() >= MAX_CID_HISTORY {
+        history.pop_front();
+    }
+    history.push_back(CidEntry {
+        cid: cid.clone(),
+        at: env.ledger().timestamp(),
+    });
+    env.storage().persistent().set(&key, &history);
+    extend_persistent(env, &key);
 }
 
-/// Removes every portfolio-scoped key of `owner`. The identity mapping and
-/// `UserTemplate` are owner-scoped and deliberately left in place.
-pub fn remove_portfolio(env: &Env, owner: &Address) {
-    let persistent = env.storage().persistent();
-    persistent.remove(&DataKey::Portfolio(owner.clone()));
-    persistent.remove(&DataKey::PortfolioMeta(owner.clone()));
-    persistent.remove(&DataKey::PortfolioDelegate(owner.clone()));
+// ── Token IDs ─────────────────────────────────────────────────────────────────
+
+/// Assigns the next sequential token ID to `owner` and writes both mappings.
+/// IDs start at 1 and the counter only grows, so an ID is never reused.
+pub fn assign_token_id(env: &Env, owner: &Address) -> u64 {
+    let instance = env.storage().instance();
+    let token_id: u64 = instance.get(&DataKey::NextTokenId).unwrap_or(1);
+    instance.set(&DataKey::NextTokenId, &(token_id + 1));
+
+    let token_key = DataKey::TokenOwner(token_id);
+    let owner_key = DataKey::OwnerToken(owner.clone());
+    env.storage().persistent().set(&token_key, owner);
+    env.storage().persistent().set(&owner_key, &token_id);
+    extend_persistent(env, &token_key);
+    extend_persistent(env, &owner_key);
+    token_id
+}
+
+pub fn get_owner_token(env: &Env, owner: &Address) -> Option<u64> {
+    let key = DataKey::OwnerToken(owner.clone());
+    let result = env.storage().persistent().get(&key);
+    if result.is_some() {
+        extend_persistent(env, &key);
+    }
+    result
+}
+
+pub fn get_token_owner(env: &Env, token_id: u64) -> Option<Address> {
+    let key = DataKey::TokenOwner(token_id);
+    let result = env.storage().persistent().get(&key);
+    if result.is_some() {
+        extend_persistent(env, &key);
+    }
+    result
 }
 
 // ── Economics ─────────────────────────────────────────────────────────────────

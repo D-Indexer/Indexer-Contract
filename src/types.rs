@@ -9,25 +9,13 @@ pub struct PortfolioNFT {
     pub minted_at: u64,
 }
 
-/// Per-portfolio change tracking, stored next to (not inside) `PortfolioNFT`
-/// so the XDR layout of existing `Portfolio` entries does not change.
+/// One entry of an owner's portfolio CID history: the CID and the ledger
+/// timestamp at which it became the portfolio's content.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PortfolioMeta {
-    /// Number of state-changing calls since mint (0 right after mint).
-    pub revision: u32,
-    /// Ledger timestamp of the last change (`minted_at` right after mint).
-    pub updated_at: u64,
-}
-
-/// An address allowed to update a portfolio's CID on the owner's behalf.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PortfolioDelegate {
-    pub delegate: Address,
-    /// Last ledger sequence (inclusive) at which the delegate may act.
-    /// 0 means no expiry.
-    pub expires_ledger: u32,
+pub struct CidEntry {
+    pub cid: String,
+    pub at: u64,
 }
 
 #[contracttype]
@@ -109,15 +97,20 @@ pub enum DataKey {
     OwnerFolder(Address),
     // template_registry: template_id -> Template
     Template(u32),
+    // Legacy template ID list, migrated lazily to TemplateCount/TemplatePage.
     TemplateList,
     // user template selection: owner -> template_id
     UserTemplate(Address),
     // nft_mint: owner -> PortfolioNFT
     Portfolio(Address),
-    // nft_mint: owner -> PortfolioMeta (absent for portfolios minted before it existed)
-    PortfolioMeta(Address),
-    // nft_mint: owner -> PortfolioDelegate (at most one per portfolio)
-    PortfolioDelegate(Address),
+    // nft_mint: owner -> last MAX_CID_HISTORY CidEntry values, oldest first
+    PortfolioHistory(Address),
+    // token IDs: next ID to assign, starts at 1 (instance)
+    NextTokenId,
+    // token IDs: token_id -> owner
+    TokenOwner(u64),
+    // token IDs: owner -> token_id
+    OwnerToken(Address),
     // economics: Folder claim fee configuration (instance storage)
     ClaimFee,
     FeeConfig,

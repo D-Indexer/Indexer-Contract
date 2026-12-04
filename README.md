@@ -63,7 +63,7 @@ make build-optimized      # stellar contract build --optimize -> target/stellar/
 make wasm-hash            # sha256 = the on-chain wasm hash
 
 # Test
-make test                 # cargo test (61 unit tests, Soroban testutils)
+make test                 # cargo test (unit tests + previous-release upgrade harness)
 make check                # fmt-check, cargo check, clippy -D warnings, tests, wasm build, script syntax
 
 # Deploy to testnet (creates and Friendbot-funds the `folder-deployer` identity if needed,
@@ -72,6 +72,9 @@ make check                # fmt-check, cargo check, clippy -D warnings, tests, w
 
 # End-to-end check against deployments/testnet.json
 ./scripts/smoke-testnet.sh
+
+# Rebuild the recorded source commit and verify its deployed WASM hash
+make verify-deployment NETWORK=testnet
 ```
 
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers identities, overrides and mainnet.
@@ -144,16 +147,13 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `cancel_recovery` | `owner: Address` | `owner` | `rec_cancel` | 2, 35 |
 | `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
 | `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6 |
-| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5) |
-| `update_portfolio_if` | `owner: Address, ipfs_cid: String, expected_cid: String` | `owner` | `port_upd` | 2, 8 (either CID), 5, `StaleUpdate` (29) |
-| `set_portfolio_delegate` | `owner: Address, delegate: Address, expires_ledger: u32` | `owner` | `dlg_set` | 2, 5, `InvalidDelegate` (30) |
-| `clear_portfolio_delegate` | `owner: Address` | `owner` | `dlg_clr` (only if a delegate was set) | 2 |
-| `delegate_update_portfolio` | `delegate: Address, owner: Address, ipfs_cid: String` | `delegate` (not the owner) | `port_upd` | 2, 8, `Unauthorized` (7), `DelegateExpired` (31), 5 |
-| `burn_portfolio` | `owner: Address` | `owner` | `port_burn` | 2, 5 |
+| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
 
 Notes:
 
 - `mint_portfolio` requires a claimed Folder name and also sets the owner's selected template.
+- `claim_and_mint` is the one-transaction onboarding path: it runs every check of `claim_folder`
+  and `mint_portfolio` before writing anything, so a failure leaves no partial state.
 - `set_user_template` also updates `template_id` on an existing portfolio.
 - **Front-running and commit-reveal.** `claim_folder` puts the name in the pending transaction,
   so an observer can submit the same claim with a higher fee and take it. For names worth
@@ -208,10 +208,13 @@ Notes:
 | Function | Arguments | Returns | Errors |
 |---|---|---|---|
 | `get_admins` | — | `Vec<Address>` (empty before `initialize`) | — |
+| `get_admin_log` | `start: u32, limit: u32` | `Vec<AdminLogEntry { seq, actor, action, subject, ledger }>`: the last `ADMIN_LOG_SIZE` (50) admin actions (`init`, `add_admin`, `rm_admin`, `reg_tmpl`) in chronological order; `start` is the offset from the oldest retained entry | — |
 | `get_folder` | `folder_name: String` | owner `Address` | `FolderNotFound` (4) |
 | `get_identity` | `owner: Address` | Folder name `String` | `FolderNotFound` (4) |
 | `get_template` | `template_id: u32` | `Template { template_id, metadata_uri, creator }` | `InvalidTemplateID` (17), `TemplateNotFound` (6) |
+| `get_template_hash` | `template_id: u32` | `Option<BytesN<32>>` | — |
 | `list_templates` | — | `Vec<u32>` of registered IDs, in registration order | — |
+| `list_templates_page` | `start: u32, limit: u32` | Up to 25 `Template` records, indexed in registration order | — |
 | `get_claim_fee` | — | `Option<ClaimFee { token, amount, treasury }>` | — |
 | `get_price_tiers` | — | `PriceTiers { by_len: Vec<(u32, i128)> }` | — |
 | `claim_commitment` | `owner: Address, folder_name: String, salt: BytesN<32>` | `BytesN<32>` commitment for `commit_claim` | — |
@@ -223,9 +226,9 @@ Notes:
 | `get_guardians` | `owner: Address` | `Option<GuardianConfig { guardians, threshold }>` | — |
 | `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_ledger }>` | — |
 | `get_user_template` | `owner: Address` | `Option<u32>` | — |
+| `get_min_update_interval` | — | `u32` ledgers between updates per owner (0 = no limit) | — |
 | `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at }` | `PortfolioNotFound` (5) |
-| `get_portfolio_meta` | `owner: Address` | `PortfolioMeta { revision, updated_at }` | `PortfolioNotFound` (5) |
-| `get_portfolio_delegate` | `owner: Address` | `Option<PortfolioDelegate { delegate, expires_ledger }>` | — |
+| `get_portfolio_history` | `owner: Address` | `Vec<CidEntry { cid, at }>`: the last 10 CIDs with ledger timestamps, oldest first (empty if never minted) | — |
 | `verify_portfolio` | `owner: Address` | `bool`: whether the owner has a portfolio | — |
 | `get_portfolio_by_folder` | `folder_name: String` | `PortfolioNFT` for the Folder's owner | `InvalidFolderName` (9), `FolderNotFound` (4), `PortfolioNotFound` (5) |
 | `verify_folder` | `folder_name: String` | `bool`: whether the Folder resolves to a portfolio | `InvalidFolderName` (9), `FolderNotFound` (4) |
@@ -292,6 +295,7 @@ that changes `src/events.rs` must update it.
 |---|---|
 | `src/lib.rs` | Public contract interface; delegates to the modules below |
 | `src/identity_map.rs`, `template_registry.rs`, `nft_mint.rs` | Folder names, templates, portfolios |
+| `src/royalties.rs` | Paid templates: price config and designer/treasury split |
 | `src/access_control.rs` | Admin and owner auth checks |
 | `src/storage.rs`, `src/constants.rs` | All ledger I/O, TTL policy, limits |
 | `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |

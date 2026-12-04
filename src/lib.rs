@@ -18,12 +18,16 @@ mod errors;
 mod events;
 mod identity_map;
 mod nft_mint;
+// Premium pricing and lease logic (#246, #248) lost its public entry points
+// in a merge; the modules are kept compiling until they are re-wired.
+#[allow(dead_code)]
 mod pricing;
 mod recovery;
 mod storage;
 mod template_registry;
 mod types;
 mod validation;
+mod validation_core;
 
 #[cfg(test)]
 mod test;
@@ -31,6 +35,7 @@ mod test;
 use soroban_sdk::{contract, contractimpl, Address, BytesN, ContractExecutable, Env, String, Vec};
 
 use crate::errors::ContractError;
+use crate::types::AdminOp;
 use crate::types::ClaimFee;
 use crate::types::Template;
 use crate::types::{AdminOp, PortfolioNFT};
@@ -62,6 +67,12 @@ impl FolderContract {
         storage::save_admins(&env, &admins);
         storage::set_initialized(&env);
         storage::extend_instance(&env);
+        storage::append_admin_log(
+            &env,
+            &admin,
+            symbol_short!("init"),
+            AdminSubject::Address(admin.clone()),
+        );
         events::contract_initialized(&env, &admin);
         Ok(())
     }
@@ -423,12 +434,31 @@ impl FolderContract {
         template_registry::register_template(&env, &admin, template_id, &metadata_uri)
     }
 
+    /// Registers a batch of `(template_id, metadata_uri)` items atomically.
+    pub fn register_templates(
+        env: Env,
+        admin: Address,
+        items: Vec<(u32, String)>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        template_registry::register_templates(&env, &admin, &items)
+    }
+
     pub fn get_template(env: Env, template_id: u32) -> Result<Template, ContractError> {
         template_registry::get_template(&env, template_id)
     }
 
+    pub fn get_template_hash(env: Env, template_id: u32) -> Option<BytesN<32>> {
+        storage::get_template_hash(&env, template_id)
+    }
+
     pub fn list_templates(env: Env) -> Vec<u32> {
         template_registry::list_templates(&env)
+    }
+
+    /// Returns up to 25 templates starting at the given index in registration order.
+    pub fn list_templates_page(env: Env, start: u32, limit: u32) -> Vec<Template> {
+        template_registry::list_templates_page(&env, start, limit)
     }
 
     pub fn set_user_template(
@@ -494,6 +524,19 @@ impl FolderContract {
         nft_mint::mint_portfolio(&env, &owner, template_id, &ipfs_cid)
     }
 
+    /// Claims `folder_name` and mints the owner's portfolio atomically: one
+    /// signature, and a failure leaves no partial state.
+    pub fn claim_and_mint(
+        env: Env,
+        owner: Address,
+        folder_name: String,
+        template_id: u32,
+        ipfs_cid: String,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::claim_and_mint(&env, &owner, &folder_name, template_id, &ipfs_cid)
+    }
+
     pub fn update_portfolio(
         env: Env,
         owner: Address,
@@ -503,68 +546,52 @@ impl FolderContract {
         nft_mint::update_portfolio(&env, &owner, &ipfs_cid)
     }
 
-    /// Compare-and-swap update: writes `ipfs_cid` only if the portfolio's
-    /// current CID is `expected_cid`, otherwise fails with `StaleUpdate`.
-    pub fn update_portfolio_if(
+    /// Sets the minimum number of ledgers between portfolio updates per owner
+    /// (0 disables the limit, max `MAX_UPDATE_INTERVAL_LEDGERS`).
+    pub fn set_min_update_interval(
         env: Env,
-        owner: Address,
-        ipfs_cid: String,
-        expected_cid: String,
+        admin: Address,
+        ledgers: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        nft_mint::update_portfolio_if(&env, &owner, &ipfs_cid, &expected_cid)
+        nft_mint::set_min_update_interval(&env, &admin, ledgers)
     }
 
-    /// Lets `delegate` update the owner's portfolio CID (only that) until
-    /// `expires_ledger`, inclusive. 0 means no expiry. Replaces any previous
-    /// delegate.
-    pub fn set_portfolio_delegate(
-        env: Env,
-        owner: Address,
-        delegate: Address,
-        expires_ledger: u32,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        nft_mint::set_portfolio_delegate(&env, &owner, &delegate, expires_ledger)
-    }
-
-    /// Revokes the owner's portfolio delegate, if any.
-    pub fn clear_portfolio_delegate(env: Env, owner: Address) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        nft_mint::clear_portfolio_delegate(&env, &owner)
-    }
-
-    /// `update_portfolio` on behalf of `owner`, signed by their delegate.
-    pub fn delegate_update_portfolio(
-        env: Env,
-        delegate: Address,
-        owner: Address,
-        ipfs_cid: String,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        nft_mint::delegate_update_portfolio(&env, &delegate, &owner, &ipfs_cid)
-    }
-
-    pub fn get_portfolio_delegate(env: Env, owner: Address) -> Option<PortfolioDelegate> {
-        nft_mint::get_portfolio_delegate(&env, &owner)
-    }
-
-    /// Deletes the owner's portfolio. Keeps the Folder name and selected
-    /// template; `mint_portfolio` works again afterwards.
-    pub fn burn_portfolio(env: Env, owner: Address) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        nft_mint::burn_portfolio(&env, &owner)
+    pub fn get_min_update_interval(env: Env) -> u32 {
+        storage::get_min_update_interval(&env)
     }
 
     pub fn get_portfolio(env: Env, owner: Address) -> Result<PortfolioNFT, ContractError> {
         nft_mint::get_portfolio(&env, &owner)
     }
 
-    /// Revision counter and last-change timestamp of the owner's portfolio.
-    /// Portfolios minted before revisions were tracked report revision 0 and
-    /// `updated_at == minted_at` until their next change.
-    pub fn get_portfolio_meta(env: Env, owner: Address) -> Result<PortfolioMeta, ContractError> {
-        nft_mint::get_portfolio_meta(&env, &owner)
+    /// Sequential token ID of the owner's portfolio (`TokenNotFound` if the
+    /// owner has no portfolio or it predates token IDs and was not backfilled).
+    pub fn token_of(env: Env, owner: Address) -> Result<u64, ContractError> {
+        nft_mint::token_of(&env, &owner)
+    }
+
+    /// Owner of portfolio token `token_id` (`TokenNotFound` if unassigned).
+    /// Also the SEP-0050 `owner_of`.
+    pub fn owner_of(env: Env, token_id: u64) -> Result<Address, ContractError> {
+        nft_mint::owner_of(&env, token_id)
+    }
+
+    /// Admin only, idempotent: assigns a token ID to a portfolio minted
+    /// before token IDs existed and returns it.
+    pub fn backfill_token_id(
+        env: Env,
+        admin: Address,
+        owner: Address,
+    ) -> Result<u64, ContractError> {
+        require_initialized(&env)?;
+        nft_mint::backfill_token_id(&env, &admin, &owner)
+    }
+
+    /// The owner's last `MAX_CID_HISTORY` (10) portfolio CIDs with the ledger
+    /// timestamp each was set at, oldest first. Empty if never minted.
+    pub fn get_portfolio_history(env: Env, owner: Address) -> Vec<CidEntry> {
+        nft_mint::get_portfolio_history(&env, &owner)
     }
 
     pub fn verify_portfolio(env: Env, owner: Address) -> Result<bool, ContractError> {

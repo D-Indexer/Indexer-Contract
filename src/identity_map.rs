@@ -126,22 +126,78 @@ fn claim(
     owner: &Address,
     folder_name: &String,
 ) -> Result<(), ContractError> {
+    let plan = check_claim(env, owner, folder_name)?;
+    apply_claim(env, payer, owner, folder_name, plan);
+    Ok(())
+}
+
+/// Result of a successful `check_claim`: the clean-up and lease expiry
+/// `apply_claim` has to write. Holding one means every claim rule passed.
+pub(crate) struct ClaimPlan {
+    /// The owner's own released name, to drop before the new claim.
+    release_current: Option<String>,
+    /// Previous holder of `folder_name`, whose released mapping is dropped.
+    release_previous: Option<Address>,
+    /// Lease expiry for the new name, when leases are enabled.
+    expiry: Option<u64>,
+}
+
+/// Validation phase of a claim: checks every rule without writing to
+/// storage. Reads extend the TTL of entries they touch, nothing else.
+pub(crate) fn check_claim(
+    env: &Env,
+    owner: &Address,
+    folder_name: &String,
+) -> Result<ClaimPlan, ContractError> {
     validation::require_valid_folder_name(folder_name)?;
     if storage::get_revocation(env, folder_name).is_some() {
         return Err(ContractError::FolderRevoked);
     }
     if let Some(current) = storage::get_owner_folder(env, owner) {
         match lease_state(env, &current) {
-            LeaseState::Released => storage::remove_folder(env, &current, owner),
+            LeaseState::Released => release_current = Some(current),
             _ => return Err(ContractError::FolderAlreadyClaimed),
         }
     }
+    let mut release_previous = None;
     if let Some(previous) = storage::get_folder_owner(env, folder_name) {
         match lease_state(env, folder_name) {
-            // Drops the previous owner's stale reverse mapping as well.
-            LeaseState::Released => storage::remove_folder(env, folder_name, &previous),
+            LeaseState::Released => release_previous = Some(previous),
             _ => return Err(ContractError::FolderNameTaken),
         }
+    }
+    let expiry = match storage::get_lease_config(env) {
+        Some(lease) => Some(
+            env.ledger()
+                .timestamp()
+                .checked_add(lease.period_secs)
+                .ok_or(ContractError::InvalidRenewal)?,
+        ),
+        None => None,
+    };
+    Ok(ClaimPlan {
+        release_current,
+        release_previous,
+        expiry,
+    })
+}
+
+/// Write phase of a claim: charges the fee, writes the mappings and emits
+/// `folder_cl`. Only call it with a plan from `check_claim` in the same
+/// invocation, after the caller's `require_auth`.
+pub(crate) fn apply_claim(
+    env: &Env,
+    payer: &Address,
+    owner: &Address,
+    folder_name: &String,
+    plan: ClaimPlan,
+) {
+    if let Some(current) = plan.release_current {
+        storage::remove_folder(env, &current, owner);
+    }
+    if let Some(previous) = plan.release_previous {
+        // Drops the previous owner's stale reverse mapping as well.
+        storage::remove_folder(env, folder_name, &previous);
     }
 
     // Covered by the payer's require_auth. A failed transfer aborts the whole
@@ -159,11 +215,11 @@ fn claim(
         storage::set_folder_expiry(env, folder_name, expiry);
     }
     events::folder_claimed(env, owner, folder_name, fee_paid);
-    Ok(())
 }
 
 /// Extends the owner's lease by `periods` lease periods, counted from the
 /// current expiry. Allowed before expiry and during the grace period.
+#[allow(dead_code)] // entry point dropped in a merge, see lib.rs
 pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, ContractError> {
     require_owner(env, owner)?;
     if storage::is_blocked(env, owner) {
@@ -213,6 +269,7 @@ pub fn get_identity(env: &Env, owner: &Address) -> Result<String, ContractError>
     }
 }
 
+#[allow(dead_code)] // entry point dropped in a merge, see lib.rs
 pub fn get_folder_expiry(env: &Env, folder_name: &String) -> Option<u64> {
     storage::get_folder_expiry(env, folder_name)
 }
@@ -246,4 +303,88 @@ pub fn revoke_folder(
     );
     events::folder_revoked(env, admin, folder_name, &owner, reason_code);
     Ok(())
+}
+
+fn owned_folder(env: &Env, owner: &Address) -> Result<String, ContractError> {
+    require_owner(env, owner)?;
+    storage::get_owner_folder(env, owner).ok_or(ContractError::FolderNotFound)
+}
+
+// ── Payment address ───────────────────────────────────────────────────────────
+
+pub fn set_payment_address(
+    env: &Env,
+    owner: &Address,
+    payment: &Address,
+) -> Result<(), ContractError> {
+    let folder_name = owned_folder(env, owner)?;
+    storage::set_payment_address(env, &folder_name, payment);
+    events::payment_address_set(env, owner, &folder_name, payment);
+    Ok(())
+}
+
+pub fn clear_payment_address(env: &Env, owner: &Address) -> Result<(), ContractError> {
+    let folder_name = owned_folder(env, owner)?;
+    storage::remove_payment_address(env, &folder_name);
+    events::payment_address_cleared(env, owner, &folder_name);
+    Ok(())
+}
+
+/// Returns the Folder's payment address, falling back to its owner.
+pub fn resolve_payment(env: &Env, folder_name: &String) -> Result<Address, ContractError> {
+    let owner = get_folder(env, folder_name)?;
+    Ok(storage::get_payment_address(env, folder_name).unwrap_or(owner))
+}
+
+// ── Text records ──────────────────────────────────────────────────────────────
+
+pub fn set_record(
+    env: &Env,
+    owner: &Address,
+    key: &Symbol,
+    value: &String,
+) -> Result<(), ContractError> {
+    let folder_name = owned_folder(env, owner)?;
+    validation::require_valid_record_key(env, key)?;
+    validation::require_valid_record_value(value)?;
+    let mut keys = storage::get_record_keys(env, &folder_name);
+    if !keys.contains(key) {
+        if keys.len() >= MAX_RECORDS {
+            return Err(ContractError::RecordLimitReached);
+        }
+        keys.push_back(key.clone());
+        storage::set_record_keys(env, &folder_name, &keys);
+    }
+    storage::set_record(env, &folder_name, key, value);
+    events::record_set(env, owner, &folder_name, key, value);
+    Ok(())
+}
+
+pub fn remove_record(env: &Env, owner: &Address, key: &Symbol) -> Result<(), ContractError> {
+    let folder_name = owned_folder(env, owner)?;
+    let mut keys = storage::get_record_keys(env, &folder_name);
+    let index = keys
+        .first_index_of(key)
+        .ok_or(ContractError::RecordNotFound)?;
+    keys.remove(index);
+    storage::set_record_keys(env, &folder_name, &keys);
+    storage::remove_record(env, &folder_name, key);
+    events::record_removed(env, owner, &folder_name, key);
+    Ok(())
+}
+
+pub fn get_record(env: &Env, folder_name: &String, key: &Symbol) -> Result<String, ContractError> {
+    get_folder(env, folder_name)?;
+    storage::get_record(env, folder_name, key).ok_or(ContractError::RecordNotFound)
+}
+
+pub fn get_records(env: &Env, folder_name: &String) -> Result<Map<Symbol, String>, ContractError> {
+    get_folder(env, folder_name)?;
+    let mut records = Map::new(env);
+    for key in storage::get_record_keys(env, folder_name).iter() {
+        if let Some(value) = storage::get_record(env, folder_name, &key) {
+            records.set(key, value);
+        }
+    }
+    Ok(records)
 }
