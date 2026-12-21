@@ -28,6 +28,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 PRIVILEGED = {"init", "adm_add", "adm_rm", "adm_ex", "tmpl_reg", "treas_set", "tmpl_price",
+              "lease_set", "tiers_set", "upd_int",
               "upgrade", "pause", "unpause"}
 # Event data is a vec of the event struct's fields (see src/events.rs).
 FIELDS = {
@@ -38,6 +39,9 @@ FIELDS = {
     "tmpl_reg": ["template_id", "metadata_uri", "creator"],
     "treas_set": ["admin", "treasury"],
     "tmpl_price": ["admin", "template_id", "price"],
+    "lease_set": ["admin", "period_secs", "grace_secs"],
+    "tiers_set": ["admin", "tiers"],
+    "upd_int": ["admin", "ledgers"],
 }
 ACTOR_FIELD = {"tmpl_reg": "creator"}
 # Admin-set changes that must be preceded by a matching timelocked execution.

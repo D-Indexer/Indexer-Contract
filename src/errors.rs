@@ -110,4 +110,7 @@ pub enum ContractError {
     /// The admin change timelock has not elapsed.
     /// User message: That admin change is not ready yet.
     AdminChangeNotReady = 35,
+    /// The Folder has been revoked by an admin.
+    /// User message: That Folder has been revoked.
+    FolderRevoked = 36,
 }

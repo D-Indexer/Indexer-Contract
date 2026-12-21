@@ -47,8 +47,13 @@ Compatibility rules:
 | `tmpl_price` | `TemplatePriceSet` | `admin: Address`, `template_id: u32`, `price: i128`, `token: Address` | `set_template_price` |
 | `port_mint` | `PortfolioMinted` | `owner: Address`, `template_id: u32`, `ipfs_cid: String` | `mint_portfolio`, `claim_and_mint` |
 | `port_upd` | `PortfolioUpdated` | `owner: Address`, `ipfs_cid: String`, `previous_cid: String` | `update_portfolio` |
-| `fee_set` | `ClaimFeeSet` | `admin: Address`, `token: Address`, `amount: i128`, `treasury: Address` | `set_claim_fee` |
+| `fee_set` | `ClaimFeeSet` | `admin: Address`, `token: Address`, `amount: i128`, `treasury: Address`, `mode: u32` | `set_claim_fee` |
 | `withdraw` | `Withdrawn` | `admin: Address`, `token: Address`, `to: Address`, `amount: i128` | `withdraw` |
+| `lease_set` | `LeaseConfigSet` | `admin: Address`, `period_secs: u64`, `grace_secs: u64` | `set_lease_config` |
+| `tiers_set` | `PriceTiersSet` | `admin: Address`, `tiers: Vec<(u32, i128)>` | `set_price_tiers` |
+| `upd_int` | `MinUpdateIntervalSet` | `admin: Address`, `ledgers: u32` | `set_min_update_interval` |
+| `guard_set` | `GuardiansSet` | `owner: Address`, `guardians: Vec<Address>`, `threshold: u32` | `set_guardians` |
+| `commit` | `CommitmentRecorded` | `owner: Address` | `commit_claim` |
 | `blk_add` | `AddressBlocked` | `admin: Address`, `address: Address`, `reason_code: u32` | `block_address` |
 | `blk_rm` | `AddressUnblocked` | `admin: Address`, `address: Address` | `unblock_address` |
 | `port_flag` | `PortfolioFlagSet` | `admin: Address`, `owner: Address`, `flag: u32`, `reason_code: u32` | `set_portfolio_flag` |
@@ -56,7 +61,36 @@ Compatibility rules:
 | `tmpl_appr` | `TemplateSubmissionApproved` | `admin: Address`, `submission_id: u32`, `template_id: u32` | `approve_submission` |
 | `tmpl_rej` | `TemplateSubmissionRejected` | `admin: Address`, `submission_id: u32`, `reason_code: u32` | `reject_submission` |
 | `migrated` | `Migrated` | `admin: Address`, `from_version: u32`, `to_version: u32` | `migrate` |
-| `tok_backfill` | `TokenIdBackfilled` | `admin: Address`, `owner: Address`, `token_id: u32` | `backfill_token_id` |
+
+### Fee mode on `fee_set` (#324)
+
+`mode` is the effective fee mode at the time of the write, encoded as a `u32`:
+
+| Value | Mode | Meaning |
+|---|---|---|
+| `0` | `Disabled` | Every claim is free, including names that match a configured tier. |
+| `1` | `Flat` | `amount` is charged for every valid name; tiers are ignored. |
+| `2` | `Tiered` | The price tier matching the label length is charged; `amount` is ignored. |
+
+`amount == 0` always means `Disabled`, even when tiers are configured. Indexers should read
+`mode` rather than inferring it from `amount` and the tier list; `get_fee_mode()` returns the same
+value on-chain for UIs. The full truth table lives in the pricing docs.
+
+### Privacy trade-off for `commit` (#325)
+
+`commit_claim` emits `commit` with only the `owner` address. The commitment hash itself is
+deliberately **not** included: the hash is the only secret that proves the owner's intent, and
+publishing it on-chain before the reveal would let anyone front-run the claim. The event exists so
+indexers can track that an owner has a pending commitment (and its ledger), not what it commits to.
+The commitment becomes public when the claim is revealed via `folder_cl`.
+
+### Changes for #324 and #325
+
+- **New:** `lease_set`, `tiers_set`, `upd_int`, `guard_set`, `commit`.
+- **Appended:** `mode` as the fifth field of `fee_set`. Decoders that read the first four fields
+  keep working; treat a missing `mode` as `Disabled` when `amount == 0`, otherwise `Flat`.
+- **Semantics:** `set_claim_fee(..., amount = 0)` disables fees globally, including tiers, and
+  `fee_set.mode` reports `0` (`Disabled`).
 =======
 
 ### Queued upgrades (#321)
@@ -151,6 +185,12 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `tmpl_price` | Cache template `template_id → price, token` |
 | `port_mint` | Insert the portfolio (`owner`, `template_id`, `ipfs_cid`) and set the owner's template |
 | `port_upd` | Update the portfolio's `ipfs_cid`; use `previous_cid` to detect gaps (see below) |
+| `fee_set` | Cache the claim fee (`token`, `amount`, `treasury`) and the effective `mode`; show "fee disabled" when `mode == 0` |
+| `lease_set` | Cache the lease `period_secs` and `grace_secs` used to compute expiry |
+| `tiers_set` | Replace the cached price tier table |
+| `upd_int` | Cache the minimum update interval in ledgers |
+| `guard_set` | Replace the cached guardian set and threshold for `owner` |
+| `commit` | Record that `owner` has a pending claim commitment (no hash is published) |
 | `migrated` | Record the contract state version (`from_version → to_version`) |
 | `tok_backfill` | Set the owner's `token_id` to the backfilled value |
 

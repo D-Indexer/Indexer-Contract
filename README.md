@@ -183,14 +183,41 @@ Notes:
   need to tell those states apart should call `resolve_with_status`, which returns the owner,
   the lease status and the expiry timestamp. `get_folder` and `get_identity` keep their existing
   error semantics (`FolderExpired` for grace, `FolderNotFound` for released).
-- The fee for a name is `quote_claim(name)`: the first `set_price_tiers` tier whose
-  `max_label_len` covers the label, otherwise the `set_claim_fee` amount. Tiers only apply while a
-  claim fee is configured; labels longer than every tier pay the `ClaimFee` amount. At most
-  `MAX_PRICE_TIERS` (32) tiers may be configured. `sponsored_claim` charges the sponsor;
-  `renew_folder` charges the owner one fee per period.
+- The fee for a name is `quote_claim(name)`. At most `MAX_PRICE_TIERS` (32) tiers may be
+  configured. `sponsored_claim` charges the sponsor; `renew_folder` charges the owner one fee per
+  period.
 - `set_claim_fee` makes `claim_folder` transfer `amount` of the SAC `token` from the owner to
-  `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`; 0 disables the fee. Set `treasury` to the
-  contract's own address to collect fees into the contract-held treasury.
+  `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`. Set `treasury` to the contract's own
+  address to collect fees into the contract-held treasury.
+- **Fee mode and truth table.** `get_fee_mode()` returns the effective `FeeMode`
+  (`Disabled`, `Flat` or `Tiered`) so UIs never have to infer it. `amount == 0` disables the fee
+  *globally*, including any configured price tiers: no claim, sponsored claim or renewal is
+  charged, and `quote_claim` returns `0` for every valid name. The `fee_set` event carries the
+  effective mode as its last field.
+
+  | Fee configured | `amount` | Tiers configured | `get_fee_mode()` | `quote_claim(name)` |
+  |---|---|---|---|---|
+  | no | — | no | `Disabled` | `0` |
+  | no | — | yes | `Disabled` | `0` |
+  | yes | `0` | no | `Disabled` | `0` |
+  | yes | `0` | yes | `Disabled` | `0` (tiers ignored) |
+  | yes | `> 0` | no | `Flat` | `amount` |
+  | yes | `> 0` | yes | `Tiered` | first tier whose `max_label_len` covers the label, otherwise `amount` |
+
+- **Lease configuration.** `set_lease_config` is timelocked like the other admin changes: it is
+  queued with `queue_admin_change` (`AdminOp::SetLeaseConfig`) and only takes effect once
+  `execute_admin_change` runs after `ADMIN_TIMELOCK_LEDGERS`. `period_days` must be within
+  `MIN_LEASE_PERIOD_DAYS..=MAX_LEASE_PERIOD_DAYS` and `grace_days` within
+  `MIN_GRACE_DAYS..=MAX_GRACE_DAYS` (`src/constants.rs`); out-of-range values fail with
+  `InvalidLeaseConfig` (38).
+- **Lease config changes are never retroactive.** The grace period in force when a name is claimed
+  or renewed is stored with that name (`FolderLease { expiry, grace_secs }`), and `lease_state`
+  reads the stored grace rather than the current config. Lowering or disabling leases therefore
+  cannot shorten the grace of names that are already expiring.
+- **Migration note.** Names claimed before this change have a `FolderExpiry` but no stored grace.
+  On first read they are treated as having the grace period that was configured at the time of the
+  upgrade (or `0` if leases were disabled); the next renewal writes the stored grace. No explicit
+  migration call is required.
 - `withdraw` moves contract-held tokens; each call is capped at `MAX_WITHDRAW_PER_CALL`
   (`src/constants.rs`) and amounts must be positive and not above the balance.
 - **Protocol limits.** The security-relevant constants are exposed by `get_limits` so clients do
@@ -220,8 +247,8 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    limited window of recent ledgers.
 2. **Route.** `topics[0]` is a `Symbol` naming the event: `init`, `adm_add`, `adm_rm`,
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
-   `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `withdraw`, `rec_init`, `rec_appr`, `rec_exec`,
-   `rec_cancel`. This list is kept in sync with [docs/EVENTS.md](docs/EVENTS.md) by a test that
+   `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`, `rec_appr`,
+   `rec_exec`, `rec_cancel`. This list is kept in sync with [docs/EVENTS.md](docs/EVENTS.md) by a test that
    fails on any emitted-but-undocumented or documented-but-unemitted topic.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
    `port_mint` is `[owner, template_id, ipfs_cid]`). Decode by position and ignore any trailing
