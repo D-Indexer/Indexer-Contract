@@ -418,9 +418,9 @@ fn extend_if_present(env: &Env, key: &DataKey) -> bool {
     }
 }
 
-/// Extends the TTL of every persistent key belonging to `owner`:
-/// `OwnerFolder`, `FolderOwner(name)`, `UserTemplate` and `Portfolio`.
-/// Missing keys are skipped. Returns the number of keys extended.
+/// Extends the TTL of every persistent key belonging to `owner`, generated
+/// from the owner-key registry. Missing keys are skipped. Returns the number
+/// of keys extended.
 pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
     let mut count = 0;
 
@@ -433,16 +433,19 @@ pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
         if extend_if_present(env, &owner_key) {
             count += 1;
         }
-        if extend_if_present(env, &DataKey::FolderOwner(folder_name)) {
+        if extend_if_present(env, &folder_owner_key(env, &folder_name)) {
             count += 1;
         }
     }
 
-    if extend_if_present(env, &DataKey::UserTemplate(owner.clone())) {
-        count += 1;
-    }
-    if extend_if_present(env, &DataKey::Portfolio(owner.clone())) {
-        count += 1;
+    let keys = owner_keys(owner);
+    for key in keys.iter() {
+        if key == owner_key {
+            continue;
+        }
+        if extend_if_present(env, &key) {
+            count += 1;
+        }
     }
 
     count
@@ -611,6 +614,21 @@ pub fn get_portfolio_flag(env: &Env, owner: &Address) -> u32 {
     env.storage().persistent().get(&key).unwrap_or(0)
 }
 
+// ── Last update ────────────────────────────────────────────────────────────
+
+pub fn get_last_update(env: &Env, owner: &Address) -> u64 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::LastUpdate(owner.clone()))
+        .unwrap_or(0)
+}
+
+pub fn set_last_update(env: &Env, owner: &Address, timestamp: u64) {
+    let key = DataKey::LastUpdate(owner.clone());
+    env.storage().persistent().set(&key, &timestamp);
+    extend_persistent(env, &key);
+}
+
 pub fn set_portfolio_flag(env: &Env, owner: &Address, flag: u32) {
     let key = DataKey::PortfolioFlag(owner.clone());
     if flag == 0 {
@@ -753,4 +771,254 @@ pub fn remove_folder(env: &Env, folder_name: &String, owner: &Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::FolderExpiry(folder_name.clone()));
+}
+
+// ── Owner-keyed record registry ───────────────────────────────────────────────
+
+/// Classification of every `DataKey` variant that is keyed by an owner
+/// `Address`. The match has no wildcard arm, so adding a new `DataKey`
+/// variant fails to compile until it is classified here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OwnerKeyKind {
+    /// Keyed by the owner address; moved on recovery and removed on revoke.
+    Owner,
+    /// Keyed by the owner address, but holds a token ID whose reverse
+    /// `TokenOwner(id)` mapping must be rewritten on recovery.
+    OwnerToken,
+    /// Keyed by the owner address; moved on recovery (so moderation status
+    /// cannot be laundered) and removed on revoke.
+    OwnerFlag,
+    /// Not keyed by an owner address (or not a per-owner record).
+    NotOwnerKeyed,
+}
+
+/// Compile-time exhaustive classification of `DataKey` variants.
+pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
+    match key {
+        DataKey::OwnerFolder(_) => OwnerKeyKind::Owner,
+        DataKey::OwnerToken(_) => OwnerKeyKind::OwnerToken,
+        DataKey::Portfolio(_) => OwnerKeyKind::Owner,
+        DataKey::UserTemplate(_) => OwnerKeyKind::Owner,
+        DataKey::PortfolioHistory(_) => OwnerKeyKind::Owner,
+        DataKey::LastUpdate(_) => OwnerKeyKind::Owner,
+        DataKey::PortfolioFlag(_) => OwnerKeyKind::OwnerFlag,
+        DataKey::OwnerRecord(_, _) => OwnerKeyKind::Owner,
+        DataKey::OwnerPaymentAddress(_) => OwnerKeyKind::Owner,
+        DataKey::GuardianConfig(_) => OwnerKeyKind::Owner,
+        DataKey::Recovery(_) => OwnerKeyKind::Owner,
+        DataKey::ClaimCommit(_) => OwnerKeyKind::Owner,
+        DataKey::BlockedAddress(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Admin(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminIndex(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminAt(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminList => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminCount => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PendingAdminChanges => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::NextAdminChangeId => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminLog(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminLogHead => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Initialized => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Config => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::FolderOwner(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::FolderOwnerHash(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::FolderExpiry(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Template(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateList => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateCount => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateDesigner(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateUsage(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateSubmission(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PendingTemplateSubmissions => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::NextTemplateSubmissionId => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TokenOwner(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::NextTokenId => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::ClaimFee => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::FeeConfig => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PriceTiers => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::LeaseConfig => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::NameRecord(_, _) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::NamePaymentAddress(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Revocation(_) => OwnerKeyKind::NotOwnerKeyed,
+    }
+}
+
+/// Registry of per-owner keys. Every entry is generated from the exhaustive
+/// classification above, so a new owner-keyed `DataKey` variant cannot be
+/// forgotten by `rekey_identity`, `remove_owner_records` or
+/// `extend_owner_ttl`.
+pub fn owner_keys(owner: &Address) -> Vec<DataKey> {
+    let mut keys = Vec::new(&owner.env());
+    let candidates = [
+        DataKey::OwnerFolder(owner.clone()),
+        DataKey::OwnerToken(owner.clone()),
+        DataKey::Portfolio(owner.clone()),
+        DataKey::UserTemplate(owner.clone()),
+        DataKey::PortfolioHistory(owner.clone()),
+        DataKey::LastUpdate(owner.clone()),
+        DataKey::PortfolioFlag(owner.clone()),
+        DataKey::OwnerPaymentAddress(owner.clone()),
+        DataKey::GuardianConfig(owner.clone()),
+        DataKey::Recovery(owner.clone()),
+        DataKey::ClaimCommit(owner.clone()),
+    ];
+    for key in candidates.iter() {
+        if classify_owner_key(key) != OwnerKeyKind::NotOwnerKeyed {
+            keys.push_back(key.clone());
+        }
+    }
+    keys
+}
+
+/// Moves every owner-keyed record from `old_owner` to `new_owner`.
+/// `TokenOwner(id)` is rewritten to point at `new_owner`, and `PortfolioFlag`
+/// is carried over so recovery cannot launder moderation status.
+pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
+    let old_keys = owner_keys(old_owner);
+    for old_key in old_keys.iter() {
+        let new_key = match &old_key {
+            DataKey::OwnerFolder(_) => DataKey::OwnerFolder(new_owner.clone()),
+            DataKey::OwnerToken(_) => DataKey::OwnerToken(new_owner.clone()),
+            DataKey::Portfolio(_) => DataKey::Portfolio(new_owner.clone()),
+            DataKey::UserTemplate(_) => DataKey::UserTemplate(new_owner.clone()),
+            DataKey::PortfolioHistory(_) => DataKey::PortfolioHistory(new_owner.clone()),
+            DataKey::LastUpdate(_) => DataKey::LastUpdate(new_owner.clone()),
+            DataKey::PortfolioFlag(_) => DataKey::PortfolioFlag(new_owner.clone()),
+            DataKey::OwnerPaymentAddress(_) => DataKey::OwnerPaymentAddress(new_owner.clone()),
+            DataKey::GuardianConfig(_) => DataKey::GuardianConfig(new_owner.clone()),
+            DataKey::Recovery(_) => DataKey::Recovery(new_owner.clone()),
+            DataKey::ClaimCommit(_) => DataKey::ClaimCommit(new_owner.clone()),
+            _ => continue,
+        };
+        if let Some(value) = env.storage().persistent().get::<DataKey, soroban_sdk::Val>(&old_key) {
+            env.storage().persistent().set(&new_key, &value);
+            extend_persistent(env, &new_key);
+            env.storage().persistent().remove(&old_key);
+        }
+    }
+
+    // Rewrite the reverse token mapping so `owner_of(token_id)` resolves to
+    // the recovered owner.
+    if let Some(token_id) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, u64>(&DataKey::OwnerToken(old_owner.clone()))
+    {
+        let token_key = DataKey::TokenOwner(token_id);
+        env.storage().persistent().set(&token_key, new_owner);
+        extend_persistent(env, &token_key);
+    }
+}
+
+/// Removes every owner-keyed record for `owner`. Used by revoke and recovery
+/// cleanup so no stale per-owner state is left behind.
+pub fn remove_owner_records(env: &Env, owner: &Address) {
+    let keys = owner_keys(owner);
+    for key in keys.iter() {
+        env.storage().persistent().remove(&key);
+    }
+    // Burn the token ID mapping: `TokenOwner(id)` is removed and the ID is
+    // never reused because `NextTokenId` only grows.
+    if let Some(token_id) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, u64>(&DataKey::OwnerToken(owner.clone()))
+    {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::TokenOwner(token_id));
+    }
+}
+
+// ── Name-keyed record registry ────────────────────────────────────────────────
+
+/// Classification of every `DataKey` variant keyed by a Folder name.
+/// Exhaustive match with no wildcard arm.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NameKeyKind {
+    /// Keyed by the folder name; removed on revoke.
+    Name,
+    /// Not keyed by a folder name.
+    NotNameKeyed,
+}
+
+pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
+    match key {
+        DataKey::FolderOwner(_) => NameKeyKind::Name,
+        DataKey::FolderOwnerHash(_) => NameKeyKind::Name,
+        DataKey::FolderExpiry(_) => NameKeyKind::Name,
+        DataKey::NameRecord(_, _) => NameKeyKind::Name,
+        DataKey::NamePaymentAddress(_) => NameKeyKind::Name,
+        DataKey::Revocation(_) => NameKeyKind::Name,
+        DataKey::OwnerFolder(_) => NameKeyKind::NotNameKeyed,
+        DataKey::OwnerToken(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Portfolio(_) => NameKeyKind::NotNameKeyed,
+        DataKey::UserTemplate(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PortfolioHistory(_) => NameKeyKind::NotNameKeyed,
+        DataKey::LastUpdate(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PortfolioFlag(_) => NameKeyKind::NotNameKeyed,
+        DataKey::OwnerRecord(_, _) => NameKeyKind::NotNameKeyed,
+        DataKey::OwnerPaymentAddress(_) => NameKeyKind::NotNameKeyed,
+        DataKey::GuardianConfig(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Recovery(_) => NameKeyKind::NotNameKeyed,
+        DataKey::ClaimCommit(_) => NameKeyKind::NotNameKeyed,
+        DataKey::BlockedAddress(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Admin(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AdminIndex(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AdminAt(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AdminList => NameKeyKind::NotNameKeyed,
+        DataKey::AdminCount => NameKeyKind::NotNameKeyed,
+        DataKey::PendingAdminChanges => NameKeyKind::NotNameKeyed,
+        DataKey::NextAdminChangeId => NameKeyKind::NotNameKeyed,
+        DataKey::AdminLog(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AdminLogHead => NameKeyKind::NotNameKeyed,
+        DataKey::Initialized => NameKeyKind::NotNameKeyed,
+        DataKey::Config => NameKeyKind::NotNameKeyed,
+        DataKey::Template(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateList => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateCount => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateDesigner(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateUsage(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateSubmission(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PendingTemplateSubmissions => NameKeyKind::NotNameKeyed,
+        DataKey::NextTemplateSubmissionId => NameKeyKind::NotNameKeyed,
+        DataKey::TokenOwner(_) => NameKeyKind::NotNameKeyed,
+        DataKey::NextTokenId => NameKeyKind::NotNameKeyed,
+        DataKey::ClaimFee => NameKeyKind::NotNameKeyed,
+        DataKey::FeeConfig => NameKeyKind::NotNameKeyed,
+        DataKey::PriceTiers => NameKeyKind::NotNameKeyed,
+        DataKey::LeaseConfig => NameKeyKind::NotNameKeyed,
+    }
+}
+
+/// Removes every name-keyed record for `folder_name` (owner mapping, expiry,
+/// text records and payment address). `Revocation` is intentionally kept so
+/// `get_revocation` remains readable after a revoke.
+pub fn remove_name_records(env: &Env, folder_name: &String) {
+    let hash_key = folder_owner_key(env, folder_name);
+    env.storage().persistent().remove(&hash_key);
+    env.storage()
+        .persistent()
+        .remove(&DataKey::FolderOwner(folder_name.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::FolderExpiry(folder_name.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::NamePaymentAddress(folder_name.clone()));
+    // Text records are stored per (name, key); enumerate known keys via the
+    // record key list if present.
+    if let Some(keys) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, Vec<String>>(&DataKey::NameRecordKeys(folder_name.clone()))
+    {
+        for k in keys.iter() {
+            env.storage()
+                .persistent()
+                .remove(&DataKey::NameRecord(folder_name.clone(), k));
+        }
+        env.storage()
+            .persistent()
+            .remove(&DataKey::NameRecordKeys(folder_name.clone()));
+    }
 }

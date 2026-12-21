@@ -572,3 +572,82 @@ pub fn record_removed(env: &Env, owner: &Address, folder_name: &String, key: &Sy
     }
     .publish(env);
 }
+
+/// Emitted when an owner's `cancel_recovery` is refused because the recovery
+/// has reached the supermajority override threshold (see ADR 0001).
+#[contractevent(topics = ["rec_ovr"], data_format = "vec")]
+pub struct RecoveryOverride {
+    pub owner: Address,
+    pub new_owner: Address,
+    pub approvals: u32,
+    pub threshold: u32,
+}
+
+pub fn recovery_override(
+    env: &Env,
+    owner: &Address,
+    new_owner: &Address,
+    approvals: u32,
+    threshold: u32,
+) {
+    RecoveryOverride {
+        owner: owner.clone(),
+        new_owner: new_owner.clone(),
+        approvals,
+        threshold,
+    }
+    .publish(env);
+}
+
+/// Emitted when a revoked owner's portfolio token ID is burned.
+#[contractevent(topics = ["port_burn"], data_format = "vec")]
+pub struct PortfolioBurned {
+    pub owner: Address,
+    pub token_id: u64,
+}
+
+pub fn portfolio_burned(env: &Env, owner: &Address, token_id: u64) {
+    PortfolioBurned {
+        owner: owner.clone(),
+        token_id,
+    }
+    .publish(env);
+}
+
+/// Audit event emitted once per `revoke_folder`, listing what was removed.
+#[contractevent(topics = ["folder_rv"], data_format = "vec")]
+pub struct FolderRevoked {
+    pub owner: Address,
+    pub folder_name: String,
+    pub token_id: u64,
+    pub token_burned: bool,
+    pub recovery_cancelled: bool,
+    pub records_removed: u32,
+    pub payment_cleared: bool,
+    pub template_usage_decremented: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn folder_revoked(
+    env: &Env,
+    owner: &Address,
+    folder_name: &String,
+    token_id: u64,
+    token_burned: bool,
+    recovery_cancelled: bool,
+    records_removed: u32,
+    payment_cleared: bool,
+    template_usage_decremented: bool,
+) {
+    FolderRevoked {
+        owner: owner.clone(),
+        folder_name: folder_name.clone(),
+        token_id,
+        token_burned,
+        recovery_cancelled,
+        records_removed,
+        payment_cleared,
+        template_usage_decremented,
+    }
+    .publish(env);
+}

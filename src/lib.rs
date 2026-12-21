@@ -39,6 +39,7 @@ use crate::types::AdminOp;
 use crate::types::ClaimFee;
 use crate::types::Template;
 use crate::types::{AdminOp, PortfolioNFT};
+use crate::types::Recovery;
 
 #[contract]
 pub struct FolderContract;
@@ -137,6 +138,12 @@ impl FolderContract {
         storage::block_address(&env, &addr);
         events::address_blocked(&env, &admin, &addr, reason_code);
         Ok(())
+    }
+
+    /// Returns `true` when `addr` is blocked. Central moderation check used by
+    /// every role entry point through `access_control::require_not_blocked`.
+    pub fn is_address_blocked(env: Env, addr: Address) -> bool {
+        access_control::require_not_blocked(&env, &[&addr]).is_err()
     }
 
     pub fn unblock_address(
@@ -386,6 +393,11 @@ impl FolderContract {
     /// Admin-only removal of an abusive or impersonating name. The name is
     /// reserved, not reassigned. `reason_code`: 1 impersonation, 2 abuse,
     /// 3 legal.
+    ///
+    /// Revocation is complete: name mappings, owner records, portfolio token
+    /// ownership, pending claim commits, guardian config, in-flight recovery,
+    /// text records, payment address and template usage are all cleaned up and
+    /// reported in a single `folder_rv` event.
     pub fn revoke_folder(
         env: Env,
         admin: Address,
@@ -510,6 +522,68 @@ impl FolderContract {
 
     pub fn get_template_usage(env: Env, template_id: u32) -> u32 {
         storage::get_template_usage(&env, template_id)
+    }
+
+    // ── Recovery ──────────────────────────────────────────────────────────────
+
+    /// Starts a guardian recovery for `owner`, proposing `new_owner`.
+    /// `new_owner` must not be blocked.
+    pub fn initiate_recovery(
+        env: Env,
+        owner: Address,
+        new_owner: Address,
+    ) -> Result<u32, ContractError> {
+        require_initialized(&env)?;
+        recovery::initiate_recovery(&env, &owner, &new_owner)
+    }
+
+    /// A guardian approves an in-flight recovery. Blocked guardians are refused.
+    pub fn approve_recovery(
+        env: Env,
+        guardian: Address,
+        recovery_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::approve_recovery(&env, &guardian, recovery_id)
+    }
+
+    /// Executes a recovery once its delay has passed. Re-checks that the
+    /// proposed `new_owner` is not blocked.
+    pub fn execute_recovery(env: Env, recovery_id: u32) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::execute_recovery(&env, recovery_id)
+    }
+
+    /// Cancels an in-flight recovery. A supermajority of guardians cannot be
+    /// vetoed by the owner key (see `docs/adr/` for the escalation design).
+    pub fn cancel_recovery(
+        env: Env,
+        owner: Address,
+        recovery_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::cancel_recovery(&env, &owner, recovery_id)
+    }
+
+    /// Returns the in-flight recovery for `owner`, if any.
+    pub fn get_recovery(env: Env, owner: Address) -> Option<Recovery> {
+        recovery::get_recovery(&env, &owner)
+    }
+
+    /// Sets the payment address for `owner`'s name. The payment target must
+    /// not be blocked.
+    pub fn set_payment_address(
+        env: Env,
+        owner: Address,
+        payment_address: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::set_payment_address(&env, &owner, &payment_address)
+    }
+
+    /// Returns the payment address configured for `owner`, if any.
+    pub fn get_payment_address(env: Env, owner: Address) -> Option<Address> {
+        identity_map::get_payment_address(&env, &owner)
     }
 
     // ── Portfolio NFT ─────────────────────────────────────────────────────────

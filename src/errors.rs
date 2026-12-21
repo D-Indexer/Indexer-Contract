@@ -110,4 +110,10 @@ pub enum ContractError {
     /// The admin change timelock has not elapsed.
     /// User message: That admin change is not ready yet.
     AdminChangeNotReady = 35,
+    /// The recovery has supermajority guardian approval and cannot be cancelled by the owner key.
+    /// User message: This recovery has enough guardian approvals and cannot be cancelled.
+    RecoveryNotCancellable = 36,
+    /// The recovery escalation cooldown has not elapsed yet.
+    /// User message: The recovery cooldown has not elapsed yet. Please try again later.
+    RecoveryCooldownActive = 37,
 }

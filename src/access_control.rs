@@ -1,10 +1,40 @@
 use soroban_sdk::{Address, Env, Vec};
 
-use crate::constants::{ADMIN_TIMELOCK_LEDGERS, MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES};
+use crate::constants::{
+    ADMIN_TIMELOCK_LEDGERS, MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES, RECOVERY_OVERRIDE_THRESHOLD,
+};
 use crate::errors::ContractError;
 use crate::events;
 use crate::storage;
 use crate::types::{AdminChange, AdminOp};
+
+/// Single enforcement point for blocklist semantics (see `docs/SECURITY.md`).
+///
+/// Returns `ContractError::AddressBlocked` if any of the supplied addresses is
+/// currently blocked. Callers pass every address that would take on a role in
+/// the operation (actor, target, recipient, ...) so that the policy is applied
+/// uniformly across entry points.
+pub fn require_not_blocked(env: &Env, addresses: &[&Address]) -> Result<(), ContractError> {
+    for address in addresses {
+        if storage::is_blocked(env, address) {
+            return Err(ContractError::AddressBlocked);
+        }
+    }
+    Ok(())
+}
+
+/// Returns `true` when the owner's veto over a recovery is still effective.
+///
+/// Guardian recovery must survive a compromised owner key: once the number of
+/// guardian approvals reaches the supermajority override threshold (the
+/// guardian threshold plus `RECOVERY_OVERRIDE_THRESHOLD`, capped at the
+/// guardian count), the owner can no longer cancel the recovery.
+pub fn owner_cancel_permitted(approvals: u32, threshold: u32, guardian_count: u32) -> bool {
+    let override_threshold = threshold
+        .saturating_add(RECOVERY_OVERRIDE_THRESHOLD)
+        .min(guardian_count);
+    approvals < override_threshold
+}
 
 pub fn require_admin(env: &Env, caller: &Address) -> Result<(), ContractError> {
     caller.require_auth();
@@ -163,7 +193,7 @@ pub fn resign_admin(env: &Env, admin: &Address) -> Result<(), ContractError> {
     }
     match found_index {
         Some(i) => {
-            if admins.len() <= MIN_ADMINS_AFTER_RESIGN {
+            if admins.len() <= crate::constants::MIN_ADMINS_AFTER_RESIGN {
                 return Err(ContractError::AdminQuorumTooLow);
             }
             admins.remove(i);

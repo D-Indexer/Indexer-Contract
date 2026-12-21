@@ -85,3 +85,9 @@ pub const ADMIN_TIMELOCK_LEDGERS: u32 = 172_800;
 
 /// Maximum number of pending admin changes.
 pub const MAX_PENDING_ADMIN_CHANGES: u32 = 16;
+
+/// Number of guardian approvals beyond the configured recovery threshold that
+/// makes a recovery "supermajority" and therefore immune to `cancel_recovery`
+/// by the owner key. A supermajority recovery can only be cancelled by the
+/// guardians themselves (see `docs/adr/` for the escalation design).
+pub const RECOVERY_OVERRIDE_EXTRA_APPROVALS: u32 = 1;

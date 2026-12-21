@@ -130,24 +130,29 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `execute_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_add` / `adm_rm`, then `adm_ex` | 2, 7, `AdminChangeNotFound` (22), `AdminChangeNotReady` (23), `AdminAlreadyExists` (10), `TooManyAdmins` (19), `AdminNotFound` (11), `CannotRemoveLastAdmin` (12) |
 | `cancel_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_cx` | 2, 7, 22 |
 | `upgrade` | `admin: Address, new_wasm_hash: BytesN<32>` | `admin` (must be an admin) | `upgraded` | 2, 7 |
-| `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3); fee token transfer failure aborts the call |
-| `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2 |
-| `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `CommitmentMismatch` (30), then as `claim_folder` |
-| `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder` |
+| `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3), `AddressBlocked` (38); fee token transfer failure aborts the call |
+| `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2, 38 |
+| `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `CommitmentMismatch` (30), 38, then as `claim_folder` |
+| `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder`, plus 38 if either `sponsor` or `owner` is blocked |
 | `renew_folder` | `owner: Address, periods: u32` | `owner` (pays the fee) | `folder_rn` | 2, `LeasesDisabled` (28), `InvalidRenewal` (27), 4 |
 | `set_claim_fee` | `admin: Address, token: Address, amount: i128, treasury: Address` | `admin` (must be an admin) | `fee_set` | 2, 7, `InvalidAmount` (20) |
 | `set_price_tiers` | `admin: Address, tiers: PriceTiers` | `admin` (must be an admin) | — | 2, 7, `InvalidPriceTiers` (26) |
 | `set_lease_config` | `admin: Address, period_days: u32, grace_days: u32` | `admin` (must be an admin) | — | 2, 7 |
 | `withdraw` | `admin: Address, token: Address, to: Address, amount: i128` | `admin` (must be an admin) | `withdraw` | 2, 7, 20, `InsufficientBalance` (21) |
 | `register_template` | `admin: Address, template_id: u32, metadata_uri: String` | `admin` (must be an admin) | `tmpl_reg` | 2, 7, `InvalidTemplateID` (17), `InvalidMetadataURI` (14), `TemplateAlreadyExists` (15), `TemplateLimitReached` (18) |
-| `set_guardians` | `owner: Address, guardians: Vec<Address>, threshold: u32` | `owner` | — | 2, 4, `RecoveryInProgress` (34), `InvalidGuardians` (32) |
-| `initiate_recovery` | `guardian: Address, owner: Address, new_owner: Address` | `guardian` | `rec_init` | 2, `NotGuardian` (33), 4, 34, `FolderAlreadyClaimed` (16) |
-| `approve_recovery` | `guardian: Address, owner: Address` | `guardian` | `rec_appr` | 2, 33, `RecoveryNotFound` (35), `AlreadyApproved` (37) |
-| `execute_recovery` | `owner: Address` | none (anyone) | `rec_exec` | 2, 35, `RecoveryNotReady` (36), 4, 16 |
-| `cancel_recovery` | `owner: Address` | `owner` | `rec_cancel` | 2, 35 |
-| `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
-| `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6 |
-| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
+| `set_guardians` | `owner: Address, guardians: Vec<Address>, threshold: u32` | `owner` | — | 2, 4, `RecoveryInProgress` (34), `InvalidGuardians` (32), 38 |
+| `initiate_recovery` | `guardian: Address, owner: Address, new_owner: Address` | `guardian` | `rec_init` | 2, `NotGuardian` (33), 4, 34, `FolderAlreadyClaimed` (16), 38 |
+| `approve_recovery` | `guardian: Address, owner: Address` | `guardian` | `rec_appr` | 2, 33, `RecoveryNotFound` (35), `AlreadyApproved` (37), 38 |
+| `execute_recovery` | `owner: Address` | none (anyone) | `rec_exec` | 2, 35, `RecoveryNotReady` (36), 4, 16, 38 |
+| `cancel_recovery` | `owner: Address` | `owner` | `rec_cancel` | 2, 35, `RecoveryUncancellable` (39) |
+| `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6), 38 |
+| `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6, 38 |
+| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20), 38 |
+| `submit_template` | `designer: Address, template_id: u32, metadata_uri: String` | `designer` | `tmpl_reg` | 2, 17, `InvalidMetadataURI` (14), `TemplateAlreadyExists` (15), `TemplateLimitReached` (18), 38 |
+| `set_payment_address` | `owner: Address, payment_address: Address` | `owner` | `pay_set` | 2, 4, 38 |
+| `set_text_record` | `owner: Address, key: String, value: String` | `owner` | `rec_set` | 2, 4, 38 |
+| `revoke_folder` | `admin: Address, owner: Address` | `admin` (must be an admin) | `folder_rv`, `port_burn`, `rec_cancel` | 2, 7, 4 |
+=======
 
 Notes:
 
@@ -181,16 +186,39 @@ Notes:
   recovery to a `new_owner` with `initiate_recovery`, which counts as that guardian's approval.
   Other guardians call `approve_recovery`. Once `threshold` approvals are in and `RECOVERY_DELAY`
   (~3 days) has passed, anyone can call `execute_recovery`; it needs no signature because the
-  owner has lost their key. Execution moves `FolderOwner`, `OwnerFolder`, `Portfolio` (with
-  `owner` updated), `UserTemplate` and the guardian set to `new_owner`, and removes every key
-  of the old owner.
+  owner has lost their key. Execution moves every owner-keyed record to `new_owner` — the Folder
+  name mappings (`FolderOwner`, `OwnerFolder`), `Portfolio` (with `owner` updated), `UserTemplate`,
+  the guardian set, the portfolio token ID (`OwnerToken`/`TokenOwner`, so `owner_of(token_id)`
+  returns `new_owner`), `PortfolioHistory`, `LastUpdate`, `PortfolioFlag`, the per-Folder text
+  records and the payment address — and removes every key of the old owner. The list of
+  owner-keyed storage keys lives in one registry in `src/storage.rs`, and a wildcard-free `match`
+  makes adding a new owner-keyed key without registering it a compile error.
   - **Defence against malicious guardians:** until execution, the current owner can
     `cancel_recovery`. Approvals do not carry over to a later recovery. While a recovery is
     pending, `set_guardians` is refused, so the guardians cannot be swapped mid-recovery.
-  - `new_owner` must not hold a Folder or a portfolio. This is checked when the recovery starts and
-    again when it executes.
+  - **Defence against a stolen owner key:** a thief holding the owner key could otherwise cancel
+    every recovery forever. Once `>= RECOVERY_OVERRIDE_THRESHOLD` guardians (all of them, or
+    `threshold + 1` when the set is larger than the threshold) have approved, the recovery becomes
+    **uncancellable**: `cancel_recovery` fails with `RecoveryUncancellable` (39). A minority of
+    malicious guardians cannot reach that supermajority, so an honest owner keeps the veto. See
+    [docs/adr/0001-recovery-cancel-escalation.md](docs/adr/0001-recovery-cancel-escalation.md)
+    for the threat table and the rejected alternatives.
+  - `new_owner` must not hold a Folder or a portfolio, and must not be blocked. This is checked
+    when the recovery starts, when it executes, and for every guardian on `initiate_recovery` and
+    `approve_recovery`.
   - Only one recovery per owner can be pending. Recovery state is persistent and is deleted on
     execute or cancel.
+- **Blocklist policy.** `block_address` is enforced through one helper,
+  `access_control::require_not_blocked(env, &[&Address])`, which fails with `AddressBlocked` (38).
+  A blocked address is refused as a claimer, sponsor, recovery target, guardian, designer
+  (`submit_template`), payment address (`set_payment_address`) and template selector; royalties
+  owed to a blocked designer are skipped rather than paid out. The full role-by-role table and
+  rationale is in [docs/SECURITY.md](docs/SECURITY.md).
+- **Revocation.** `revoke_folder` (admin-only) removes the name mappings and every owner-keyed
+  record listed above, decrements the owner's `TemplateUsage` counter, burns the portfolio token
+  ID (`port_burn`, `NextTokenId` is not reused), cancels any in-flight recovery with `rec_cancel`,
+  and emits one `folder_rv` event listing what was removed. After a revoke, no getter returns data
+  for the revoked owner or name except `get_revocation`.
 - Admin changes are timelocked: `queue_admin_change` schedules them, and any admin can run
   `execute_admin_change` once `ADMIN_TIMELOCK_LEDGERS` (~24h) have passed, or `cancel_admin_change`
   before then. An admin may remove itself as long as another admin remains.
@@ -257,7 +285,8 @@ Codes are stable. New errors are appended and never renumbered.
 | 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
 | 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
-| 37 | `AlreadyApproved` | | |
+| 37 | `AlreadyApproved` | 38 | `AddressBlocked` |
+| 39 | `RecoveryUncancellable` | | |
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
@@ -273,8 +302,8 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    limited window of recent ledgers.
 2. **Route.** `topics[0]` is a `Symbol` naming the event: `init`, `adm_add`, `adm_rm`,
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
-   `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `withdraw`, `rec_init`, `rec_appr`, `rec_exec`,
-   `rec_cancel`.
+   `tmpl_set`, `port_mint`, `port_upd`, `port_burn`, `fee_set`, `withdraw`, `rec_init`, `rec_appr`,
+   `rec_exec`, `rec_cancel`, `folder_rv`, `pay_set`, `rec_set`.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
    `port_mint` is `[owner, template_id, ipfs_cid]`). Decode by position and ignore any trailing
    fields you don't know about: fields are only ever appended.
@@ -340,7 +369,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 - [docs/EVENTS.md](docs/EVENTS.md): event schema (the backend depends on it)
 - [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
-- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, known risks
+- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
+- [docs/adr/0001-recovery-cancel-escalation.md](docs/adr/0001-recovery-cancel-escalation.md): recovery cancel escalation design
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): deploying and redeploying
 - [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md): pre-release gates
 - [docs/testnet-smoke-run.md](docs/testnet-smoke-run.md): recorded end-to-end testnet run

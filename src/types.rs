@@ -131,4 +131,102 @@ pub enum DataKey {
     TemplateDesigner(u32),
     // template usage
     TemplateUsage(u32),
+    // portfolio moderation: owner -> last update ledger
+    LastUpdate(Address),
+    // recovery: owner -> guardian configuration
+    GuardianConfig(Address),
+    // recovery: owner -> in-flight recovery state
+    Recovery(Address),
+    // rate limiting: owner -> last action ledger
+    RateLimit(Address),
+    // per-folder records: folder_name -> record value
+    FolderRecord(String),
+    // per-folder payment address: folder_name -> payment address
+    FolderPayment(String),
 }
+
+/// Classification of a [`DataKey`] for the per-owner / per-name key registries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyScope {
+    /// Keyed by an owner `Address`; must be rekeyed on recovery and removed on revoke.
+    Owner,
+    /// Keyed by a folder name `String`; must be removed on revoke.
+    Name,
+    /// Not keyed by an owner or folder name.
+    Global,
+}
+
+/// Compile-time exhaustiveness guard: every `DataKey` variant must be classified
+/// here. There is deliberately no wildcard arm, so adding a new variant (in
+/// particular a new `Address`-keyed one) fails to compile until it is registered.
+pub fn key_scope(key: &DataKey) -> KeyScope {
+    match key {
+        // owner-keyed variants
+        DataKey::Admin(_)
+        | DataKey::OwnerFolder(_)
+        | DataKey::UserTemplate(_)
+        | DataKey::Portfolio(_)
+        | DataKey::PortfolioHistory(_)
+        | DataKey::OwnerToken(_)
+        | DataKey::BlockedAddress(_)
+        | DataKey::PortfolioFlag(_)
+        | DataKey::LastUpdate(_)
+        | DataKey::GuardianConfig(_)
+        | DataKey::Recovery(_)
+        | DataKey::RateLimit(_) => KeyScope::Owner,
+
+        // name-keyed variants
+        DataKey::FolderOwner(_)
+        | DataKey::FolderExpiry(_)
+        | DataKey::FolderRecord(_)
+        | DataKey::FolderPayment(_) => KeyScope::Name,
+
+        // global / non-owner-keyed variants
+        DataKey::AdminList
+        | DataKey::AdminIndex(_)
+        | DataKey::AdminCount
+        | DataKey::Initialized
+        | DataKey::Config
+        | DataKey::FolderOwnerHash(_)
+        | DataKey::Template(_)
+        | DataKey::TemplateList
+        | DataKey::NextTokenId
+        | DataKey::TokenOwner(_)
+        | DataKey::ClaimFee
+        | DataKey::FeeConfig
+        | DataKey::PriceTiers
+        | DataKey::LeaseConfig
+        | DataKey::PendingAdminChanges
+        | DataKey::NextAdminChangeId
+        | DataKey::TemplateSubmission(_)
+        | DataKey::PendingTemplateSubmissions
+        | DataKey::NextTemplateSubmissionId
+        | DataKey::TemplateDesigner(_)
+        | DataKey::TemplateUsage(_) => KeyScope::Global,
+    }
+}
+
+/// Registry of every per-owner `DataKey` constructor. `rekey_identity`,
+/// `remove_owner_records` and `extend_owner_ttl` are generated from this list.
+pub const OWNER_KEYS: &[fn(&Address) -> DataKey] = &[
+    |a| DataKey::Admin(a.clone()),
+    |a| DataKey::OwnerFolder(a.clone()),
+    |a| DataKey::UserTemplate(a.clone()),
+    |a| DataKey::Portfolio(a.clone()),
+    |a| DataKey::PortfolioHistory(a.clone()),
+    |a| DataKey::OwnerToken(a.clone()),
+    |a| DataKey::BlockedAddress(a.clone()),
+    |a| DataKey::PortfolioFlag(a.clone()),
+    |a| DataKey::LastUpdate(a.clone()),
+    |a| DataKey::GuardianConfig(a.clone()),
+    |a| DataKey::Recovery(a.clone()),
+    |a| DataKey::RateLimit(a.clone()),
+];
+
+/// Registry of every per-name `DataKey` constructor, used when revoking a folder.
+pub const NAME_KEYS: &[fn(&String) -> DataKey] = &[
+    |n| DataKey::FolderOwner(n.clone()),
+    |n| DataKey::FolderExpiry(n.clone()),
+    |n| DataKey::FolderRecord(n.clone()),
+    |n| DataKey::FolderPayment(n.clone()),
+];
