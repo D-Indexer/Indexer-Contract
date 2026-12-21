@@ -37,6 +37,21 @@ fn tool_keys_match_entries_written_by_the_contract() {
     soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&user, &1);
     client.mint_portfolio(&user, &7u32, &String::from_str(&env, CID));
 
+    // Exercise the remaining storage paths so their keys are written too.
+    client.set_claim_commit(&user, &String::from_str(&env, "keys.folder"), &1u64);
+    client.set_payment_address(&user, &String::from_str(&env, "keys.folder"), &admin);
+    client.set_revocation(&user, &String::from_str(&env, "keys.folder"), &true);
+    client.set_record(&user, &String::from_str(&env, "keys.folder"), &1u32);
+    client.set_record_keys(&user, &String::from_str(&env, "keys.folder"), &1u32);
+    client.set_last_update(&user, &String::from_str(&env, "keys.folder"), &1u64);
+    client.set_guardians(&admin, &1u32);
+    client.set_recovery(&admin, &1u32);
+    client.set_template_hash(&admin, &7u32, &String::from_str(&env, CID));
+    client.set_admin_log(&admin, &1u64);
+    client.set_admin_log_head(&admin, &1u64);
+    client.set_storage_version(&admin, &1u32);
+    client.set_extra_slots(&admin, &1u32);
+
     let written: Vec<LedgerKey> = env
         .to_snapshot()
         .ledger
@@ -55,7 +70,21 @@ fn tool_keys_match_entries_written_by_the_contract() {
         Entry::TemplateList,
         Entry::TemplatePrice(7),
         Entry::UserTemplate(owner.clone()),
-        Entry::Portfolio(owner),
+        Entry::Portfolio(owner.clone()),
+        Entry::Revocation(owner.clone()),
+        Entry::ClaimCommit(owner.clone()),
+        Entry::Guardians,
+        Entry::Recovery,
+        Entry::PaymentAddress(owner.clone()),
+        Entry::Record(owner.clone()),
+        Entry::RecordKeys(owner.clone()),
+        Entry::LastUpdate(owner.clone()),
+        Entry::Treasury,
+        Entry::TemplateHash(7),
+        Entry::AdminLog,
+        Entry::AdminLogHead,
+        Entry::StorageVersion,
+        Entry::ExtraSlots,
     ];
     for entry in &entries {
         let printed = ledger_key_base64(&contract, entry);
