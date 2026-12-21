@@ -2,6 +2,8 @@ use soroban_sdk::{contractevent, Address, BytesN, Env, String};
 
 use crate::types::Config;
 
+use crate::types::PortfolioStatus;
+
 use crate::types::TemplatePrice;
 
 #[contractevent(topics = ["folder_cl"], data_format = "vec")]
@@ -412,8 +414,12 @@ pub fn address_unblocked(env: &Env, admin: &Address, address: &Address) {
 pub struct PortfolioFlagSet {
     pub admin: Address,
     pub owner: Address,
+    /// Legacy numeric flag, kept for backwards compatibility with existing
+    /// indexers. Mirrors `status` as a `u32` (see `PortfolioStatus`).
     pub flag: u32,
     pub reason_code: u32,
+    /// Appended field: the typed portfolio status after the change.
+    pub status: PortfolioStatus,
 }
 
 pub fn portfolio_flag_set(
@@ -422,11 +428,39 @@ pub fn portfolio_flag_set(
     owner: &Address,
     flag: u32,
     reason_code: u32,
+    status: &PortfolioStatus,
 ) {
     PortfolioFlagSet {
         admin: admin.clone(),
         owner: owner.clone(),
         flag,
+        reason_code,
+        status: status.clone(),
+    }
+    .publish(env);
+}
+
+/// Emitted alongside `port_flag` so the admin log records every portfolio
+/// status transition (including clears on burn/revoke).
+#[contractevent(topics = ["port_stat"], data_format = "vec")]
+pub struct PortfolioStatusChanged {
+    pub admin: Address,
+    pub owner: Address,
+    pub status: PortfolioStatus,
+    pub reason_code: u32,
+}
+
+pub fn portfolio_status_changed(
+    env: &Env,
+    admin: &Address,
+    owner: &Address,
+    status: &PortfolioStatus,
+    reason_code: u32,
+) {
+    PortfolioStatusChanged {
+        admin: admin.clone(),
+        owner: owner.clone(),
+        status: status.clone(),
         reason_code,
     }
     .publish(env);

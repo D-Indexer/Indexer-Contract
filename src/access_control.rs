@@ -4,6 +4,7 @@ use crate::constants::{ADMIN_TIMELOCK_LEDGERS, MAX_ADMINS, MAX_PENDING_ADMIN_CHA
 use crate::errors::ContractError;
 use crate::events;
 use crate::storage;
+use crate::time::{Ledgers, Seconds};
 use crate::types::{AdminChange, AdminOp};
 
 pub fn require_admin(env: &Env, caller: &Address) -> Result<(), ContractError> {
@@ -50,6 +51,10 @@ pub fn remove_admin(env: &Env, caller: &Address, target: &Address) -> Result<(),
 
 /// Queues an admin change and returns its op ID. The change becomes
 /// executable once `ADMIN_TIMELOCK_LEDGERS` ledgers have elapsed.
+///
+/// Both the ledger-sequence ETA (`eta_ledger`) and the wall-clock ETA
+/// (`eta_timestamp`) are stored so that pending changes created before the
+/// time-base migration keep working after an upgrade.
 pub fn queue_admin_change(
     env: &Env,
     caller: &Address,
@@ -62,13 +67,17 @@ pub fn queue_admin_change(
         return Err(ContractError::AdminChangeQueueFull);
     }
     let op_id = storage::next_admin_change_id(env);
-    let eta_ledger = env.ledger().sequence() + ADMIN_TIMELOCK_LEDGERS;
+    let now_ledger = Ledgers::now(env);
+    let now_ts = Seconds::now(env);
+    let eta_ledger = now_ledger.add(ADMIN_TIMELOCK_LEDGERS).raw();
+    let eta_timestamp = now_ts.add(ADMIN_TIMELOCK_LEDGERS.to_seconds()).raw();
     pending.push_back((
         op_id,
         AdminChange {
             op,
             target: target.clone(),
             eta_ledger,
+            eta_timestamp,
         },
     ));
     storage::save_pending_admin_changes(env, &pending);
@@ -92,7 +101,7 @@ pub fn execute_admin_change(env: &Env, caller: &Address, op_id: u32) -> Result<(
         }
     }
     let (_, change) = found.ok_or(ContractError::AdminChangeNotFound)?;
-    if env.ledger().sequence() < change.eta_ledger {
+    if !admin_change_ready(env, &change) {
         return Err(ContractError::AdminChangeNotReady);
     }
     storage::save_pending_admin_changes(env, &remaining);
@@ -122,6 +131,20 @@ pub fn cancel_admin_change(env: &Env, caller: &Address, op_id: u32) -> Result<()
     storage::save_pending_admin_changes(env, &remaining);
     events::admin_change_cancelled(env, caller, op_id, &change.target);
     Ok(())
+}
+
+/// Returns whether a queued admin change may execute.
+///
+/// Changes queued after the migration carry both `eta_ledger` and
+/// `eta_timestamp`; the wall-clock ETA is authoritative. Changes queued before
+/// the migration only have `eta_ledger` set (`eta_timestamp == 0`) and fall
+/// back to the ledger-sequence check so they still execute correctly.
+fn admin_change_ready(env: &Env, change: &AdminChange) -> bool {
+    if change.eta_timestamp != 0 {
+        Seconds::now(env).raw() >= change.eta_timestamp
+    } else {
+        Ledgers::now(env).raw() >= change.eta_ledger
+    }
 }
 
 fn apply_add_admin(env: &Env, caller: &Address, new_admin: &Address) -> Result<(), ContractError> {

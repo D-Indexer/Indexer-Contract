@@ -36,7 +36,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Template registry (register, get, list) | ✅ | Admin-only, at most 256 templates, metadata must be `ipfs://` |
 | Template selection per user | ✅ | Kept in sync with the minted portfolio |
 | Portfolio mint / update / read | ✅ | One portfolio per address |
-| `verify_portfolio` | 🟡 | Returns whether the address has a portfolio. It does not check the content behind the CID. |
+| `verify_portfolio` | 🟡 | Returns whether the address has a portfolio. It does not check the content behind the CID. Returns `false` for a portfolio whose status is `Hidden` (see [Portfolio status](#portfolio-status)). |
 | Input validation (names, CIDs, URIs, IDs) | ✅ | Checks shape only, see [docs/VALIDATION.md](docs/VALIDATION.md) |
 | Admin management | 🟡 | Add/remove with a 10-admin cap and last-admin protection. Any single admin can act alone; no two-step transfer or threshold ([#140](https://github.com/D-Indexer/Indexer-Contract/issues/140)). |
 | Events for every state change | 🟡 | All writes emit events. There is no schema version field yet ([#137](https://github.com/D-Indexer/Indexer-Contract/issues/137)). |
@@ -133,7 +133,7 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3); fee token transfer failure aborts the call |
 | `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2 |
 | `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `CommitmentMismatch` (30), then as `claim_folder` |
-| `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder` |
+| `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String, deadline_ledger: u32` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder`, `SponsorshipExpired` (38) |
 | `renew_folder` | `owner: Address, periods: u32` | `owner` (pays the fee) | `folder_rn` | 2, `LeasesDisabled` (28), `InvalidRenewal` (27), 4 |
 | `set_claim_fee` | `admin: Address, token: Address, amount: i128, treasury: Address` | `admin` (must be an admin) | `fee_set` | 2, 7, `InvalidAmount` (20) |
 | `set_price_tiers` | `admin: Address, tiers: PriceTiers` | `admin` (must be an admin) | — | 2, 7, `InvalidPriceTiers` (26) |
@@ -202,6 +202,33 @@ Notes:
   contract's own address to collect fees into the contract-held treasury.
 - `withdraw` moves contract-held tokens; each call is capped at `MAX_WITHDRAW_PER_CALL`
   (`src/constants.rs`) and amounts must be positive and not above the balance.
+- **Time bases.** Delays are either wall-clock (`Seconds`) or ledger-count (`Ledgers`); the two
+  types live in `src/time.rs` and cannot be mixed. The decision record is
+  [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md). In short:
+  - **Wall-clock (seconds, `env.ledger().timestamp()`):** user-facing promises — lease period and
+    grace, `RECOVERY_DELAY`, `ADMIN_TIMELOCK`, and the `minted_at` / `at` fields of portfolio
+    records. These are compared against timestamps, so they keep their meaning when the ledger
+    close time drifts.
+  - **Ledger-count (ledgers, `env.ledger().sequence()`):** anti-front-running delays that only
+    care about ordering — `MIN_REVEAL_DELAY`, `REVEAL_WINDOW`, the per-owner update interval, and
+    the `deadline_ledger` of `sponsored_claim`.
+  - `get_limits` returns every delay with its unit in the field name. Pending recoveries and
+    queued admin changes created before the migration are still honoured: their stored ledger
+    values are converted to timestamps on read, and `migrate` rewrites them in place.
+- **Portfolio status.** `set_portfolio_flag(admin, owner, status, reason)` requires an existing
+  portfolio and takes a `PortfolioStatus`:
+  - `Visible` — the default; the portfolio is shown and verifies.
+  - `Flagged` — the portfolio is shown and still verifies, but the flag and reason are returned by
+    `get_portfolio_status` so verifiers and the frontend can surface a warning.
+  - `Hidden` — the portfolio is withheld from public reads: `verify_portfolio` returns `false`
+    and `verify_folder` returns `false` for its Folder. `get_portfolio` still returns the record
+    to its owner and to admins. The flag is cleared on burn or revoke, and every change is
+    appended to the admin log.
+- **Sponsored claims.** `sponsored_claim` takes a `deadline_ledger` that the owner signs together
+  with the sponsor, owner and folder name, so a sponsor cannot bind a name the owner did not
+  intend to claim after the deadline. A call submitted at or after `deadline_ledger` fails with
+  `SponsorshipExpired` (38). Clients must also set a short `signatureExpirationLedger` on the
+  owner's auth entry; see [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md).
 
 ### Reads
 
@@ -224,12 +251,14 @@ Notes:
 | `version` | — | `u32` contract version | — |
 | `treasury_balance` | `token: Address` | contract's `i128` balance of `token` | — |
 | `get_guardians` | `owner: Address` | `Option<GuardianConfig { guardians, threshold }>` | — |
-| `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_ledger }>` | — |
+| `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_at }>` (`initiated_at` is a ledger timestamp in seconds) | — |
+| `get_limits` | — | `Limits` with the unit of every delay: `min_reveal_delay_ledgers`, `reveal_window_ledgers`, `recovery_delay_secs`, `admin_timelock_secs`, `min_update_interval_ledgers` | — |
 | `get_user_template` | `owner: Address` | `Option<u32>` | — |
 | `get_min_update_interval` | — | `u32` ledgers between updates per owner (0 = no limit) | — |
 | `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at }` | `PortfolioNotFound` (5) |
+| `get_portfolio_status` | `owner: Address` | `PortfolioStatus` (`Visible`, `Flagged` or `Hidden`) | `PortfolioNotFound` (5) |
 | `get_portfolio_history` | `owner: Address` | `Vec<CidEntry { cid, at }>`: the last 10 CIDs with ledger timestamps, oldest first (empty if never minted) | — |
-| `verify_portfolio` | `owner: Address` | `bool`: whether the owner has a portfolio | — |
+| `verify_portfolio` | `owner: Address` | `bool`: whether the owner has a portfolio that is not `Hidden` | — |
 | `get_portfolio_by_folder` | `folder_name: String` | `PortfolioNFT` for the Folder's owner | `InvalidFolderName` (9), `FolderNotFound` (4), `PortfolioNotFound` (5) |
 | `verify_folder` | `folder_name: String` | `bool`: whether the Folder resolves to a portfolio | `InvalidFolderName` (9), `FolderNotFound` (4) |
 
@@ -257,7 +286,7 @@ Codes are stable. New errors are appended and never renumbered.
 | 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
 | 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
-| 37 | `AlreadyApproved` | | |
+| 37 | `AlreadyApproved` | 38 | `SponsorshipExpired` |
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
@@ -341,6 +370,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 - [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
 - [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, known risks
+- [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md): which delays are wall-clock and which are ledger-count
+- [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md): sponsored claim deadlines and wallet requirements
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): deploying and redeploying
 - [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md): pre-release gates
 - [docs/testnet-smoke-run.md](docs/testnet-smoke-run.md): recorded end-to-end testnet run

@@ -2,18 +2,25 @@
 //!
 //! An owner nominates up to `MAX_GUARDIANS` guardians and a threshold. If the
 //! owner loses their key, a guardian proposes a `new_owner`. Once `threshold`
-//! guardians have approved and `RECOVERY_DELAY` ledgers have passed, anyone can
+//! guardians have approved and the recovery delay has passed, anyone can
 //! execute the recovery, which re-keys the Folder, portfolio, template
 //! selection and guardian set to `new_owner`. Until then the current owner can
 //! cancel, which is the defence against colluding guardians.
+//!
+//! The recovery delay is a user-facing promise (the owner must have a
+//! predictable window to cancel), so per the time ADR it is measured in
+//! wall-clock seconds (`Seconds`). Recoveries initiated before the migration
+//! only recorded a ledger sequence; those are still honoured by converting
+//! their ledger count to seconds with the ledger close time in effect.
 
 use soroban_sdk::{Address, Env, Vec};
 
 use crate::access_control::require_owner;
-use crate::constants::{MAX_GUARDIANS, RECOVERY_DELAY};
+use crate::constants::{MAX_GUARDIANS, RECOVERY_DELAY_SECONDS};
 use crate::errors::ContractError;
 use crate::events;
 use crate::storage;
+use crate::time::{Ledgers, Seconds};
 use crate::types::{GuardianConfig, Recovery};
 
 pub fn set_guardians(
@@ -94,7 +101,8 @@ pub fn initiate_recovery(
         &Recovery {
             new_owner: new_owner.clone(),
             approvals,
-            initiated_ledger: env.ledger().sequence(),
+            initiated_ledger: Ledgers::now(env).raw(),
+            initiated_at: Some(Seconds::now(env)),
         },
     );
     events::recovery_initiated(env, guardian, owner, new_owner);
@@ -122,8 +130,8 @@ pub fn approve_recovery(
 pub fn execute_recovery(env: &Env, owner: &Address) -> Result<Address, ContractError> {
     let recovery = storage::get_recovery(env, owner).ok_or(ContractError::RecoveryNotFound)?;
     let config = storage::get_guardians(env, owner).ok_or(ContractError::RecoveryNotFound)?;
-    let ready_at = recovery.initiated_ledger.saturating_add(RECOVERY_DELAY);
-    if recovery.approvals.len() < config.threshold || env.ledger().sequence() < ready_at {
+    let ready_at = recovery_ready_at(env, &recovery);
+    if recovery.approvals.len() < config.threshold || Seconds::now(env) < ready_at {
         return Err(ContractError::RecoveryNotReady);
     }
     let folder_name = storage::get_owner_folder(env, owner).ok_or(ContractError::FolderNotFound)?;
@@ -137,6 +145,20 @@ pub fn execute_recovery(env: &Env, owner: &Address) -> Result<Address, ContractE
     storage::rekey_identity(env, &folder_name, owner, &recovery.new_owner);
     events::recovery_executed(env, owner, &recovery.new_owner, &folder_name);
     Ok(recovery.new_owner)
+}
+
+/// Wall-clock instant at which a recovery becomes executable.
+///
+/// Recoveries created after the migration carry `initiated_at`. Pending
+/// recoveries created before it only have `initiated_ledger`; for those we
+/// convert the ledger count to seconds using the ledger close time currently
+/// in effect, so they still execute after the intended delay.
+fn recovery_ready_at(env: &Env, recovery: &Recovery) -> Seconds {
+    let initiated_at = match recovery.initiated_at {
+        Some(at) => at,
+        None => Seconds::from_ledgers(env, Ledgers::new(recovery.initiated_ledger)),
+    };
+    initiated_at.saturating_add(RECOVERY_DELAY_SECONDS)
 }
 
 pub fn cancel_recovery(env: &Env, owner: &Address) -> Result<(), ContractError> {

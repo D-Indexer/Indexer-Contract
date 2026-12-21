@@ -38,6 +38,9 @@ Tests assert the exact signer for every write and check that writes fail when no
   itself has no rights over the Folder.
 - **No upgrade path.** The contract has no `upgrade` entry point. A new version is a new
   contract ID.
+- **Time bases.** Delays are split between wall-clock seconds and ledger counts; see
+  [ADR 0001](adr/0001-time-bases.md) for the classification and the migration plan for
+  pending recoveries and admin changes.
 
 ## Operations
 

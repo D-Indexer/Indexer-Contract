@@ -1,11 +1,15 @@
 use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, String};
 
 use crate::access_control::{require_admin, require_owner};
-use crate::constants::{MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW};
+use crate::constants::{
+    MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW, SPONSOR_CLAIM_WINDOW_LEDGERS,
+    SPONSOR_MAX_CLAIMS_PER_WINDOW,
+};
 use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
 use crate::storage;
+use crate::time::{Ledgers, Seconds};
 use crate::types::{ClaimCommitment, Revocation};
 use crate::validation;
 
@@ -23,12 +27,13 @@ fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
     let Some(expiry) = storage::get_folder_expiry(env, folder_name) else {
         return LeaseState::Active;
     };
-    let now = env.ledger().timestamp();
+    let now = Seconds::now(env);
+    let expiry = Seconds(expiry);
     if now < expiry {
         return LeaseState::Active;
     }
     // Leases granted before leases were disabled keep expiring, with no grace.
-    let grace = storage::get_lease_config(env).map_or(0, |c| c.grace_secs);
+    let grace = Seconds(storage::get_lease_config(env).map_or(0, |c| c.grace_secs));
     if now < expiry.saturating_add(grace) {
         LeaseState::Grace
     } else {
@@ -45,17 +50,33 @@ pub fn claim_folder(env: &Env, owner: &Address, folder_name: &String) -> Result<
 }
 
 /// Claim paid by `sponsor` and owned by `owner`; both must authorize.
+///
+/// The owner's signature covers `deadline_ledger` (and `max_fee`), so a
+/// sponsor cannot submit the claim after the owner's intent has expired.
+/// Sponsors are also rate limited per ledger window to bound bot-driven
+/// squatting.
 pub fn sponsored_claim(
     env: &Env,
     sponsor: &Address,
     owner: &Address,
     folder_name: &String,
+    max_fee: i128,
+    deadline_ledger: u32,
 ) -> Result<(), ContractError> {
     sponsor.require_auth();
     require_owner(env, owner)?;
     if storage::is_blocked(env, owner) || storage::is_blocked(env, sponsor) {
         return Err(ContractError::AddressBlocked);
     }
+    let now = Ledgers::now(env);
+    if now > Ledgers(deadline_ledger) {
+        return Err(ContractError::SponsorshipExpired);
+    }
+    let fee = pricing::quote_claim(env, folder_name)?;
+    if fee > max_fee {
+        return Err(ContractError::FeeExceedsMax);
+    }
+    storage::record_sponsor_claim(env, sponsor, now, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW)?;
     claim(env, sponsor, owner, folder_name)?;
     events::claim_sponsored(env, sponsor, owner, folder_name);
     Ok(())
@@ -89,7 +110,7 @@ pub fn commit_claim(
         owner,
         &ClaimCommitment {
             commitment: commitment.clone(),
-            ledger: env.ledger().sequence(),
+            ledger: Ledgers::now(env).0,
         },
     );
     Ok(())
@@ -106,11 +127,12 @@ pub fn reveal_claim(
 ) -> Result<(), ContractError> {
     require_owner(env, owner)?;
     let commit = storage::get_claim_commit(env, owner).ok_or(ContractError::CommitmentNotFound)?;
-    let now = env.ledger().sequence();
-    if now < commit.ledger.saturating_add(MIN_REVEAL_DELAY) {
+    let now = Ledgers::now(env);
+    let committed = Ledgers(commit.ledger);
+    if now < committed.saturating_add(Ledgers(MIN_REVEAL_DELAY)) {
         return Err(ContractError::RevealTooEarly);
     }
-    if now > commit.ledger.saturating_add(REVEAL_WINDOW) {
+    if now > committed.saturating_add(Ledgers(REVEAL_WINDOW)) {
         return Err(ContractError::CommitmentNotFound);
     }
     if claim_commitment(env, owner, folder_name, salt) != commit.commitment {
@@ -168,10 +190,10 @@ pub(crate) fn check_claim(
     }
     let expiry = match storage::get_lease_config(env) {
         Some(lease) => Some(
-            env.ledger()
-                .timestamp()
-                .checked_add(lease.period_secs)
-                .ok_or(ContractError::InvalidRenewal)?,
+            Seconds::now(env)
+                .checked_add(Seconds(lease.period_secs))
+                .ok_or(ContractError::InvalidRenewal)?
+                .0,
         ),
         None => None,
     };
@@ -207,12 +229,10 @@ pub(crate) fn apply_claim(
 
     storage::set_folder_owner(env, folder_name, owner);
     if let Some(lease) = storage::get_lease_config(env) {
-        let expiry = env
-            .ledger()
-            .timestamp()
-            .checked_add(lease.period_secs)
+        let expiry = Seconds::now(env)
+            .checked_add(Seconds(lease.period_secs))
             .ok_or(ContractError::InvalidRenewal)?;
-        storage::set_folder_expiry(env, folder_name, expiry);
+        storage::set_folder_expiry(env, folder_name, expiry.0);
     }
     events::folder_claimed(env, owner, folder_name, fee_paid);
 }
@@ -237,18 +257,19 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
         return Err(ContractError::FolderNotFound);
     }
 
-    let new_expiry = lease
-        .period_secs
-        .checked_mul(periods as u64)
-        .and_then(|extra| expiry.checked_add(extra))
+    let extra = Seconds(lease.period_secs)
+        .checked_mul(periods)
+        .ok_or(ContractError::InvalidRenewal)?;
+    let new_expiry = Seconds(expiry)
+        .checked_add(extra)
         .ok_or(ContractError::InvalidRenewal)?;
     let fee = pricing::quote_claim(env, &folder_name)?
         .checked_mul(periods as i128)
         .ok_or(ContractError::InvalidRenewal)?;
     pricing::charge(env, owner, fee);
-    storage::set_folder_expiry(env, &folder_name, new_expiry);
-    events::folder_renewed(env, owner, &folder_name, new_expiry);
-    Ok(new_expiry)
+    storage::set_folder_expiry(env, &folder_name, new_expiry.0);
+    events::folder_renewed(env, owner, &folder_name, new_expiry.0);
+    Ok(new_expiry.0)
 }
 
 pub fn get_folder(env: &Env, folder_name: &String) -> Result<Address, ContractError> {
@@ -292,13 +313,14 @@ pub fn revoke_folder(
 
     storage::remove_folder(env, folder_name, &owner);
     storage::remove_owner_records(env, &owner);
+    storage::clear_portfolio_status(env, &owner);
     storage::set_revocation(
         env,
         folder_name,
         &Revocation {
             admin: admin.clone(),
             reason_code,
-            ledger: env.ledger().sequence(),
+            ledger: Ledgers::now(env).0,
         },
     );
     events::folder_revoked(env, admin, folder_name, &owner, reason_code);
