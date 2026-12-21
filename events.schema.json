@@ -136,6 +136,111 @@
       ]
     },
     {
+      "topic": "tmpl_price",
+      "struct": "TemplatePriceSet",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "template_id",
+          "type": "u32"
+        },
+        {
+          "name": "price",
+          "type": "i128"
+        }
+      ]
+    },
+    {
+      "topic": "folder_rev",
+      "struct": "FolderRevoked",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "folder_name",
+          "type": "String"
+        }
+      ]
+    },
+    {
+      "topic": "rec_init",
+      "struct": "RecoveryInitialized",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "guardian",
+          "type": "Address"
+        }
+      ]
+    },
+    {
+      "topic": "rec_exec",
+      "struct": "RecoveryExecuted",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "guardian",
+          "type": "Address"
+        }
+      ]
+    },
+    {
+      "topic": "migrated",
+      "struct": "Migrated",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "from_version",
+          "type": "u32"
+        },
+        {
+          "name": "to_version",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "topic": "tid_backfill",
+      "struct": "TokenIdBackfilled",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "template_id",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "topic": "contract_upg",
+      "struct": "ContractUpgraded",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "Address"
+        },
+        {
+          "name": "new_wasm_hash",
+          "type": "Bytes"
+        }
+      ]
+    },
+    {
       "topic": "lease_set",
       "struct": "LeaseConfigSet",
       "data_format": "vec",

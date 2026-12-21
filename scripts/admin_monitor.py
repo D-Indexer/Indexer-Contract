@@ -27,7 +27,7 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-PRIVILEGED = {"init", "adm_add", "adm_rm", "tmpl_reg", "treas_set", "tmpl_price",
+PRIVILEGED = {"init", "adm_add", "adm_rm", "adm_ex", "tmpl_reg", "treas_set", "tmpl_price",
               "lease_set", "tiers_set", "upd_int",
               "upgrade", "pause", "unpause"}
 # Event data is a vec of the event struct's fields (see src/events.rs).
@@ -35,6 +35,7 @@ FIELDS = {
     "init": ["admin"],
     "adm_add": ["admin", "new_admin"],
     "adm_rm": ["admin", "target"],
+    "adm_ex": ["admin", "action", "target"],
     "tmpl_reg": ["template_id", "metadata_uri", "creator"],
     "treas_set": ["admin", "treasury"],
     "tmpl_price": ["admin", "template_id", "price"],
@@ -43,6 +44,8 @@ FIELDS = {
     "upd_int": ["admin", "ledgers"],
 }
 ACTOR_FIELD = {"tmpl_reg": "creator"}
+# Admin-set changes that must be preceded by a matching timelocked execution.
+ADMIN_MUTATIONS = {"adm_add", "adm_rm"}
 PAGE_LIMIT = 200
 # First run without a cursor: look back ~1 hour (5 s ledgers).
 FIRST_RUN_LOOKBACK = 720
@@ -174,15 +177,60 @@ def decode_event(event):
     }
 
 
-def evaluate(decoded, expected_admins):
-    """Attaches `priority` and `reasons` to a decoded privileged event."""
+def _admin_mutation_key(decoded):
+    """Identifies the admin-set change an event performs, or None."""
+    name = decoded["event"]
+    if name == "adm_add":
+        return ("add", decoded["details"].get("new_admin"))
+    if name == "adm_rm":
+        return ("remove", decoded["details"].get("target"))
+    if name == "adm_ex":
+        action = decoded["details"].get("action")
+        target = decoded["details"].get("target")
+        if isinstance(action, str):
+            action = action.lower()
+        if action in ("add", "remove"):
+            return (action, target)
+    return None
+
+
+def evaluate(decoded, expected_admins, executed=None):
+    """Attaches `priority` and `reasons` to a decoded privileged event.
+
+    `executed` is the set of admin-set changes already performed through the
+    timelock (matching `adm_ex` events seen so far). An `adm_add`/`adm_rm`
+    whose change is not in that set bypassed the timelock and is flagged.
+    """
     reasons = []
     if decoded["actor"] not in expected_admins:
         reasons.append(f"actor {decoded['actor']} is not an expected admin")
     new_admin = decoded["details"].get("new_admin")
     if decoded["event"] == "adm_add" and new_admin not in expected_admins:
         reasons.append(f"unexpected address {new_admin} was granted admin")
+    if decoded["event"] in ADMIN_MUTATIONS:
+        key = _admin_mutation_key(decoded)
+        if executed is None or key not in executed:
+            reasons.append(
+                f"admin set changed via `{decoded['event']}` without a preceding "
+                f"timelocked `adm_ex` (bypasses ADMIN_TIMELOCK_LEDGERS)")
     return {**decoded, "priority": "high" if reasons else "normal", "reasons": reasons}
+
+
+def evaluate_all(decoded_events, expected_admins):
+    """Evaluates a sequence of decoded events in ledger order.
+
+    Tracks `adm_ex` executions so that only admin-set changes backed by a
+    matching timelocked execution are treated as expected.
+    """
+    executed = set()
+    alerts = []
+    for decoded in decoded_events:
+        if decoded["event"] == "adm_ex":
+            key = _admin_mutation_key(decoded)
+            if key is not None:
+                executed.add(key)
+        alerts.append(evaluate(decoded, expected_admins, executed))
+    return alerts
 
 
 def explorer(network, kind, value):
@@ -298,10 +346,8 @@ def main():
 
     events, new_state, gap = fetch_events(url, contract_id, state)
     alerts = [gap_alert(*gap)] if gap else []
-    for event in events:
-        decoded = decode_event(event)
-        if decoded:
-            alerts.append(evaluate(decoded, expected))
+    decoded_events = [d for d in (decode_event(event) for event in events) if d]
+    alerts += evaluate_all(decoded_events, expected)
     for alert in alerts:
         deliver(alert, network, contract_id)
 

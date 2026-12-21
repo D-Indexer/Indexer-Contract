@@ -12,13 +12,17 @@ use soroban_sdk::testutils::Address as _;
 use soroban_sdk::xdr::ToXdr;
 
 use crate::constants::{
-    DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, MAX_ADMINS,
-    MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS, MIN_UPDATE_INTERVAL_LEDGERS,
-    PERSISTENT_BUMP_AMOUNT,
-};use crate::errors::ContractError;
-use crate::events::{AdminAdded, AdminRemoved, ContractInitialized, TemplateRegistered};
+    ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
+    MAX_ADMINS, MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS,
+    MIN_UPDATE_INTERVAL_LEDGERS, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+};
+use crate::errors::ContractError;
+use crate::events::{
+    AdminAdded, AdminChangeExecuted, AdminRemoved, ContractInitialized, FolderClaimed,
+    TemplateHashRegistered, TemplateRegistered,
+};
 use crate::storage;
-use crate::types::DataKey;
+use crate::types::{AdminOp, DataKey};
 use crate::{FolderContract, FolderContractClient};
 
 struct TestEnv {
@@ -81,6 +85,22 @@ impl TestEnv {
 
     fn try_remove_admin(&self, by: &Address, target: &Address) -> AdminChangeResult {
         self.try_admin_change(by, AdminOp::Remove, target)
+    }
+
+    /// Queues an upgrade, waits out `UPGRADE_TIMELOCK_LEDGERS` and executes it.
+    fn try_upgrade(&self, by: &Address, wasm_hash: &BytesN<32>) -> AdminChangeResult {
+        let op = AdminOp::Upgrade(wasm_hash.clone());
+        let op_id = match self.client().try_queue_admin_change(by, &op, by) {
+            Ok(id) => id.unwrap(),
+            Err(err) => return Err(err),
+        };
+        self.env
+            .ledger()
+            .with_mut(|l| l.sequence_number += UPGRADE_TIMELOCK_LEDGERS);
+        match self.client().try_execute_admin_change(by, &op_id) {
+            Ok(_) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     fn add_admin(&self, by: &Address, target: &Address) {
@@ -1568,8 +1588,14 @@ fn golden_events() -> std::vec::Vec<(std::string::String, std::string::String, s
     let uri = golden_uri(&env);
 
     client.initialize(&admin);
-    client.add_admin(&admin, &new_admin);
-    client.remove_admin(&admin, &new_admin);
+    let add_id = client.queue_admin_change(&admin, &AdminOp::Add, &new_admin);
+    env.ledger()
+        .with_mut(|l| l.sequence_number += ADMIN_TIMELOCK_LEDGERS);
+    client.execute_admin_change(&admin, &add_id);
+    let remove_id = client.queue_admin_change(&admin, &AdminOp::Remove, &new_admin);
+    env.ledger()
+        .with_mut(|l| l.sequence_number += ADMIN_TIMELOCK_LEDGERS);
+    client.execute_admin_change(&admin, &remove_id);
     client.claim_folder(&owner, &String::from_str(&env, "golden.folder"));
     client.register_template(&admin, &1, &uri);
     client.set_user_template(&owner, &1);
@@ -2084,10 +2110,20 @@ fn test_each_write_requires_the_right_signer() {
     assert_single_auth(&t, &t.admin, "initialize");
 
     let other_admin = Address::generate(&t.env);
-    t.client().add_admin(&t.admin, &other_admin);
+    let op_id = t
+        .client()
+        .queue_admin_change(&t.admin, &AdminOp::Add, &other_admin);
+    assert_single_auth(&t, &t.admin, "queue_admin_change");
+    advance_past_timelock(&t);
+    t.client().execute_admin_change(&t.admin, &op_id);
     assert_single_auth(&t, &t.admin, "execute_admin_change");
-    t.client().remove_admin(&other_admin, &t.admin);
-    assert_single_auth(&t, &other_admin, "remove_admin");
+    let op_id = t
+        .client()
+        .queue_admin_change(&other_admin, &AdminOp::Remove, &t.admin);
+    assert_single_auth(&t, &other_admin, "queue_admin_change");
+    advance_past_timelock(&t);
+    t.client().execute_admin_change(&other_admin, &op_id);
+    assert_single_auth(&t, &other_admin, "execute_admin_change");
 }
 
 #[test]
@@ -3026,5 +3062,200 @@ mod lease_config {
             state,
             crate::types::LeaseState::InGrace | crate::types::LeaseState::Expired
         ));
+    }
+}
+
+// ── Storage key golden XDR snapshots ────────────────────────────────────────
+//
+// `DataKey` is serialised by variant *name* (`ScVal::Vec([Symbol(name), ...])`),
+// so renaming a variant silently orphans every ledger entry written under the
+// old name. These snapshots pin the XDR encoding of every variant; a rename or
+// payload change fails CI. Refresh with
+// `UPDATE_STORAGE_KEY_FIXTURES=1 cargo test storage_key_golden_xdr`.
+
+/// One sample of every `DataKey` variant, paired with its fixture file name.
+fn data_key_samples(env: &Env) -> std::vec::Vec<(&'static str, DataKey)> {
+    let addr = Address::generate(env);
+    let name = String::from_str(env, "sample.folder");
+    let cid = String::from_str(env, "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG");
+    std::vec![
+        ("admin", DataKey::Admin),
+        ("admins", DataKey::Admins),
+        ("admin_change", DataKey::AdminChange(1)),
+        ("admin_change_seq", DataKey::AdminChangeSeq),
+        ("folder_owner", DataKey::FolderOwner(name.clone())),
+        ("owner_folder", DataKey::OwnerFolder(addr.clone())),
+        ("template", DataKey::Template(1)),
+        ("template_list", DataKey::TemplateList),
+        ("portfolio", DataKey::Portfolio(addr.clone())),
+        ("user_template", DataKey::UserTemplate(addr.clone())),
+        ("claim_fee", DataKey::ClaimFee),
+        ("blocked", DataKey::Blocked(addr.clone())),
+        ("portfolio_flag", DataKey::PortfolioFlag(addr.clone())),
+        ("submission", DataKey::Submission(1)),
+        ("submission_seq", DataKey::SubmissionSeq),
+        ("template_designer", DataKey::TemplateDesigner(1)),
+        ("template_usage", DataKey::TemplateUsage(1)),
+        ("revocation", DataKey::Revocation(addr.clone())),
+        ("claim_commit", DataKey::ClaimCommit(addr.clone())),
+        ("guardians", DataKey::Guardians(addr.clone())),
+        ("recovery", DataKey::Recovery(addr.clone())),
+        ("payment_address", DataKey::PaymentAddress(addr.clone())),
+        ("record", DataKey::Record(addr.clone(), 1)),
+        ("record_keys", DataKey::RecordKeys(addr.clone())),
+        ("last_update", DataKey::LastUpdate(addr.clone())),
+        ("treasury", DataKey::Treasury),
+        ("template_price", DataKey::TemplatePrice(1)),
+        ("template_hash", DataKey::TemplateHash(1)),
+        ("admin_log", DataKey::AdminLog(1)),
+        ("admin_log_head", DataKey::AdminLogHead),
+        ("storage_version", DataKey::StorageVersion),
+        ("extra_slots", DataKey::ExtraSlots(addr.clone())),
+        ("cid_history", DataKey::CidHistory(addr.clone())),
+        ("lease_config", DataKey::LeaseConfig),
+        ("lease", DataKey::Lease(addr.clone())),
+        ("price_tiers", DataKey::PriceTiers),
+        ("cid_entry", DataKey::CidEntry(cid)),
+        ("limits", DataKey::Limits),
+    ]
+}
+
+fn storage_key_fixture_path(variant: &str) -> std::string::String {
+    std::format!(
+        "{}/fixtures/storage_keys/{}.xdr",
+        env!("CARGO_MANIFEST_DIR"),
+        variant
+    )
+}
+
+#[test]
+fn storage_key_golden_xdr() {
+    let update = std::env::var("UPDATE_STORAGE_KEY_FIXTURES").is_ok();
+    let env = Env::default();
+    let samples = data_key_samples(&env);
+    assert!(!samples.is_empty());
+
+    for (variant, key) in samples {
+        let encoded = key.to_xdr_base64(&env);
+        let path = storage_key_fixture_path(variant);
+        if update {
+            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(&path, encoded.as_bytes()).unwrap();
+        } else {
+            let expected = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+                panic!("missing storage key fixture {path}; run UPDATE_STORAGE_KEY_FIXTURES=1")
+            });
+            assert_eq!(
+                encoded, expected,
+                "DataKey::{variant} encoding drifted; renaming a variant orphans ledger keys"
+            );
+        }
+    }
+}
+
+#[test]
+fn storage_key_golden_xdr_round_trip() {
+    let env = Env::default();
+    let dir = std::format!("{}/fixtures/storage_keys", env!("CARGO_MANIFEST_DIR"));
+    let mut count = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("xdr") {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let decoded = soroban_sdk::xdr::ScVal::from_xdr_base64(&env, &raw).unwrap();
+        assert_eq!(decoded.to_xdr_base64(&env), raw);
+        count += 1;
+    }
+    assert_eq!(
+        count,
+        data_key_samples(&env).len(),
+        "expected one fixture per DataKey variant"
+    );
+}
+
+// ── Limits exposure ─────────────────────────────────────────────────────────
+
+#[test]
+fn test_get_limits_exposes_security_constants() {
+    let t = TestEnv::new();
+    let limits = t.client().get_limits();
+
+    assert_eq!(limits.max_admins, MAX_ADMINS);
+    assert_eq!(limits.max_templates, MAX_TEMPLATES);
+    assert_eq!(limits.max_batch_register, MAX_BATCH_REGISTER);
+    assert_eq!(limits.min_update_interval_ledgers, MIN_UPDATE_INTERVAL_LEDGERS);
+    assert_eq!(limits.max_update_interval_ledgers, MAX_UPDATE_INTERVAL_LEDGERS);
+    assert_eq!(limits.min_reveal_delay, crate::constants::MIN_REVEAL_DELAY);
+    assert_eq!(limits.reveal_window, crate::constants::REVEAL_WINDOW);
+    assert_eq!(limits.recovery_delay, crate::constants::RECOVERY_DELAY);
+    assert_eq!(limits.max_guardians, crate::constants::MAX_GUARDIANS);
+    assert_eq!(limits.max_cid_history, crate::constants::MAX_CID_HISTORY);
+}
+
+// ── Event topic coverage (bidirectional) ────────────────────────────────────
+
+/// Topic symbols documented in `docs/EVENTS.md` (backticked snake_case names
+/// listed in the event tables).
+fn documented_event_topics() -> std::vec::Vec<std::string::String> {
+    let raw = std::fs::read_to_string(std::format!(
+        "{}/../docs/EVENTS.md",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("docs/EVENTS.md must exist");
+    let mut topics = std::vec::Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('|') {
+            continue;
+        }
+        for cell in trimmed.split('|') {
+            let cell = cell.trim().trim_matches('`');
+            if cell.is_empty()
+                || cell.chars().all(|c| c == '-' || c == ':')
+                || !cell.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            {
+                continue;
+            }
+            if !topics.contains(&std::string::String::from(cell)) {
+                topics.push(std::string::String::from(cell));
+            }
+        }
+    }
+    topics
+}
+
+/// Topic symbols emitted by the golden event scenario.
+fn emitted_event_topics() -> std::vec::Vec<std::string::String> {
+    let mut topics: std::vec::Vec<std::string::String> = golden_events()
+        .into_iter()
+        .map(|(topic, _, _)| topic)
+        .collect();
+    topics.sort();
+    topics.dedup();
+    topics
+}
+
+#[test]
+fn test_event_topics_match_documentation_both_ways() {
+    let documented = documented_event_topics();
+    assert!(
+        !documented.is_empty(),
+        "docs/EVENTS.md must document at least one event topic"
+    );
+    let emitted = emitted_event_topics();
+
+    for topic in &emitted {
+        assert!(
+            documented.contains(topic),
+            "event `{topic}` is emitted but not documented in docs/EVENTS.md"
+        );
+    }
+    for topic in &documented {
+        assert!(
+            emitted.contains(topic),
+            "event `{topic}` is documented in docs/EVENTS.md but never emitted"
+        );
     }
 }
