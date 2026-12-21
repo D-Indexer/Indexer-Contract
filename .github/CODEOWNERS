@@ -1,0 +1,9 @@
+# Maintainers are required to review changes to the shared enums and the manifest,
+# which are the hot spots for merge conflicts between feature branches.
+# See CONTRIBUTING.md for the merge policy.
+
+* @maintainers
+
+/src/errors.rs @maintainers
+/src/types.rs @maintainers
+/Cargo.toml @maintainers

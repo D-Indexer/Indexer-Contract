@@ -90,6 +90,11 @@ pub fn remove_template_price(
     Ok(())
 }
 
+/// Returns the configured price for `template_id`, if any.
+pub fn get_template_price(env: &Env, template_id: u32) -> Option<TemplatePrice> {
+    storage::get_template_price(env, template_id)
+}
+
 /// Charges `owner` for switching to `template_id`. Free templates and
 /// re-selecting the owner's current template cost nothing.
 ///

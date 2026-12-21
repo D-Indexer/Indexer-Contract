@@ -148,6 +148,44 @@ pub fn set_price_tiers(
     Ok(())
 }
 
+/// Sets the treasury address that receives claim and lease fees.
+pub fn set_treasury(env: &Env, admin: &Address, treasury: &Address) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    storage::set_treasury(env, treasury);
+    Ok(())
+}
+
+/// Sets the price for a template, keyed by its label length.
+pub fn set_template_price(
+    env: &Env,
+    admin: &Address,
+    max_label_len: u32,
+    amount: i128,
+) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    if max_label_len < MIN_FOLDER_LABEL_LEN || amount < 0 {
+        return Err(ContractError::InvalidPriceTiers);
+    }
+    storage::set_template_price(env, max_label_len, amount);
+    Ok(())
+}
+
+/// Removes the price for a template, keyed by its label length.
+pub fn remove_template_price(
+    env: &Env,
+    admin: &Address,
+    max_label_len: u32,
+) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    storage::remove_template_price(env, max_label_len);
+    Ok(())
+}
+
+/// Returns the configured price for a template, if any.
+pub fn get_template_price(env: &Env, max_label_len: u32) -> Option<i128> {
+    storage::get_template_price(env, max_label_len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

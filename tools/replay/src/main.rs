@@ -9,6 +9,13 @@ use std::process::ExitCode;
 
 use state::{diff, Event, State};
 
+/// Exit code returned when the rebuilt state matches live reads.
+const EXIT_OK: u8 = 0;
+/// Exit code returned when the rebuilt state differs from live reads.
+const EXIT_DIFFS: u8 = 1;
+/// Exit code returned on usage or input errors.
+const EXIT_USAGE: u8 = 2;
+
 const USAGE: &str = "\
 usage: replay --events <FILE|-> [--live <FILE>] [--contract <ID>] [--rpc-url <URL>]
 
@@ -24,7 +31,7 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(message) => {
             eprintln!("error: {message}");
-            ExitCode::from(2)
+            ExitCode::from(EXIT_USAGE)
         }
     }
 }
@@ -89,7 +96,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         );
     }
     println!("{} diff(s) found", diffs.len());
-    Ok(ExitCode::from(1))
+    Ok(ExitCode::from(EXIT_DIFFS))
 }
 
 fn read_input(path: &str) -> Result<String, String> {
@@ -100,5 +107,50 @@ fn read_input(path: &str) -> Result<String, String> {
         Ok(buf)
     } else {
         std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_prints_usage_and_succeeds() {
+        let code = run(vec!["--help".to_string()]).expect("help should not error");
+        assert_eq!(code, ExitCode::from(EXIT_OK));
+    }
+
+    #[test]
+    fn missing_events_is_a_usage_error() {
+        let err = run(Vec::new()).expect_err("missing --events must fail");
+        assert!(err.contains("--events is required"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn unknown_argument_is_a_usage_error() {
+        let err = run(vec!["--nope".to_string()]).expect_err("unknown flag must fail");
+        assert!(err.contains("unknown argument"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn contract_without_rpc_url_is_a_usage_error() {
+        let err = run(vec![
+            "--events".to_string(),
+            "-".to_string(),
+            "--contract".to_string(),
+            "CABC".to_string(),
+        ])
+        .expect_err("--contract without --rpc-url must fail");
+        assert!(err.contains("--contract requires --rpc-url"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn missing_input_file_is_a_usage_error() {
+        let err = run(vec![
+            "--events".to_string(),
+            "fixtures/does-not-exist.json".to_string(),
+        ])
+        .expect_err("missing file must fail");
+        assert!(err.contains("reading"), "unexpected error: {err}");
     }
 }

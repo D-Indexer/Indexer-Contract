@@ -8,7 +8,6 @@ use soroban_sdk::{
     },
     Address, BytesN, Env, Event as _, IntoVal, String, Val, Vec,
 };
-use soroban_sdk::testutils::Address as _;
 use soroban_sdk::xdr::ToXdr;
 
 use crate::constants::{
@@ -28,14 +27,26 @@ use crate::storage;
 use crate::types::{AdminOp, DataKey, PortfolioStatus};
 use crate::{FolderContract, FolderContractClient};
 
-struct TestEnv {
-    env: Env,
-    admin: Address,
-    contract_id: Address,
+mod fixtures;
+use fixtures::*;
+
+mod identity;
+mod templates;
+mod portfolio;
+mod economics;
+mod recovery;
+mod admin;
+
+// ── Shared fixtures ─────────────────────────────────────────────────────────
+
+pub(crate) struct TestEnv {
+    pub(crate) env: Env,
+    pub(crate) admin: Address,
+    pub(crate) contract_id: Address,
 }
 
 impl TestEnv {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let env = Env::default();
         env.mock_all_auths();
         let contract_id = env.register(FolderContract, ());
@@ -48,11 +59,11 @@ impl TestEnv {
         }
     }
 
-    fn client(&self) -> FolderContractClient<'_> {
+    pub(crate) fn client(&self) -> FolderContractClient<'_> {
         FolderContractClient::new(&self.env, &self.contract_id)
     }
 
-    fn persistent_has(&self, key: &DataKey) -> bool {
+    pub(crate) fn persistent_has(&self, key: &DataKey) -> bool {
         self.env.as_contract(&self.contract_id, || {
             self.env.storage().persistent().has(key)
         })
@@ -60,7 +71,11 @@ impl TestEnv {
 
     /// Writes a persistent entry directly, as `stellar contract restore` would
     /// bring it back.
-    fn persistent_set<V: soroban_sdk::IntoVal<Env, Val>>(&self, key: &DataKey, value: &V) {
+    pub(crate) fn persistent_set<V: soroban_sdk::IntoVal<Env, Val>>(
+        &self,
+        key: &DataKey,
+        value: &V,
+    ) {
         self.env.as_contract(&self.contract_id, || {
             self.env.storage().persistent().set(key, value)
         });
@@ -68,7 +83,12 @@ impl TestEnv {
 
     /// Runs an admin change through the timelock: queue, wait out
     /// `ADMIN_TIMELOCK_LEDGERS`, execute. Errors come from whichever step fails.
-    fn try_admin_change(&self, by: &Address, op: AdminOp, target: &Address) -> AdminChangeResult {
+    pub(crate) fn try_admin_change(
+        &self,
+        by: &Address,
+        op: AdminOp,
+        target: &Address,
+    ) -> AdminChangeResult {
         let op_id = match self.client().try_queue_admin_change(by, &op, target) {
             Ok(id) => id.unwrap(),
             Err(err) => return Err(err),
@@ -83,16 +103,16 @@ impl TestEnv {
         }
     }
 
-    fn try_add_admin(&self, by: &Address, target: &Address) -> AdminChangeResult {
+    pub(crate) fn try_add_admin(&self, by: &Address, target: &Address) -> AdminChangeResult {
         self.try_admin_change(by, AdminOp::Add, target)
     }
 
-    fn try_remove_admin(&self, by: &Address, target: &Address) -> AdminChangeResult {
+    pub(crate) fn try_remove_admin(&self, by: &Address, target: &Address) -> AdminChangeResult {
         self.try_admin_change(by, AdminOp::Remove, target)
     }
 
     /// Queues an upgrade, waits out `UPGRADE_TIMELOCK_LEDGERS` and executes it.
-    fn try_upgrade(&self, by: &Address, wasm_hash: &BytesN<32>) -> AdminChangeResult {
+    pub(crate) fn try_upgrade(&self, by: &Address, wasm_hash: &BytesN<32>) -> AdminChangeResult {
         let op = AdminOp::Upgrade(wasm_hash.clone());
         let op_id = match self.client().try_queue_admin_change(by, &op, by) {
             Ok(id) => id.unwrap(),
@@ -107,27 +127,54 @@ impl TestEnv {
         }
     }
 
-    fn add_admin(&self, by: &Address, target: &Address) {
+    pub(crate) fn add_admin(&self, by: &Address, target: &Address) {
         self.try_add_admin(by, target).unwrap();
     }
 
-    fn remove_admin(&self, by: &Address, target: &Address) {
+    pub(crate) fn remove_admin(&self, by: &Address, target: &Address) {
         self.try_remove_admin(by, target).unwrap();
+    }
+
+    pub(crate) fn has_persistent(&self, key: &DataKey) -> bool {
+        self.env.as_contract(&self.contract_id, || {
+            self.env.storage().persistent().has(key)
+        })
+    }
+
+    pub(crate) fn instance_ttl(&self) -> u32 {
+        self.env.as_contract(&self.contract_id, || {
+            self.env.storage().instance().get_ttl()
+        })
+    }
+
+    pub(crate) fn persistent_ttl(&self, key: &DataKey) -> u32 {
+        self.env.as_contract(&self.contract_id, || {
+            self.env.storage().persistent().get_ttl(key)
+        })
+    }
+
+    pub(crate) fn advance_ledgers(&self, ledgers: u32) {
+        self.env.ledger().with_mut(|l| {
+            l.sequence_number += ledgers;
+        });
     }
 }
 
+pub(crate) type AdminChangeResult =
+    Result<(), Result<ContractError, soroban_sdk::InvokeError>>;
+
 /// Moves the ledger past the default portfolio update interval.
-fn skip_update_interval(env: &Env) {
+pub(crate) fn skip_update_interval(env: &Env) {
     advance_ledgers(env, MIN_UPDATE_INTERVAL_LEDGERS);
     env.ledger()
         .with_mut(|l| l.timestamp += MIN_UPDATE_INTERVAL_SECONDS);
 }
 
-fn advance_ledgers(env: &Env, ledgers: u32) {
+pub(crate) fn advance_ledgers(env: &Env, ledgers: u32) {
     env.ledger().with_mut(|li| li.sequence_number += ledgers);
 }
 
-fn uninitialized_env() -> TestEnv {
+pub(crate) fn uninitialized_env() -> TestEnv {
     let env = Env::default();
     env.mock_all_auths();
     let contract_id = env.register(FolderContract, ());
@@ -139,7 +186,7 @@ fn uninitialized_env() -> TestEnv {
     }
 }
 
-fn expect_contract_error<T>(
+pub(crate) fn expect_contract_error<T>(
     result: Result<T, Result<ContractError, soroban_sdk::InvokeError>>,
     expected: ContractError,
 ) {
@@ -147,7 +194,7 @@ fn expect_contract_error<T>(
 }
 
 /// Moves the ledger past `ADMIN_TIMELOCK_LEDGERS`.
-fn advance_past_timelock(t: &TestEnv) {
+pub(crate) fn advance_past_timelock(t: &TestEnv) {
     let seq = t.env.ledger().sequence();
     t.env
         .ledger()
@@ -158,7 +205,7 @@ fn advance_past_timelock(t: &TestEnv) {
 }
 
 /// Queues an admin change, waits out the timelock and executes it.
-fn try_admin_change(
+pub(crate) fn try_admin_change(
     t: &TestEnv,
     by: &Address,
     op: AdminOp,
@@ -171,13 +218,72 @@ fn try_admin_change(
         .map(|r| r.unwrap())
 }
 
-fn add_admin(t: &TestEnv, by: &Address, target: &Address) {
+pub(crate) fn add_admin(t: &TestEnv, by: &Address, target: &Address) {
     try_admin_change(t, by, AdminOp::Add, target).unwrap();
 }
 
-fn remove_admin(t: &TestEnv, by: &Address, target: &Address) {
+pub(crate) fn remove_admin(t: &TestEnv, by: &Address, target: &Address) {
     try_admin_change(t, by, AdminOp::Remove, target).unwrap();
 }
+
+pub(crate) fn template_uri(env: &Env) -> String {
+    String::from_str(
+        env,
+        "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety",
+    )
+}
+
+pub(crate) fn portfolio_cid(env: &Env) -> String {
+    String::from_str(
+        env,
+        "bafkreib37qtjlfhpmsjcr2nhjovqb4cc57er2wwmn67oggryf2anii4i7y",
+    )
+}
+
+pub(crate) const VALID_CIDV1_RAW: &str = "bafkreicu2xn7aesolgx3umlcnw3tozt4xibpu42wa2i34dg3bz6kxgy7y4";
+pub(crate) const VALID_CIDV1_DAG_PB: &str = "bafybeicu2xn7aesolgx3umlcnw3tozt4xibpu42wa2i34dg3bz6kxgy7y4";
+pub(crate) const VALID_CIDV0: &str = "QmU3p6RJzZsp4ZTsi6JWeCDxD3JPinVgsZB2uRUS6APEce";
+/// Real CIDv0 vectors (sha2-256 multihash, base58btc).
+pub(crate) const VALID_CIDV0_VECTORS: [&str; 5] = [
+    "QmU3p6RJzZsp4ZTsi6JWeCDxD3JPinVgsZB2uRUS6APEce",
+    "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG",
+    "QmbFMke1KXqnYyBBWxB74N4c5SBnJMVAiMNRcGu6x1AwQH",
+    "QmT78zSuBmuS4z925WZfrqQ1qHaJ56DQaTfyMUF7F8ff5o",
+    "QmZULkCELmmk5XNfCgTnCyFgAVxBRBXyDHGGMVoLFLiXEN",
+];
+
+/// Asserts the last invocation required exactly one signature, from `who`,
+/// for `function` on this contract.
+pub(crate) fn assert_single_auth(t: &TestEnv, who: &Address, function: &str) {
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1, "expected exactly one authorizer");
+    let (addr, invocation) = &auths[0];
+    assert_eq!(addr, who);
+    match &invocation.function {
+        AuthorizedFunction::Contract((contract, name, _)) => {
+            assert_eq!(contract, &t.contract_id);
+            assert_eq!(name, &soroban_sdk::Symbol::new(&t.env, function));
+        }
+        _ => panic!("unexpected authorized function"),
+    }
+}
+
+pub(crate) fn minted_env() -> (TestEnv, Address) {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    let uri = String::from_str(
+        &t.env,
+        &(std::string::String::from("ipfs://") + VALID_CIDV1_RAW),
+    );
+    t.client().register_template(&t.admin, &1u32, &uri);
+    t.client()
+        .claim_folder(&user, &String::from_str(&t.env, "cidcheck.folder"));
+    t.client()
+        .mint_portfolio(&user, &1u32, &String::from_str(&t.env, VALID_CIDV1_RAW));
+    (t, user)
+}
+
+// ── Cross-cutting tests ─────────────────────────────────────────────────────
 
 #[test]
 fn test_initialize() {

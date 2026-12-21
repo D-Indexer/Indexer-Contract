@@ -1,0 +1,24 @@
+[package]
+name = "replay"
+version = "0.1.0"
+edition = "2021"
+description = "Reference event replayer for the indexer backend"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "replay"
+path = "src/main.rs"
+
+[features]
+default = []
+live = ["dep:ureq"]
+
+[dependencies]
+stellar-xdr = { version = "21", features = ["serde"] }
+serde_json = "1"
+ureq = { version = "2", optional = true, default-features = false, features = ["json"] }
+
+[dev-dependencies]
+serde_json = "1"
+</｜｜DSML｜｜ parameter>

@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Merge queue: each queued PR is rebuilt on top of the PRs ahead of it.
+  merge_group:
   workflow_dispatch:
     inputs:
       run_smoke:
@@ -79,11 +81,8 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
-      - name: Shell script syntax and shellcheck
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
-          make script-check
-          shellcheck scripts/deploy.sh
+      - name: Replay crate tests
+        run: cargo test -p replay --locked
 
       - name: errors.json matches src/errors.rs
         run: |
@@ -115,6 +114,29 @@ jobs:
 
       - name: Script unit tests (TTL monitor, deploy.sh with mocked stellar, schema, ledger backfill)
         run: python3 -m unittest discover -s scripts/tests
+
+  interface-snapshot:
+    name: interface snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: host-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          cache-targets: true
+          cache-all-crates: true
+
+      - name: Interface snapshot matches committed file
+        run: make interface-snapshot-check
 
   folder-validation-js:
     name: folder-validation-js wasm32 build
@@ -167,9 +189,6 @@ jobs:
 
       - name: Validate Renovate config
         run: npx --yes -p renovate@44.256.1 renovate-config-validator --strict
-
-      - name: Actions pinned by SHA and permissions declared
-        run: ./scripts/check-workflows.sh
 
       - name: zizmor (fail on high findings)
         run: pipx run zizmor==1.32.0 --min-severity high .github/workflows
@@ -249,6 +268,20 @@ jobs:
           path: target/stellar/indexer_contract.wasm
           if-no-files-found: error
 
+  # Required check for the merge queue: the wasm build must succeed on the
+  # merged result, not just on the PR head.
+  merge-queue-gate:
+    name: merge queue gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    needs: [checks, interface-snapshot, folder-validation-js, script-check, wasm]
+    if: github.event_name == 'merge_group'
+    steps:
+      - name: All required checks passed on the merge group
+        run: echo "merge group ${{ github.event.merge_group.head_sha }} is green"
+
   docker-build:
     name: reproducible docker build matches native
     runs-on: ubuntu-latest
@@ -272,6 +305,26 @@ jobs:
           DOCKER="$(sha256sum target/docker/indexer_contract.wasm | cut -d' ' -f1)"
           echo "native: $NATIVE"; echo "docker: $DOCKER"
           [[ "$NATIVE" == "$DOCKER" ]]
+
+  script-check:
+    name: script-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Shell script syntax and shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          make script-check
+          shellcheck scripts/deploy.sh
+
+      - name: Workflow audit
+        run: ./scripts/check-workflows.sh
 
   smoke-testnet:
     name: testnet smoke test

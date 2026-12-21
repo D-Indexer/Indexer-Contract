@@ -310,6 +310,14 @@ Notes:
   per-day limit (`MAX_WITHDRAW_PER_DAY`) is enforced in addition to `MAX_WITHDRAW_PER_CALL`.
   Each call is capped at `MAX_WITHDRAW_PER_CALL` (`src/constants.rs`) and amounts must be
   positive and not above the balance.
+- **Paid templates.** `set_treasury` sets the address that receives the designer/treasury split,
+  and `set_template_price` / `remove_template_price` set or clear the price of a registered
+  template (`get_template_price` reads it back). A price must be positive; `remove_template_price`
+  makes the template free again.
+- **Text records and payment address.** `set_text_record` stores a key/value pair per owner
+  (keys and values are length- and shape-checked, see [docs/VALIDATION.md](docs/VALIDATION.md)),
+  and `set_payment_address` stores the address the owner wants payments sent to. Both are
+  owner-only and require a claimed Folder name.
 - **Lease renewal horizon.** `renew_folder` refuses any renewal that would put the expiry
   more than `MAX_LEASE_HORIZON_SECS` (10 years) ahead of the current ledger time, with
   `LeaseHorizonExceeded` (38). Renewing in several smaller steps up to the horizon works.
@@ -463,6 +471,7 @@ that changes `src/events.rs` must update it.
 | `src/lib.rs` | Public contract interface; delegates to the modules below |
 | `src/identity_map.rs`, `template_registry.rs`, `nft_mint.rs` | Folder names, templates, portfolios |
 | `src/royalties.rs` | Paid templates: price config, designer/treasury split, accrued royalty balances and claims |
+| `src/recovery.rs` | Guardian-based account recovery |
 | `src/access_control.rs` | Admin and owner auth checks |
 | `src/storage.rs`, `src/constants.rs` | All ledger I/O, TTL policy, limits |
 | `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |
