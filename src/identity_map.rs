@@ -1,11 +1,16 @@
 use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
 
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
-use crate::constants::{MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW};
+use crate::constants::{
+    MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
+    SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
+};
+use crate::types::Limits;
 use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
 use crate::storage;
+use crate::time::{Ledgers, Seconds};
 use crate::types::{ClaimCommitment, FolderLease, Revocation};
 use crate::validation;
 
@@ -24,13 +29,15 @@ pub fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
     let Some(expiry) = storage::get_folder_expiry(env, folder_name) else {
         return LeaseState::Active;
     };
-    let now = env.ledger().timestamp();
+    let now = Seconds::now(env);
+    let expiry = Seconds(expiry);
     if now < expiry {
         return LeaseState::Active;
     }
     // The grace period is snapshotted per name at claim/renewal time so that
     // later config changes are never retroactive. Legacy `FolderExpiry` entries
     // written before the snapshot existed fall back to the current config.
+    // Leases granted before leases were disabled keep expiring, with no grace.
     let grace = storage::get_folder_lease(env, folder_name)
         .map(|lease| lease.grace_secs)
         .or_else(|| storage::get_lease_config(env).map(|c| c.grace_secs))
@@ -126,17 +133,33 @@ pub fn claim_folder(env: &Env, owner: &Address, folder_name: &String) -> Result<
 }
 
 /// Claim paid by `sponsor` and owned by `owner`; both must authorize.
+///
+/// The owner's signature covers `deadline_ledger` (and `max_fee`), so a
+/// sponsor cannot submit the claim after the owner's intent has expired.
+/// Sponsors are also rate limited per ledger window to bound bot-driven
+/// squatting.
 pub fn sponsored_claim(
     env: &Env,
     sponsor: &Address,
     owner: &Address,
     folder_name: &String,
+    max_fee: i128,
+    deadline_ledger: u32,
 ) -> Result<(), ContractError> {
     sponsor.require_auth();
     require_owner(env, owner)?;
     if storage::is_blocked(env, owner) || storage::is_blocked(env, sponsor) {
         return Err(ContractError::AddressBlocked);
     }
+    let now = Ledgers::now(env);
+    if now > Ledgers(deadline_ledger) {
+        return Err(ContractError::SponsorshipExpired);
+    }
+    let fee = pricing::quote_claim(env, folder_name)?;
+    if fee > max_fee {
+        return Err(ContractError::FeeExceedsMax);
+    }
+    storage::record_sponsor_claim(env, sponsor, now, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW)?;
     let fee_paid = claim(env, sponsor, owner, folder_name)?;
     events::claim_sponsored(env, sponsor, owner, folder_name, fee_paid);
     Ok(())
@@ -171,7 +194,7 @@ pub fn commit_claim(
         owner,
         &ClaimCommitment {
             commitment: commitment.clone(),
-            ledger: env.ledger().sequence(),
+            ledger: Ledgers::now(env).0,
         },
     );
     Ok(())
@@ -188,11 +211,12 @@ pub fn reveal_claim(
 ) -> Result<(), ContractError> {
     require_owner(env, owner)?;
     let commit = storage::get_claim_commit(env, owner).ok_or(ContractError::CommitmentNotFound)?;
-    let now = env.ledger().sequence();
-    if now < commit.ledger.saturating_add(MIN_REVEAL_DELAY) {
+    let now = Ledgers::now(env);
+    let committed = Ledgers(commit.ledger);
+    if now < committed.saturating_add(Ledgers(MIN_REVEAL_DELAY)) {
         return Err(ContractError::RevealTooEarly);
     }
-    if now > commit.ledger.saturating_add(REVEAL_WINDOW) {
+    if now > committed.saturating_add(Ledgers(REVEAL_WINDOW)) {
         return Err(ContractError::CommitmentNotFound);
     }
     if claim_commitment(env, owner, folder_name, salt) != commit.commitment {
@@ -255,10 +279,10 @@ pub(crate) fn check_claim(
     }
     let expiry = match storage::get_lease_config(env) {
         Some(lease) => Some(
-            env.ledger()
-                .timestamp()
-                .checked_add(lease.period_secs)
-                .ok_or(ContractError::InvalidRenewal)?,
+            Seconds::now(env)
+                .checked_add(Seconds(lease.period_secs))
+                .ok_or(ContractError::InvalidRenewal)?
+                .0,
         ),
         None => None,
     };
@@ -295,16 +319,27 @@ pub(crate) fn apply_claim(
     let fee_paid = pricing::collect_fee(env, payer, &plan.fee);
 
     storage::set_folder_owner(env, folder_name, owner);
-    if let Some(expiry) = plan.expiry {
+    if let Some(lease) = storage::get_lease_config(env) {
+        let expiry = Seconds::now(env)
+            .checked_add(Seconds(lease.period_secs))
+            .ok_or(ContractError::InvalidRenewal)?;
+        storage::set_folder_expiry(env, folder_name, expiry.0);
+        storage::set_folder_lease(
+            env,
+            folder_name,
+            &FolderLease {
+                expiry: expiry.0,
+                grace_secs: lease.grace_secs,
+            },
+        );
+    } else if let Some(expiry) = plan.expiry {
         storage::set_folder_expiry(env, folder_name, expiry);
         storage::set_folder_lease(
             env,
             folder_name,
             &FolderLease {
                 expiry,
-                grace_secs: storage::get_lease_config(env)
-                    .map(|lease| lease.grace_secs)
-                    .unwrap_or(0),
+                grace_secs: 0,
             },
         );
     }
@@ -331,11 +366,18 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
         return Err(ContractError::FolderNotFound);
     }
 
-    let new_expiry = lease
-        .period_secs
-        .checked_mul(periods as u64)
-        .and_then(|extra| expiry.checked_add(extra))
+    let extra = Seconds(lease.period_secs)
+        .checked_mul(periods)
         .ok_or(ContractError::InvalidRenewal)?;
+    let new_expiry = Seconds(expiry)
+        .checked_add(extra)
+        .ok_or(ContractError::InvalidRenewal)?;
+    // Cap the renewal horizon so pricing policy stays enforceable: a holder
+    // cannot lock in a name for centuries at today's price.
+    let now = env.ledger().timestamp();
+    if new_expiry.saturating_sub(now) > MAX_LEASE_HORIZON_SECS {
+        return Err(ContractError::InvalidRenewal);
+    }
     let mut quote = pricing::quote_claim(env, &folder_name)?;
     quote.amount = quote
         .amount
@@ -369,6 +411,19 @@ pub fn get_identity(env: &Env, owner: &Address) -> Result<String, ContractError>
 
 pub fn get_folder_expiry(env: &Env, folder_name: &String) -> Option<u64> {
     storage::get_folder_expiry(env, folder_name)
+}
+
+/// Maximum number of seconds ahead of `now` a lease may be renewed to.
+pub fn max_lease_horizon_secs() -> u64 {
+    MAX_LEASE_HORIZON_SECS
+}
+
+/// Contract limits exposed to clients, including the lease renewal horizon.
+pub fn get_limits(env: &Env) -> Limits {
+    let _ = env;
+    Limits {
+        max_lease_horizon_secs: MAX_LEASE_HORIZON_SECS,
+    }
 }
 
 /// Admin removal of an abusive or impersonating name. Deletes both identity
@@ -409,15 +464,15 @@ pub fn revoke_folder(
     // Delete every owner-scoped and name-scoped record.
     storage::remove_folder(env, folder_name, &owner);
     storage::remove_owner_records(env, &owner);
+    storage::clear_portfolio_status(env, &owner);
     storage::remove_name_records(env, folder_name);
-
     storage::set_revocation(
         env,
         folder_name,
         &Revocation {
             admin: admin.clone(),
             reason_code,
-            ledger: env.ledger().sequence(),
+            ledger: Ledgers::now(env).0,
         },
     );
 
@@ -487,7 +542,7 @@ pub fn set_record(
     validation::require_valid_record_value(value)?;
     let mut keys = storage::get_record_keys(env, &folder_name);
     if !keys.contains(key) {
-        if keys.len() >= MAX_RECORDS {
+        if keys.len() >= crate::constants::MAX_RECORDS {
             return Err(ContractError::RecordLimitReached);
         }
         keys.push_back(key.clone());

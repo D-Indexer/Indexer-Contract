@@ -36,7 +36,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Template registry (register, get, list) | ✅ | Admin-only, at most 256 templates, metadata must be `ipfs://` |
 | Template selection per user | ✅ | Kept in sync with the minted portfolio |
 | Portfolio mint / update / read | ✅ | One portfolio per address |
-| `verify_portfolio` | 🟡 | Returns whether the address has a portfolio. It does not check the content behind the CID. |
+| `verify_portfolio` | 🟡 | Returns whether the address has a portfolio. It does not check the content behind the CID. Returns `false` for a portfolio whose status is `Hidden` (see [Portfolio status](#portfolio-status)). |
 | Input validation (names, CIDs, URIs, IDs) | ✅ | Checks shape only, see [docs/VALIDATION.md](docs/VALIDATION.md) |
 | Admin management | 🟡 | Add/remove with a 10-admin cap and last-admin protection, timelocked (~24h) via `queue_admin_change` / `execute_admin_change`. Any single admin can queue and execute; no threshold ([#140](https://github.com/D-Indexer/Indexer-Contract/issues/140)). |
 | Events for every state change | 🟡 | All writes emit events. There is no schema version field yet ([#137](https://github.com/D-Indexer/Indexer-Contract/issues/137)). |
@@ -126,6 +126,35 @@ The tables below are generated from the contract spec embedded in the optimized 
 interface. CI runs `scripts/gen_readme_tables.py --check` and fails on drift.
 
 <!-- BEGIN GENERATED:functions -->
+| Function | Arguments | Signer | Event | Errors |
+|---|---|---|---|---|
+| `initialize` | `admin: Address` | `admin` | `init` | `AlreadyInitialized` (1) |
+| `queue_admin_change` | `admin: Address, op: AdminOp (Add \| Remove), target: Address` | `admin` (must be an admin) | `adm_q` | 2, `Unauthorized` (7), `AdminChangeQueueFull` (24); returns the `op_id` |
+| `execute_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_add` / `adm_rm`, then `adm_ex` | 2, 7, `AdminChangeNotFound` (22), `AdminChangeNotReady` (23), `AdminAlreadyExists` (10), `TooManyAdmins` (19), `AdminNotFound` (11), `CannotRemoveLastAdmin` (12) |
+| `cancel_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_cx` | 2, 7, 22 |
+| `upgrade` | `admin: Address, new_wasm_hash: BytesN<32>` | `admin` (must be an admin) | `upgraded` | 2, 7 |
+| `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3); fee token transfer failure aborts the call |
+| `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2 |
+| `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `CommitmentMismatch` (30), then as `claim_folder` |
+| `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String, deadline_ledger: u32` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder`, `SponsorshipExpired` (38) |
+| `renew_folder` | `owner: Address, periods: u32` | `owner` (pays the fee) | `folder_rn` | 2, `LeasesDisabled` (28), `InvalidRenewal` (27), 4, `LeaseHorizonExceeded` (38) |
+| `set_claim_fee` | `admin: Address, token: Address, amount: i128, treasury: Address` | `admin` (must be an admin) | `fee_set` | 2, 7, `InvalidAmount` (20) |
+| `set_price_tiers` | `admin: Address, tiers: PriceTiers` | `admin` (must be an admin) | — | 2, 7, `InvalidPriceTiers` (26) |
+| `set_lease_config` | `admin: Address, period_days: u32, grace_days: u32` | `admin` (must be an admin) | — | 2, 7 |
+| `claim_royalties` | `designer: Address, token: Address` | `designer` | `roy_claim` | 2, 20; returns the `i128` amount transferred (0 if nothing accrued) |
+| `queue_withdraw_destination` | `admin: Address, destination: Address` | `admin` (must be an admin) | `wd_dest_q` | 2, 7, `AdminChangeQueueFull` (24); returns the `op_id` |
+| `execute_withdraw_destination` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `wd_dest_ex` | 2, 7, 22, 23 |
+| `cancel_withdraw_destination` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `wd_dest_cx` | 2, 7, 22 |
+| `withdraw` | `admin: Address, token: Address, to: Address, amount: i128` | `admin` (must be an admin) | `withdraw` | 2, 7, 20, `InsufficientBalance` (21), `WithdrawDestinationNotAllowed` (39), `WithdrawTimelockRequired` (40), `DailyWithdrawLimitExceeded` (41) |
+| `register_template` | `admin: Address, template_id: u32, metadata_uri: String` | `admin` (must be an admin) | `tmpl_reg` | 2, 7, `InvalidTemplateID` (17), `InvalidMetadataURI` (14), `TemplateAlreadyExists` (15), `TemplateLimitReached` (18) |
+| `set_guardians` | `owner: Address, guardians: Vec<Address>, threshold: u32` | `owner` | — | 2, 4, `RecoveryInProgress` (34), `InvalidGuardians` (32) |
+| `initiate_recovery` | `guardian: Address, owner: Address, new_owner: Address` | `guardian` | `rec_init` | 2, `NotGuardian` (33), 4, 34, `FolderAlreadyClaimed` (16) |
+| `approve_recovery` | `guardian: Address, owner: Address` | `guardian` | `rec_appr` | 2, 33, `RecoveryNotFound` (35), `AlreadyApproved` (37) |
+| `execute_recovery` | `owner: Address` | none (anyone) | `rec_exec` | 2, 35, `RecoveryNotReady` (36), 4, 16 |
+| `cancel_recovery` | `owner: Address` | `owner` | `rec_cancel` | 2, 35 |
+| `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
+| `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6 |
+| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
 <!-- END GENERATED:functions -->
 
 Notes:
@@ -223,8 +252,8 @@ Notes:
   agree. Callers put the receipt amount in the event (`folder_cl`, `folder_rn`, `claim_spon`) and
   never keep their own copy of the number.
 - `set_claim_fee` makes `claim_folder` transfer `amount` of the SAC `token` from the owner to
-  `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`. Set `treasury` to the contract's own
-  address to collect fees into the contract-held treasury; the transfer is then a
+  `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`; 0 disables the fee. Set `treasury` to the
+  contract's own address to collect fees into the contract-held treasury; the transfer is then a
   self-transfer and the balance is unchanged.
 - **Claim planning.** `check_claim` computes every fallible value (fee quote, lease expiry,
   release-on-expiry clean-up) and returns a `ClaimPlan`; `apply_claim` is infallible and only
@@ -260,8 +289,27 @@ Notes:
   On first read they are treated as having the grace period that was configured at the time of the
   upgrade (or `0` if leases were disabled); the next renewal writes the stored grace. No explicit
   migration call is required.
-- `withdraw` moves contract-held tokens; each call is capped at `MAX_WITHDRAW_PER_CALL`
-  (`src/constants.rs`) and amounts must be positive and not above the balance.
+- **Royalties are pull-based.** When a paid template is minted or switched, the user's full
+  payment is transferred into the contract in a single transfer and the designer's share is
+  accrued as `RoyaltyBalance(designer, token) += share`; nothing is pushed to the designer
+  during the user's transaction, so a designer with no trustline, a deauthorised or
+  clawback-frozen account, or a contract account that rejects transfers can never block a
+  mint or switch. The designer later calls `claim_royalties(designer, token)`, which transfers
+  exactly the accrued balance and emits `roy_claim`; a repeated claim returns 0. The treasury
+  share is accrued in the same way (as a claimable balance for the configured treasury) rather
+  than transferred directly, so the user's transaction touches only the user and the contract.
+  `get_royalty_balance(designer, token)` exposes the accrued amount, and `treasury_balance`
+  reports the contract's total token balance alongside the accrued liabilities.
+- **`withdraw` is liability-aware.** Accrued royalties (and any other claimable balances) are
+  tracked per token in `Liabilities(token)`. `withdraw` rejects any amount above
+  `balance - liabilities` with `InsufficientBalance`, so it can never drain funds owed to
+  designers or users. Withdrawals to an address that is not on the `WithdrawDestination`
+  allowlist, or above the per-call timelock threshold, must be queued with
+  `queue_withdraw_destination` / `execute_withdraw_destination` and wait out
+  `ADMIN_TIMELOCK_LEDGERS`; the allowlist itself is timelocked the same way. A rolling
+  per-day limit (`MAX_WITHDRAW_PER_DAY`) is enforced in addition to `MAX_WITHDRAW_PER_CALL`.
+  Each call is capped at `MAX_WITHDRAW_PER_CALL` (`src/constants.rs`) and amounts must be
+  positive and not above the balance.
 - **Paid templates.** `set_treasury` sets the address that receives the designer/treasury split,
   and `set_template_price` / `remove_template_price` set or clear the price of a registered
   template (`get_template_price` reads it back). A price must be positive; `remove_template_price`
@@ -270,22 +318,122 @@ Notes:
   (keys and values are length- and shape-checked, see [docs/VALIDATION.md](docs/VALIDATION.md)),
   and `set_payment_address` stores the address the owner wants payments sent to. Both are
   owner-only and require a claimed Folder name.
+- **Lease renewal horizon.** `renew_folder` refuses any renewal that would put the expiry
+  more than `MAX_LEASE_HORIZON_SECS` (10 years) ahead of the current ledger time, with
+  `LeaseHorizonExceeded` (38). Renewing in several smaller steps up to the horizon works.
+  The horizon is exposed by `get_limits`.
+- **Time bases.** Delays are either wall-clock (`Seconds`) or ledger-count (`Ledgers`); the two
+  types live in `src/time.rs` and cannot be mixed. The decision record is
+  [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md). In short:
+  - **Wall-clock (seconds, `env.ledger().timestamp()`):** user-facing promises — lease period and
+    grace, `RECOVERY_DELAY`, `ADMIN_TIMELOCK`, and the `minted_at` / `at` fields of portfolio
+    records. These are compared against timestamps, so they keep their meaning when the ledger
+    close time drifts.
+  - **Ledger-count (ledgers, `env.ledger().sequence()`):** anti-front-running delays that only
+    care about ordering — `MIN_REVEAL_DELAY`, `REVEAL_WINDOW`, the per-owner update interval, and
+    the `deadline_ledger` of `sponsored_claim`.
+  - `get_limits` returns every delay with its unit in the field name. Pending recoveries and
+    queued admin changes created before the migration are still honoured: their stored ledger
+    values are converted to timestamps on read, and `migrate` rewrites them in place.
 - **Protocol limits.** The security-relevant constants are exposed by `get_limits` so clients do
   not hard-code them: `MIN_REVEAL_DELAY` (10 ledgers), `REVEAL_WINDOW` (~1 day),
   `RECOVERY_DELAY` (~3 days), `MAX_GUARDIANS` (5), `MAX_PRICE_TIERS` (32), `MAX_CID_HISTORY`
   (10 entries), `ADMIN_LOG_SIZE` (50 entries) and `MAX_BPS` (10 000). The values in
   `src/constants.rs` are pinned to the tables in this README by a CI check.
+- **Portfolio status.** `set_portfolio_flag(admin, owner, status, reason)` requires an existing
+  portfolio and takes a `PortfolioStatus`:
+  - `Visible` — the default; the portfolio is shown and verifies.
+  - `Flagged` — the portfolio is shown and still verifies, but the flag and reason are returned by
+    `get_portfolio_status` so verifiers and the frontend can surface a warning.
+  - `Hidden` — the portfolio is withheld from public reads: `verify_portfolio` returns `false`
+    and `verify_folder` returns `false` for its Folder. `get_portfolio` still returns the record
+    to its owner and to admins. The flag is cleared on burn or revoke, and every change is
+    appended to the admin log.
+- **Sponsored claims.** `sponsored_claim` takes a `deadline_ledger` that the owner signs together
+  with the sponsor, owner and folder name, so a sponsor cannot bind a name the owner did not
+  intend to claim after the deadline. A call submitted at or after `deadline_ledger` fails with
+  `SponsorshipExpired` (38). Clients must also set a short `signatureExpirationLedger` on the
+  owner's auth entry; see [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md).
 
+### Reads
+
+| Function | Arguments | Returns | Errors |
+|---|---|---|---|
+| `get_admins` | — | `Vec<Address>` (empty before `initialize`) | — |
+| `get_admin_log` | `start: u32, limit: u32` | `Vec<AdminLogEntry { seq, actor, action, subject, ledger }>`: the last `ADMIN_LOG_SIZE` (50) admin actions (`init`, `add_admin`, `rm_admin`, `reg_tmpl`) in chronological order; `start` is the offset from the oldest retained entry | — |
+| `get_folder` | `folder_name: String` | owner `Address` | `FolderNotFound` (4) |
+| `get_identity` | `owner: Address` | Folder name `String` | `FolderNotFound` (4) |
+| `get_template` | `template_id: u32` | `Template { template_id, metadata_uri, creator }` | `InvalidTemplateID` (17), `TemplateNotFound` (6) |
+| `get_template_hash` | `template_id: u32` | `Option<BytesN<32>>` | — |
+| `list_templates` | — | `Vec<u32>` of registered IDs, in registration order | — |
+| `list_templates_page` | `start: u32, limit: u32` | Up to 25 `Template` records, indexed in registration order | — |
+| `get_claim_fee` | — | `Option<ClaimFee { token, amount, treasury }>` | — |
+| `get_price_tiers` | — | `PriceTiers { by_len: Vec<(u32, i128)> }` | — |
+| `claim_commitment` | `owner: Address, folder_name: String, salt: BytesN<32>` | `BytesN<32>` commitment for `commit_claim` | — |
+| `quote_claim` | `folder_name: String` | `i128` fee for one claim or lease period | `InvalidFolderName` (9) |
+| `get_lease_config` | — | `Option<LeaseConfig { period_secs, grace_secs }>` | — |
+| `get_folder_expiry` | `folder_name: String` | `Option<u64>` lease expiry timestamp | — |
+| `get_limits` | — | `Limits` with the unit of every delay: `min_reveal_delay_ledgers`, `reveal_window_ledgers`, `recovery_delay_secs`, `admin_timelock_secs`, `min_update_interval_ledgers`, `max_lease_horizon_secs`, `max_withdraw_per_call`, `max_withdraw_per_day` | — |
+| `get_royalty_balance` | `designer: Address, token: Address` | `i128` accrued, unclaimed royalty balance | — |
+| `get_withdraw_destinations` | — | `Vec<Address>` allowlisted withdrawal destinations | — |
+| `version` | — | `u32` contract version | — |
+| `treasury_balance` | `token: Address` | contract's `i128` balance of `token` (includes accrued liabilities) | — |
+| `get_liabilities` | `token: Address` | `i128` total accrued claimable balances of `token` | — |
+| `get_guardians` | `owner: Address` | `Option<GuardianConfig { guardians, threshold }>` | — |
+| `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_at }>` (`initiated_at` is a ledger timestamp in seconds) | — |
+| `get_user_template` | `owner: Address` | `Option<u32>` | — |
+| `get_min_update_interval` | — | `u32` ledgers between updates per owner (0 = no limit) | — |
+| `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at }` | `PortfolioNotFound` (5) |
+| `get_portfolio_status` | `owner: Address` | `PortfolioStatus` (`Visible`, `Flagged` or `Hidden`) | `PortfolioNotFound` (5) |
+| `get_portfolio_history` | `owner: Address` | `Vec<CidEntry { cid, at }>`: the last 10 CIDs with ledger timestamps, oldest first (empty if never minted) | — |
+| `verify_portfolio` | `owner: Address` | `bool`: whether the owner has a portfolio that is not `Hidden` | — |
+| `get_portfolio_by_folder` | `folder_name: String` | `PortfolioNFT` for the Folder's owner | `InvalidFolderName` (9), `FolderNotFound` (4), `PortfolioNotFound` (5) |
+| `verify_folder` | `folder_name: String` | `bool`: whether the Folder resolves to a portfolio | `InvalidFolderName` (9), `FolderNotFound` (4) |
 ### Error codes
 
 Codes are stable. New errors are appended and never renumbered.
 
+The table below is the canonical numbering. It is generated from `src/errors.rs` and pinned by
+[`errors.lock.json`](errors.lock.json), an append-only name → code map: CI fails if an existing
+name changes its code, a code is reused, or an entry is deleted. Codes already deployed on testnet
+keep their numbers; every other variant was assigned a fresh code above the previous maximum.
+The full comparison of the five historical sources (deployed testnet wasm, the v0.1.0 upgrade
+fixture, `errors.json`, this README and `src/errors.rs`) is in
+[`docs/errors-reconciliation.md`](docs/errors-reconciliation.md).
+
 <!-- BEGIN GENERATED:errors -->
+| Code | Error | Code | Error |
+|---|---|---|---|
+| 1 | `AlreadyInitialized` | 11 | `AdminNotFound` |
+| 2 | `NotInitialized` | 12 | `CannotRemoveLastAdmin` |
+| 3 | `FolderNameTaken` | 13 | `PortfolioAlreadyMinted` |
+| 4 | `FolderNotFound` | 14 | `InvalidMetadataURI` |
+| 5 | `PortfolioNotFound` | 15 | `TemplateAlreadyExists` |
+| 6 | `TemplateNotFound` | 16 | `FolderAlreadyClaimed` |
+| 7 | `Unauthorized` | 17 | `InvalidTemplateID` |
+| 8 | `InvalidCID` | 18 | `TemplateLimitReached` |
+| 9 | `InvalidFolderName` | 19 | `TooManyAdmins` |
+| 10 | `AdminAlreadyExists` | 20 | `InvalidAmount` |
+| 21 | `InsufficientBalance` | 22 | `AdminChangeNotFound` |
+| 23 | `AdminChangeNotReady` | 24 | `AdminChangeQueueFull` |
+| 25 | `FolderExpired` | 26 | `InvalidPriceTiers` |
+| 27 | `InvalidRenewal` | 28 | `LeasesDisabled` |
+| 29 | `CommitmentNotFound` | 30 | `CommitmentMismatch` |
+| 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
+| 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
+| 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
+| 37 | `AlreadyApproved` | 38 | `SponsorshipExpired` |
+| 39 | `WithdrawDestinationNotAllowed` | 40 | `WithdrawTimelockRequired` |
+| 41 | `DailyWithdrawLimitExceeded` | | |
 <!-- END GENERATED:errors -->
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
-attached to each GitHub release.
+attached to each GitHub release. The TypeScript error map in
+[`clients/ts-e2e/src/errors.ts`](clients/ts-e2e/src/errors.ts) is generated from the same source
+and checked in CI, so the README, `errors.json`, the TS map and `src/errors.rs` always agree.
+Clients that hard-coded the pre-reconciliation numbers should follow the migration note in
+[`docs/errors-reconciliation.md`](docs/errors-reconciliation.md).
 
 ## How the backend indexer consumes events
 
@@ -298,9 +446,10 @@ The contract keeps no history or enumerable lists of users. The backend builds i
 2. **Route.** `topics[0]` is a `Symbol` naming the event: `init`, `adm_add`, `adm_rm`,
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
    `tmpl_set`, `port_mint`, `port_upd`, `port_burn`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`,
-   `rec_appr`, `rec_exec`, `rec_cancel`, `folder_rv`, `pay_set`, `rec_set`. This list is kept in
-   sync with [docs/EVENTS.md](docs/EVENTS.md) by a test that
-   fails on any emitted-but-undocumented or documented-but-unemitted topic.
+   `rec_appr`, `rec_exec`, `rec_cancel`, `roy_claim`, `wd_dest_q`, `wd_dest_ex`, `wd_dest_cx`,
+   `folder_rv`, `pay_set`, `rec_set`. This list is kept in sync with
+   [docs/EVENTS.md](docs/EVENTS.md) by a test that fails on any emitted-but-undocumented or
+   documented-but-unemitted topic.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
    `port_mint` is `[owner, template_id, ipfs_cid]`). Decode by position and ignore any trailing
    fields you don't know about: fields are only ever appended.
@@ -321,7 +470,7 @@ that changes `src/events.rs` must update it.
 |---|---|
 | `src/lib.rs` | Public contract interface; delegates to the modules below |
 | `src/identity_map.rs`, `template_registry.rs`, `nft_mint.rs` | Folder names, templates, portfolios |
-| `src/royalties.rs` | Paid templates: price config and designer/treasury split |
+| `src/royalties.rs` | Paid templates: price config, designer/treasury split, accrued royalty balances and claims |
 | `src/recovery.rs` | Guardian-based account recovery |
 | `src/access_control.rs` | Admin and owner auth checks |
 | `src/storage.rs`, `src/constants.rs` | All ledger I/O, TTL policy, limits |
@@ -365,10 +514,13 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 ## Documentation
 
 - [docs/EVENTS.md](docs/EVENTS.md): event schema (the backend depends on it)
+- [docs/errors-reconciliation.md](docs/errors-reconciliation.md): canonical error codes, the five-source comparison and the client migration note
 - [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
 - [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
+- [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md): which delays are wall-clock and which are ledger-count
 - [docs/adr/0001-recovery-cancel-escalation.md](docs/adr/0001-recovery-cancel-escalation.md): recovery cancel escalation design
+- [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md): sponsored claim deadlines and wallet requirements
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): deploying and redeploying
 - [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md): pre-release gates
 - [docs/testnet-smoke-run.md](docs/testnet-smoke-run.md): recorded end-to-end testnet run
@@ -381,6 +533,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 3. If you change a public function, event or error, update `docs/functions.meta.yaml`, run
    `make readme` to regenerate the tables in this README, and update
    [docs/EVENTS.md](docs/EVENTS.md) in the same PR. Never renumber errors or reorder event fields.
+   New errors are appended above the current maximum and recorded in `errors.lock.json`
+   (`make errors-json`); CI rejects any change to an existing name → code mapping.
    Regenerate the interface snapshot (`scripts/interface_snapshot.py`) and the event schema
    (`make events-schema`) when the exported interface or events change.
 4. Add a test for every behaviour change. Auth changes should update `test_snapshots/`

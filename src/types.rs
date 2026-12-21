@@ -127,7 +127,88 @@ pub struct ResolveResult {
 pub struct AdminChange {
     pub op: AdminOp,
     pub target: Address,
+    /// Ledger sequence at which the change becomes executable. Kept for
+    /// changes queued before the timestamp migration.
     pub eta_ledger: u32,
+    /// Wall-clock timestamp (seconds) at which the change becomes executable.
+    /// Zero for legacy entries, which are interpreted through `eta_ledger`.
+    pub eta_ts: u64,
+}
+
+/// Moderation state of an owner's portfolio.
+///
+/// - `Visible`: the portfolio is active and passes verification.
+/// - `Flagged`: the portfolio is active and passes verification, but is
+///   marked for review; the flag is surfaced through `get_portfolio_status`.
+/// - `Hidden`: the portfolio is withheld from public reads and fails
+///   `verify_portfolio`.
+#[contracttype]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortfolioStatus {
+    Visible,
+    Flagged,
+    Hidden,
+}
+
+/// Owner-signed intent for a sponsored claim. The owner authorises the
+/// folder name, the maximum fee the sponsor may charge and the ledger after
+/// which the intent is no longer valid.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SponsoredClaimIntent {
+    pub sponsor: Address,
+    pub owner: Address,
+    pub folder_name: String,
+    pub max_fee: i128,
+    pub deadline_ledger: u32,
+}
+
+/// A timelocked change to the withdrawal destination allowlist.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithdrawAllowlistChange {
+    pub destination: Address,
+    pub allowed: bool,
+    pub eta_ledger: u32,
+}
+
+/// A timelocked large withdrawal, executed once `eta_ledger` is reached.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingWithdrawal {
+    pub token: Address,
+    pub destination: Address,
+    pub amount: i128,
+    pub eta_ledger: u32,
+}
+
+/// Rolling per-day withdrawal total for a token: the ledger day the total
+/// belongs to and the amount withdrawn so far in that day.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithdrawDailyTotal {
+    pub day: u64,
+    pub amount: i128,
+}
+
+/// Protocol limits exposed through `get_limits`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub max_withdraw_per_call: i128,
+    pub max_withdraw_per_day: i128,
+    pub withdraw_timelock_threshold: i128,
+    pub max_lease_horizon_secs: u64,
+    pub max_revoke_reason: u32,
+    pub min_reveal_delay: u32,
+    pub reveal_window: u32,
+    pub max_guardians: u32,
+    pub recovery_delay: u32,
+    pub max_bps: u32,
+    pub max_records: u32,
+    pub max_update_interval_ledgers: u32,
+    pub max_cid_history: u32,
+    pub admin_log_size: u32,
 }
 
 #[contracttype]
@@ -176,8 +257,10 @@ pub enum DataKey {
     NextAdminChangeId,
     // address blocklist
     BlockedAddress(Address),
-    // portfolio moderation
+    // portfolio moderation: owner -> PortfolioStatus
     PortfolioFlag(Address),
+    // legacy portfolio moderation: owner -> raw u32 flag, read-only migration path
+    PortfolioFlagLegacy(Address),
     // template submission queue
     TemplateSubmission(u32),
     PendingTemplateSubmissions,
@@ -185,6 +268,20 @@ pub enum DataKey {
     TemplateDesigner(u32),
     // template usage
     TemplateUsage(u32),
+    // royalties: accrued claimable balance per (designer, token)
+    RoyaltyBalance(Address, Address),
+    // economics: total claimable liabilities per token (royalties + escrow)
+    Liabilities(Address),
+    // economics: allowlisted withdrawal destinations
+    WithdrawDestination(Address),
+    // economics: rolling daily withdrawal total per token
+    WithdrawDailyTotal(Address),
+    // economics: pending timelocked allowlist changes
+    PendingWithdrawAllowlistChange(u32),
+    NextWithdrawAllowlistChangeId,
+    // economics: pending timelocked large withdrawals
+    PendingWithdrawal(u32),
+    NextPendingWithdrawalId,
     // revocation: owner -> revocation record
     Revocation(Address),
     // claim commit: folder hash -> pending claim commitment
@@ -282,6 +379,7 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::FeeConfig
         | DataKey::PriceTiers
         | DataKey::LeaseConfig
+        | DataKey::FolderLease(_)
         | DataKey::PendingAdminChanges
         | DataKey::NextAdminChangeId
         | DataKey::TemplateSubmission(_)
@@ -289,6 +387,14 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::NextTemplateSubmissionId
         | DataKey::TemplateDesigner(_)
         | DataKey::TemplateUsage(_)
+        | DataKey::RoyaltyBalance(_, _)
+        | DataKey::Liabilities(_)
+        | DataKey::WithdrawDestination(_)
+        | DataKey::WithdrawDailyTotal(_)
+        | DataKey::PendingWithdrawAllowlistChange(_)
+        | DataKey::NextWithdrawAllowlistChangeId
+        | DataKey::PendingWithdrawal(_)
+        | DataKey::NextPendingWithdrawalId
         | DataKey::ClaimCommit(_)
         | DataKey::Treasury
         | DataKey::TemplatePrice(_)
@@ -329,19 +435,3 @@ pub const NAME_KEYS: &[fn(&String) -> DataKey] = &[
     |n| DataKey::FolderRecord(n.clone()),
     |n| DataKey::FolderPayment(n.clone()),
 ];
-
-/// Protocol limits exposed to clients via `get_limits`.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Limits {
-    pub max_revoke_reason: u32,
-    pub min_reveal_delay: u32,
-    pub reveal_window: u32,
-    pub max_guardians: u32,
-    pub recovery_delay: u32,
-    pub max_bps: u32,
-    pub max_records: u32,
-    pub max_update_interval_ledgers: u32,
-    pub max_cid_history: u32,
-    pub admin_log_size: u32,
-}

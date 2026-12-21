@@ -1,4 +1,6 @@
 [workspace]
+# Single workspace table. The spike crates (#249) are kept as members so they
+# stay buildable in CI; they inherit the same soroban-sdk pin as the contract.
 members = [
     ".",
     "crates/folder-validation",
@@ -7,10 +9,16 @@ members = [
     "spike/folder-templates",
     "spike/folder-portfolio",
     "tools/replay",
+    "examples/folder-pay",
+    "fuzz",
+    "tools/ledger-keys",
 ]
 resolver = "2"
 
 [workspace.dependencies]
+# Single source of truth for the soroban-sdk pin. Every member inherits this
+# with `soroban-sdk = { workspace = true }` so the contract, the validation
+# crates and the spike crates all build against the same host interface.
 soroban-sdk = { version = "=29.0.1", features = ["alloc"] }
 
 [package]

@@ -23,6 +23,7 @@ mod recovery;
 mod royalties;
 mod storage;
 mod template_registry;
+mod time;
 mod types;
 mod validation;
 mod validation_core;
@@ -36,10 +37,11 @@ use soroban_sdk::{
 
 use crate::constants;
 use crate::errors::ContractError;
+use crate::time::{Ledgers, Seconds};
 use crate::types::{
     AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
-    PaymentAddress, PortfolioNFT, PriceTiers, Recovery, RecoveryRequest, Revocation, Template,
-    TemplatePrice, TextRecord,
+    PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest,
+    Revocation, Template, TemplatePrice, TextRecord,
 };
 
 #[contract]
@@ -82,6 +84,24 @@ impl FolderContract {
     /// Returns the current admin list (empty before initialization).
     pub fn get_admins(env: Env) -> Vec<Address> {
         storage::get_admins(&env)
+    }
+
+    pub fn add_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::add_admin(&env, &admin, &new_admin)
+    }
+
+    pub fn remove_admin(
+        env: Env,
+        admin: Address,
+        target: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::remove_admin(&env, &admin, &target)
     }
 
     /// Queues an admin change (add/remove admin, or a wasm upgrade) for
@@ -149,23 +169,23 @@ impl FolderContract {
         access_control::require_not_blocked(&env, &[&addr]).is_err()
     }
 
+    /// Sets the moderation status of an existing portfolio. Fails with
+    /// `PortfolioNotFound` if `owner` has no portfolio. `Visible` clears any
+    /// flag; `Flagged` and `Hidden` are recorded in the admin log.
     pub fn set_portfolio_flag(
         env: Env,
         admin: Address,
         owner: Address,
-        flag: u32,
+        status: PortfolioStatus,
         reason_code: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::require_admin(&env, &admin)?;
-        if flag > 2 {
-            return Err(ContractError::InvalidPortfolioFlag);
-        }
-        storage::set_portfolio_flag(&env, &owner, flag);
-        events::portfolio_flag_set(&env, &admin, &owner, flag, reason_code);
-        Ok(())
+        nft_mint::set_portfolio_status(&env, &admin, &owner, status, reason_code)
     }
 
+    /// Legacy numeric view of the portfolio status: 0 = Visible, 1 = Flagged,
+    /// 2 = Hidden. Prefer `get_portfolio_status`.
     pub fn get_portfolio_flag(env: Env, owner: Address) -> u32 {
         storage::get_portfolio_flag(&env, &owner)
     }
@@ -174,6 +194,11 @@ impl FolderContract {
     /// `MAX_ADMIN_LOG_ENTRIES`.
     pub fn get_admin_log(env: Env) -> Vec<AdminLogEntry> {
         storage::get_admin_log(&env)
+    }
+
+    /// Typed moderation status of `owner`'s portfolio (`Visible` when unset).
+    pub fn get_portfolio_status(env: Env, owner: Address) -> PortfolioStatus {
+        storage::get_portfolio_status(&env, &owner)
     }
 
     // ── Economics ─────────────────────────────────────────────────────────────
@@ -217,6 +242,7 @@ impl FolderContract {
 
     /// Enables leases of `period_days` with a `grace_days` grace period for
     /// new claims. `period_days == 0` restores permanent mode (the default).
+    /// Both delays are wall-clock: stored and compared in seconds.
     ///
     /// Bounded: when leases are enabled, `period_days` must be at least
     /// `MIN_LEASE_PERIOD_DAYS` and `grace_days` must lie within
@@ -239,23 +265,27 @@ impl FolderContract {
             return Err(ContractError::InvalidLeaseConfig);
         }
         let config = (period_days > 0).then(|| LeaseConfig {
-            period_secs: period_days as u64 * constants::SECONDS_PER_DAY,
-            grace_secs: grace_days as u64 * constants::SECONDS_PER_DAY,
+            period_secs: Seconds::days(period_days).get(),
+            grace_secs: Seconds::days(grace_days).get(),
         });
         access_control::queue_lease_config(&env, &admin, &config)
     }
 
+    /// Current lease configuration. `period_secs` and `grace_secs` are
+    /// wall-clock seconds.
     pub fn get_lease_config(env: Env) -> Option<LeaseConfig> {
         storage::get_lease_config(&env)
     }
 
-    /// Extends the owner's lease by `periods`; returns the new expiry.
+    /// Extends the owner's lease by `periods`; returns the new expiry as a
+    /// wall-clock timestamp in seconds.
     pub fn renew_folder(env: Env, owner: Address, periods: u32) -> Result<u64, ContractError> {
         require_initialized(&env)?;
         identity_map::renew_folder(&env, &owner, periods)
     }
 
-    /// Lease expiry timestamp, or `None` for a permanent / unknown name.
+    /// Lease expiry timestamp in seconds, or `None` for a permanent / unknown
+    /// name.
     pub fn get_folder_expiry(env: Env, folder_name: String) -> Option<u64> {
         identity_map::get_folder_expiry(&env, &folder_name)
     }
@@ -265,8 +295,12 @@ impl FolderContract {
         storage::get_claim_fee(&env)
     }
 
-    /// Withdraws `amount` of `token` held by this contract to `to`, capped at
-    /// `MAX_WITHDRAW_PER_CALL` per call.
+    /// Withdraws `amount` of `token` held by this contract to `to`. Only the
+    /// withdrawable balance (`balance - liabilities`) can be withdrawn, and
+    /// the rolling daily limit plus `MAX_WITHDRAW_PER_CALL` apply. Withdrawals
+    /// above the timelock threshold or to a non-allowlisted destination are
+    /// queued and must be executed via `execute_withdrawal` after the admin
+    /// timelock.
     pub fn withdraw(
         env: Env,
         admin: Address,
@@ -276,6 +310,98 @@ impl FolderContract {
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         economics::withdraw(&env, &admin, &token, &to, amount)
+    }
+
+    /// Executes a previously queued withdrawal once its timelock has elapsed.
+    pub fn execute_withdrawal(
+        env: Env,
+        admin: Address,
+        withdrawal_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        economics::execute_withdrawal(&env, &admin, withdrawal_id)
+    }
+
+    /// Cancels a queued withdrawal before it is executed.
+    pub fn cancel_withdrawal(
+        env: Env,
+        admin: Address,
+        withdrawal_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        economics::cancel_withdrawal(&env, &admin, withdrawal_id)
+    }
+
+    /// Queues a change to the withdraw destination allowlist; executable after
+    /// the admin timelock.
+    pub fn queue_withdraw_destination(
+        env: Env,
+        admin: Address,
+        destination: Address,
+        allowed: bool,
+    ) -> Result<u32, ContractError> {
+        require_initialized(&env)?;
+        economics::queue_withdraw_destination(&env, &admin, &destination, allowed)
+    }
+
+    /// Executes a queued withdraw destination allowlist change.
+    pub fn execute_withdraw_destination(
+        env: Env,
+        admin: Address,
+        op_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        economics::execute_withdraw_destination(&env, &admin, op_id)
+    }
+
+    /// Returns whether `destination` is on the withdraw allowlist.
+    pub fn is_withdraw_destination_allowed(env: Env, destination: Address) -> bool {
+        economics::is_withdraw_destination_allowed(&env, &destination)
+    }
+
+    /// Returns the amount of `token` currently withdrawable by the treasury
+    /// (`balance - liabilities`).
+    pub fn withdrawable_balance(env: Env, token: Address) -> i128 {
+        economics::withdrawable_balance(&env, &token)
+    }
+
+    // ── Royalties ─────────────────────────────────────────────────────────────
+
+    /// Returns the royalties accrued to `designer` in `token` and not yet
+    /// claimed.
+    pub fn get_royalty_balance(env: Env, designer: Address, token: Address) -> i128 {
+        royalties::get_royalty_balance(&env, &designer, &token)
+    }
+
+    /// Transfers the designer's accrued royalties in `token` out of the
+    /// contract and returns the amount moved. Repeated calls return 0.
+    pub fn claim_royalties(
+        env: Env,
+        designer: Address,
+        token: Address,
+    ) -> Result<i128, ContractError> {
+        require_initialized(&env)?;
+        royalties::claim_royalties(&env, &designer, &token)
+    }
+
+    /// Replaces the length-based premium tiers (at most 5, sorted, validated).
+    /// Labels longer than every tier pay the `ClaimFee` amount.
+    pub fn set_price_tiers(
+        env: Env,
+        admin: Address,
+        tiers: PriceTiers,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        pricing::set_price_tiers(&env, &admin, &tiers)
+    }
+
+    pub fn get_price_tiers(env: Env) -> PriceTiers {
+        storage::get_price_tiers(&env)
+    }
+
+    /// Fee charged to claim `folder_name` (or to renew it for one period).
+    pub fn quote_claim(env: Env, folder_name: String) -> Result<i128, ContractError> {
+        pricing::quote_claim(&env, &folder_name)
     }
 
     /// Returns this contract's balance of `token`.
@@ -328,12 +454,16 @@ impl FolderContract {
 
     /// Admin-only, idempotent schema migration up to `CURRENT_STORAGE_VERSION`.
     /// Emits `migrated` with `[from, to]` only when the version actually moves.
+    /// Converts pending recoveries and queued admin changes created under the
+    /// old ledger-count base to wall-clock timestamps.
     pub fn migrate(env: Env, admin: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::require_admin(&env, &admin)?;
         let from = storage::get_storage_version(&env);
         let to = storage::run_migration_step(&env, from)?;
         if to != from {
+            recovery::migrate_pending_to_seconds(&env);
+            access_control::migrate_pending_to_seconds(&env);
             events::migrated(&env, from, to);
         }
         Ok(())
@@ -368,6 +498,7 @@ impl FolderContract {
 
     /// Phase 2: reveals the committed name at least `MIN_REVEAL_DELAY` and at
     /// most `REVEAL_WINDOW` ledgers after `commit_claim`, then claims it.
+    /// Both delays are ledger-count based (anti-front-running ordering).
     pub fn reveal_claim(
         env: Env,
         owner: Address,
@@ -390,15 +521,27 @@ impl FolderContract {
     }
 
     /// Claims `folder_name` for `owner` with the fee paid by `sponsor`.
-    /// Both must authorize.
+    /// Both must authorize. `max_fee` caps the fee the owner is willing to
+    /// pay and `deadline_ledger` (a ledger sequence) bounds how long the
+    /// owner's authorisation may be replayed; the claim fails with
+    /// `SponsorshipExpired` once the ledger has passed.
     pub fn sponsored_claim(
         env: Env,
         sponsor: Address,
         owner: Address,
         folder_name: String,
+        max_fee: i128,
+        deadline_ledger: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        identity_map::sponsored_claim(&env, &sponsor, &owner, &folder_name)
+        identity_map::sponsored_claim(
+            &env,
+            &sponsor,
+            &owner,
+            &folder_name,
+            max_fee,
+            Ledgers::new(deadline_ledger),
+        )
     }
 
     /// Admin-only removal of an abusive or impersonating name. The name is
@@ -707,15 +850,15 @@ impl FolderContract {
     }
 
     /// Sets the minimum number of ledgers between portfolio updates per owner
-    /// (0 disables the limit, max `MAX_UPDATE_INTERVAL_LEDGERS`). Emits
-    /// `upd_int [admin, ledgers]`.
+    /// (0 disables the limit, max `MAX_UPDATE_INTERVAL_LEDGERS`). The delay is
+    /// ledger-count based. Emits `upd_int [admin, ledgers]`.
     pub fn set_min_update_interval(
         env: Env,
         admin: Address,
         ledgers: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        nft_mint::set_min_update_interval(&env, &admin, ledgers)
+        nft_mint::set_min_update_interval(&env, &admin, Ledgers::new(ledgers))
     }
 
     /// Returns the active fee mode (`0` = flat claim fee, `1` = length-based
@@ -724,6 +867,7 @@ impl FolderContract {
         storage::get_fee_mode(&env)
     }
 
+    /// Minimum number of ledgers between portfolio updates (0 = unlimited).
     pub fn get_min_update_interval(env: Env) -> u32 {
         storage::get_min_update_interval(&env)
     }
@@ -761,6 +905,9 @@ impl FolderContract {
         nft_mint::get_portfolio_history(&env, &owner)
     }
 
+    /// Returns `true` when `owner` has a portfolio that is not `Hidden`.
+    /// `Flagged` portfolios still verify (the flag is advisory and surfaced
+    /// through `get_portfolio_status`); `Hidden` ones do not.
     pub fn verify_portfolio(env: Env, owner: Address) -> Result<bool, ContractError> {
         nft_mint::verify_portfolio(&env, &owner)
     }
@@ -769,6 +916,11 @@ impl FolderContract {
 
     /// Returns the client-facing validation rules and limits. Pure read: no
     /// state is written and no TTL is extended.
+    ///
+    /// Units: `day_in_ledgers`, `min_reveal_delay_ledgers`,
+    /// `reveal_window_ledgers`, `admin_timelock_ledgers` and
+    /// `max_update_interval_ledgers` are ledger counts; `admin_timelock_secs`,
+    /// `recovery_delay_secs` and `seconds_per_day` are wall-clock seconds.
     pub fn get_limits(env: Env) -> Limits {
         Limits {
             min_folder_label_len: constants::MIN_FOLDER_LABEL_LEN,
@@ -781,10 +933,18 @@ impl FolderContract {
             max_templates: constants::MAX_TEMPLATES,
             max_admins: constants::MAX_ADMINS,
             day_in_ledgers: constants::DAY_IN_LEDGERS,
+            seconds_per_day: constants::SECONDS_PER_DAY,
+            min_reveal_delay_ledgers: constants::MIN_REVEAL_DELAY,
+            reveal_window_ledgers: constants::REVEAL_WINDOW,
+            admin_timelock_ledgers: constants::ADMIN_TIMELOCK_LEDGERS,
+            admin_timelock_secs: constants::ADMIN_TIMELOCK_SECS,
+            recovery_delay_secs: constants::RECOVERY_DELAY_SECS,
+            max_update_interval_ledgers: constants::MAX_UPDATE_INTERVAL_LEDGERS,
             persistent_bump_amount: constants::PERSISTENT_BUMP_AMOUNT,
             persistent_lifetime_threshold: constants::PERSISTENT_LIFETIME_THRESHOLD,
             instance_bump_amount: constants::INSTANCE_BUMP_AMOUNT,
             instance_lifetime_threshold: constants::INSTANCE_LIFETIME_THRESHOLD,
+            max_lease_horizon_secs: constants::MAX_LEASE_HORIZON_SECS,
             min_reveal_delay: constants::MIN_REVEAL_DELAY,
             reveal_window: constants::REVEAL_WINDOW,
             recovery_delay: constants::RECOVERY_DELAY,

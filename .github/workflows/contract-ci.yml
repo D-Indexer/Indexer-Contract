@@ -47,6 +47,31 @@ jobs:
           cache-targets: true
           cache-all-crates: true
 
+      - name: Manifest and soroban-sdk version guard
+        run: |
+          # Fails on duplicate [workspace] tables or any manifest Cargo rejects.
+          cargo metadata --format-version 1 --locked --no-deps > /dev/null
+          # Exactly one soroban-sdk version must resolve across the workspace.
+          VERSIONS="$(cargo metadata --format-version 1 --locked \
+            | jq -r '[.packages[] | select(.name == "soroban-sdk") | .version] | unique | .[]')"
+          COUNT="$(printf '%s\n' "$VERSIONS" | grep -c . || true)"
+          echo "resolved soroban-sdk versions:"
+          printf '%s\n' "$VERSIONS"
+          if [[ "$COUNT" -ne 1 ]]; then
+            echo "::error::expected exactly one soroban-sdk version, found $COUNT"
+            exit 1
+          fi
+          # Cargo.lock must agree with the manifest.
+          LOCK_VERSIONS="$(awk '/^name = "soroban-sdk"$/ { getline; print }' Cargo.lock | sort -u)"
+          LOCK_COUNT="$(printf '%s\n' "$LOCK_VERSIONS" | grep -c . || true)"
+          if [[ "$LOCK_COUNT" -ne 1 ]]; then
+            echo "::error::Cargo.lock contains $LOCK_COUNT soroban-sdk versions"
+            exit 1
+          fi
+
+      - name: Lockfile drift check
+        run: cargo update --workspace --locked --dry-run
+
       - name: Check formatting
         run: cargo fmt --check
 
@@ -63,6 +88,14 @@ jobs:
         run: |
           python3 scripts/test_errors_json.py
           python3 scripts/errors_json.py --check
+
+      - name: errors.lock.json is append-only against the PR base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_REF"
+          python3 scripts/errors_json.py --lock --check-against "origin/$BASE_REF"
 
       - name: Template CIDs match committed files
         run: python3 scripts/template_cids.py --check
@@ -104,6 +137,39 @@ jobs:
 
       - name: Interface snapshot matches committed file
         run: make interface-snapshot-check
+
+  folder-validation-js:
+    name: folder-validation-js wasm32 build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+
+      - name: Add wasm32-unknown-unknown target
+        run: rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: wasm32-unknown-unknown-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          cache-targets: true
+          cache-all-crates: true
+
+      - name: Build folder-validation-js for wasm32-unknown-unknown
+        run: cargo build -p folder-validation-js --target wasm32-unknown-unknown --locked --release
+
+      - name: Upload folder-validation-js artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: folder-validation-js-wasm
+          path: target/wasm32-unknown-unknown/release/folder_validation_js.wasm
+          if-no-files-found: error
 
   supply-chain:
     name: cargo-deny / renovate config / workflow audit
@@ -156,6 +222,8 @@ jobs:
 
       - name: Build optimized wasm
         run: |
+          # The contract targets wasm32v1-none; the JS binding crate targets
+          # wasm32-unknown-unknown and is built in its own job, so exclude it.
           START="$(date +%s)"
           make build-optimized
           ELAPSED="$(( $(date +%s) - START ))"
@@ -208,7 +276,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    needs: [checks, interface-snapshot, script-check, wasm]
+    needs: [checks, interface-snapshot, folder-validation-js, script-check, wasm]
     if: github.event_name == 'merge_group'
     steps:
       - name: All required checks passed on the merge group

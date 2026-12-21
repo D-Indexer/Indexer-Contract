@@ -58,5 +58,40 @@ class ErrorsJsonTest(unittest.TestCase):
         self.assertEqual(errors_json.referenced_variants(source), {"Foo", "Bar"})
 
 
+class LockCheckerTest(unittest.TestCase):
+    def setUp(self):
+        self.lock = {"First": 1, "Second": 2}
+
+    def test_unchanged_is_allowed(self):
+        self.assertEqual(errors_json.check_lock(self.lock, self.lock), [])
+
+    def test_append_is_allowed(self):
+        new = {"First": 1, "Second": 2, "Third": 3}
+        self.assertEqual(errors_json.check_lock(self.lock, new), [])
+
+    def test_renumbering_fails(self):
+        new = {"First": 1, "Second": 5}
+        problems = errors_json.check_lock(self.lock, new)
+        self.assertTrue(any("Second" in p for p in problems), problems)
+
+    def test_code_reuse_fails(self):
+        new = {"First": 1, "Second": 2, "Third": 2}
+        problems = errors_json.check_lock(self.lock, new)
+        self.assertTrue(any("Third" in p for p in problems), problems)
+
+    def test_deletion_fails(self):
+        new = {"First": 1}
+        problems = errors_json.check_lock(self.lock, new)
+        self.assertTrue(any("Second" in p for p in problems), problems)
+
+
+class GeneratedArtifactsTest(unittest.TestCase):
+    def test_generated_files_match_source(self):
+        errors = errors_json.parse(errors_json.SRC.read_text())
+        self.assertEqual(errors_json.render_json(errors), errors_json.ERRORS_JSON.read_text())
+        self.assertEqual(errors_json.render_readme(errors), errors_json.README.read_text())
+        self.assertEqual(errors_json.render_ts(errors), errors_json.TS_MAP.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,8 +7,8 @@ use crate::constants::{
 use crate::errors::ContractError;
 use crate::constants::{ADMIN_LOG_SIZE, MAX_CID_HISTORY};
 use crate::types::{
-    AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT, PriceTiers,
-    Template, TemplateSubmission,
+    AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT,
+    PortfolioStatus, PriceTiers, Template, TemplateSubmission,
 };
 use crate::types::{
     AdminLogEntry, AdminSubject, CidEntry, Guardians, PaymentAddress, Recovery, Revocation,
@@ -228,6 +228,28 @@ pub fn next_admin_change_id(env: &Env) -> u32 {
     id
 }
 
+/// Pending admin changes created before the time-base migration, keyed by
+/// their original ledger-sequence `execute_after`. Read once by `migrate` to
+/// convert them to timestamps; empty once migrated.
+pub fn get_legacy_pending_admin_changes(env: &Env) -> Vec<(u32, AdminChange)> {
+    env.storage()
+        .instance()
+        .get(&DataKey::LegacyPendingAdminChanges)
+        .unwrap_or(Vec::new(env))
+}
+
+pub fn save_legacy_pending_admin_changes(env: &Env, pending: &Vec<(u32, AdminChange)>) {
+    env.storage()
+        .instance()
+        .set(&DataKey::LegacyPendingAdminChanges, pending);
+}
+
+pub fn clear_legacy_pending_admin_changes(env: &Env) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::LegacyPendingAdminChanges);
+}
+
 // ── Admin Log ─────────────────────────────────────────────────────────────────
 
 fn admin_log_head(env: &Env) -> u32 {
@@ -421,6 +443,14 @@ pub fn set_user_template(env: &Env, owner: &Address, template_id: u32) {
     );
 }
 
+/// Read-only helper used by the planning phase: returns the owner's current
+/// template selection without mutating storage or extending TTLs.
+pub fn peek_user_template(env: &Env, owner: &Address) -> Option<u32> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::UserTemplate(owner.clone()))
+}
+
 // ── Public TTL extension ──────────────────────────────────────────────────────
 
 /// Extends the TTL of `key` if it exists. Returns `true` when extended.
@@ -527,6 +557,14 @@ pub fn save_portfolio(env: &Env, portfolio: &PortfolioNFT) {
         PERSISTENT_LIFETIME_THRESHOLD,
         PERSISTENT_BUMP_AMOUNT,
     );
+}
+
+/// Read-only portfolio getter for the planning phase: no TTL extension and no
+/// writes, so `plan_set_user_template` can inspect the portfolio safely.
+pub fn peek_portfolio(env: &Env, owner: &Address) -> Option<PortfolioNFT> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Portfolio(owner.clone()))
 }
 
 /// Portfolio CID history, oldest first. Empty for owners who never minted.
@@ -636,21 +674,92 @@ pub fn unblock_address(env: &Env, address: &Address) {
         .remove(&DataKey::BlockedAddress(address.clone()));
 }
 
-// ── Portfolio flags ────────────────────────────────────────────────────────
+// ── Portfolio status ───────────────────────────────────────────────────────
 
-pub fn get_portfolio_flag(env: &Env, owner: &Address) -> u32 {
+/// Reads the portfolio status for `owner`, defaulting to `Visible` when no
+/// status has been stored. Legacy `u32` flags written before the typed enum
+/// existed are still readable: `0` maps to `Visible`, `1` to `Hidden` and `2`
+/// to `Flagged`. The first read lazily rewrites the legacy value in the new
+/// typed layout.
+pub fn get_portfolio_status(env: &Env, owner: &Address) -> PortfolioStatus {
     let key = DataKey::PortfolioFlag(owner.clone());
-    env.storage().persistent().get(&key).unwrap_or(0)
+    if let Some(status) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, PortfolioStatus>(&key)
+    {
+        return status;
+    }
+    if let Some(legacy) = env.storage().persistent().get::<DataKey, u32>(&key) {
+        let status = PortfolioStatus::from_legacy(legacy);
+        env.storage().persistent().set(&key, &status);
+        extend_persistent(env, &key);
+        return status;
+    }
+    PortfolioStatus::Visible
 }
 
-pub fn set_portfolio_flag(env: &Env, owner: &Address, flag: u32) {
+/// Stores `status` for `owner`. `Visible` is the default and is stored by
+/// removing the key, so the common case costs no persistent entry.
+pub fn set_portfolio_status(env: &Env, owner: &Address, status: PortfolioStatus) {
     let key = DataKey::PortfolioFlag(owner.clone());
-    if flag == 0 {
+    if status == PortfolioStatus::Visible {
         env.storage().persistent().remove(&key);
     } else {
-        env.storage().persistent().set(&key, &flag);
+        env.storage().persistent().set(&key, &status);
         extend_persistent(env, &key);
     }
+}
+
+/// Clears any status for `owner`, returning it to `Visible`. Used when a
+/// portfolio is burned or revoked so a stale flag cannot outlive it.
+pub fn clear_portfolio_status(env: &Env, owner: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::PortfolioFlag(owner.clone()));
+}
+
+/// Sets the status for `owner`, requiring that a portfolio exists. Returns
+/// `PortfolioNotFound` otherwise so moderation cannot target arbitrary
+/// addresses.
+pub fn set_portfolio_status_checked(
+    env: &Env,
+    owner: &Address,
+    status: PortfolioStatus,
+) -> Result<(), ContractError> {
+    if !env
+        .storage()
+        .persistent()
+        .has(&DataKey::Portfolio(owner.clone()))
+    {
+        return Err(ContractError::PortfolioNotFound);
+    }
+    set_portfolio_status(env, owner, status);
+    Ok(())
+}
+
+// ── Pending recovery time migration ────────────────────────────────────────
+
+/// Pending recoveries created before the time-base migration, keyed by their
+/// original ledger-sequence `execute_after`. Read once by `migrate` to convert
+/// them to timestamps; empty once migrated.
+pub fn get_legacy_pending_recoveries(env: &Env) -> Vec<(u32, Address)> {
+    env.storage()
+        .instance()
+        .get(&DataKey::LegacyPendingRecoveries)
+        .unwrap_or(Vec::new(env))
+}
+
+pub fn save_legacy_pending_recoveries(env: &Env, pending: &Vec<(u32, Address)>) {
+    env.storage()
+        .instance()
+        .set(&DataKey::LegacyPendingRecoveries, pending);
+}
+
+pub fn clear_legacy_pending_recoveries(env: &Env) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::LegacyPendingRecoveries);
 }
 
 // ── Template submissions ──────────────────────────────────────────────────
@@ -737,6 +846,35 @@ pub fn set_template_usage(env: &Env, template_id: u32, usage: u32) {
         env.storage().persistent().set(&key, &usage);
         extend_persistent(env, &key);
     }
+}
+
+/// Increments the usage counter for `template_id`, saturating at `u32::MAX`.
+/// Returns the new value. This is the single write path for usage growth
+/// (used by both mint and `apply_set_user_template`).
+pub fn increment_template_usage(env: &Env, template_id: u32) -> u32 {
+    let next = get_template_usage(env, template_id).saturating_add(1);
+    set_template_usage(env, template_id, next);
+    next
+}
+
+/// Decrements the usage counter for `template_id`, saturating at 0.
+/// Returns the new value. This is the single write path for usage decay
+/// (used by `apply_set_user_template` when switching away from a template).
+pub fn decrement_template_usage(env: &Env, template_id: u32) -> u32 {
+    let next = get_template_usage(env, template_id).saturating_sub(1);
+    set_template_usage(env, template_id, next);
+    next
+}
+
+/// Clears the selected template for `owner` and removes the stored entry.
+/// Used by revoke paths so the usage counter can be decremented in one place.
+pub fn clear_user_template(env: &Env, owner: &Address) -> Option<u32> {
+    let key = DataKey::UserTemplate(owner.clone());
+    let previous: Option<u32> = env.storage().persistent().get(&key);
+    if previous.is_some() {
+        env.storage().persistent().remove(&key);
+    }
+    previous
 }
 
 // ── Pricing and leases (baseline storage) ──────────────────────────────────
@@ -838,6 +976,141 @@ pub fn remove_folder(env: &Env, folder_name: &String, owner: &Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::FolderLease(folder_name.clone()));
+}
+
+// ── Royalty balances (pull-based payouts) ──────────────────────────────────
+
+/// Accrued royalty balance for `(designer, token)`. Read-only getter: does
+/// not extend the TTL.
+pub fn get_royalty_balance(env: &Env, designer: &Address, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::RoyaltyBalance(designer.clone(), token.clone()))
+        .unwrap_or(0)
+}
+
+/// Overwrites the accrued royalty balance for `(designer, token)`. A zero
+/// balance removes the entry so the ledger does not keep empty keys.
+pub fn set_royalty_balance(env: &Env, designer: &Address, token: &Address, amount: i128) {
+    let key = DataKey::RoyaltyBalance(designer.clone(), token.clone());
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Adds `amount` to the accrued royalty balance for `(designer, token)` and
+/// returns the new balance. Callers must keep `Liabilities(token)` in sync in
+/// the same invocation (see `add_liability`) so the two never diverge.
+pub fn add_royalty_balance(
+    env: &Env,
+    designer: &Address,
+    token: &Address,
+    amount: i128,
+) -> i128 {
+    let new_balance = get_royalty_balance(env, designer, token) + amount;
+    set_royalty_balance(env, designer, token, new_balance);
+    new_balance
+}
+
+// ── Liabilities (sum of claimable balances per token) ──────────────────────
+
+/// Total claimable liabilities held by the contract for `token`. Read-only
+/// getter: does not extend the TTL.
+pub fn get_liability(env: &Env, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Liabilities(token.clone()))
+        .unwrap_or(0)
+}
+
+/// Overwrites the liability total for `token`. A zero total removes the entry.
+pub fn set_liability(env: &Env, token: &Address, amount: i128) {
+    let key = DataKey::Liabilities(token.clone());
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Adds `amount` (which may be negative when a claim is paid out) to the
+/// liability total for `token` and returns the new total. Must be called in
+/// the same invocation as the matching royalty balance update so the two
+/// stay consistent.
+pub fn add_liability(env: &Env, token: &Address, amount: i128) -> i128 {
+    let new_total = get_liability(env, token) + amount;
+    set_liability(env, token, new_total);
+    new_total
+}
+
+// ── Withdraw destination allowlist ─────────────────────────────────────────
+
+/// Whether `destination` is on the withdrawal allowlist.
+pub fn is_withdraw_destination_allowed(env: &Env, destination: &Address) -> bool {
+    env.storage()
+        .instance()
+        .has(&DataKey::WithdrawDestination(destination.clone()))
+}
+
+/// Adds `destination` to the withdrawal allowlist.
+pub fn allow_withdraw_destination(env: &Env, destination: &Address) {
+    env.storage()
+        .instance()
+        .set(&DataKey::WithdrawDestination(destination.clone()), &true);
+}
+
+/// Removes `destination` from the withdrawal allowlist.
+pub fn disallow_withdraw_destination(env: &Env, destination: &Address) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::WithdrawDestination(destination.clone()));
+}
+
+// ── Rolling daily withdrawal totals ────────────────────────────────────────
+
+/// Withdrawal total for `token` in the rolling window identified by `window`.
+/// Read-only getter: does not extend the TTL.
+pub fn get_daily_withdraw_total(env: &Env, token: &Address, window: u64) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::DailyWithdraw(token.clone(), window))
+        .unwrap_or(0)
+}
+
+/// Overwrites the withdrawal total for `(token, window)`. A zero total removes
+/// the entry.
+pub fn set_daily_withdraw_total(env: &Env, token: &Address, window: u64, amount: i128) {
+    let key = DataKey::DailyWithdraw(token.clone(), window);
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Adds `amount` to the withdrawal total for `(token, window)` and returns the
+/// new total.
+pub fn add_daily_withdraw_total(env: &Env, token: &Address, window: u64, amount: i128) -> i128 {
+    let new_total = get_daily_withdraw_total(env, token, window) + amount;
+    set_daily_withdraw_total(env, token, window, new_total);
+    new_total
+}
+
+// ── Lease horizon ──────────────────────────────────────────────────────────
+
+/// Configured maximum lease horizon in seconds, if an override has been set.
+pub fn get_lease_horizon(env: &Env) -> Option<u64> {
+    env.storage().instance().get(&DataKey::LeaseHorizon)
+}
+
+/// Stores the maximum lease horizon in seconds.
+pub fn set_lease_horizon(env: &Env, horizon: u64) {
+    env.storage().instance().set(&DataKey::LeaseHorizon, &horizon);
 }
 
 // ── Revocation ────────────────────────────────────────────────────────────────

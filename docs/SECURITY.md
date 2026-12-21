@@ -74,6 +74,9 @@ privileged role calls `access_control::require_not_blocked(env, &[...])`, which 
   by `execute_admin_change` once the upgrade timelock has elapsed. The wasm must be uploaded
   before queueing; the hash is emitted in `adm_q` so monitors and users can fetch and verify the
   wasm before it goes live. A queued upgrade can be cancelled with `cancel_admin_change`.
+- **Time bases.** Delays are split between wall-clock seconds and ledger counts; see
+  [ADR 0001](adr/0001-time-bases.md) for the classification and the migration plan for
+  pending recoveries and admin changes.
 
 ## Operations
 

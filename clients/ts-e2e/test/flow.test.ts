@@ -1,5 +1,11 @@
 import { describe, expect, it, beforeAll } from "vitest";
-import { Keypair, scValToNative, xdr } from "@stellar/stellar-sdk";
+import {
+  Keypair,
+  TransactionBuilder,
+  authorizeInvocation,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";
 import type { Client } from "bindings";
 import {
   clientFor,
@@ -196,5 +202,77 @@ describe("error decoding by numeric code", () => {
         }),
       ),
     ).toBe(ErrorCode.PortfolioAlreadyMinted);
+  });
+});
+
+describe("sponsored claims", () => {
+  let sponsor: Keypair;
+  let owner: Keypair;
+  let sponsorClient: Client;
+  let ownerClient: Client;
+
+  beforeAll(async () => {
+    sponsor = await fundedAccount();
+    owner = await fundedAccount();
+    sponsorClient = clientFor(sponsor);
+    ownerClient = clientFor(owner);
+  });
+
+  it("rejects a claim submitted after its deadline_ledger", async () => {
+    const name = `late${Date.now().toString(36)}.folder`;
+    const latest = (await server.getLatestLedger()).sequence;
+    // Deadline is already in the past relative to the ledger the claim lands in.
+    const deadlineLedger = latest;
+
+    const tx = await sponsorClient.sponsored_claim({
+      sponsor: sponsor.publicKey(),
+      owner: owner.publicKey(),
+      folder_name: name,
+      max_fee: 0,
+      deadline_ledger: deadlineLedger,
+    });
+
+    // Build the auth entries by hand so the owner's signature carries a short
+    // signature_expiration_ledger, exercising the custom-expiration path.
+    const built = tx.build();
+    const auth = built.operations[0]?.auth ?? [];
+    const signedAuth = await Promise.all(
+      auth.map((entry) =>
+        authorizeInvocation(
+          entry,
+          owner,
+          latest + 10,
+          deployment.network_passphrase,
+        ),
+      ),
+    );
+    built.operations[0].auth = signedAuth;
+
+    await waitForLedger(deadlineLedger + 1);
+
+    const { result } = await server.submitTransaction(built);
+    expect(result.isOk()).toBe(false);
+    expect(await contractErrorCode(Promise.resolve(tx))).toBe(
+      ErrorCode.DeadlineExceeded,
+    );
+  });
+
+  it("accepts a claim before its deadline_ledger", async () => {
+    const name = `ok${Date.now().toString(36)}.folder`;
+    const latest = (await server.getLatestLedger()).sequence;
+    const deadlineLedger = latest + 100;
+
+    const tx = await sponsorClient.sponsored_claim({
+      sponsor: sponsor.publicKey(),
+      owner: owner.publicKey(),
+      folder_name: name,
+      max_fee: 0,
+      deadline_ledger: deadlineLedger,
+    });
+    const { result } = await tx.signAndSend();
+    expect(result.isOk()).toBe(true);
+
+    const holder = (await ownerClient.get_folder({ folder_name: name })).result;
+    expect(holder.unwrap()).toBe(owner.publicKey());
   });
 });
