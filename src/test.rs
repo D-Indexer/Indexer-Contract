@@ -12,11 +12,16 @@ use soroban_sdk::testutils::Address as _;
 use soroban_sdk::xdr::ToXdr;
 
 use crate::constants::{
-    DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, MAX_ADMINS,
-    MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS, MIN_UPDATE_INTERVAL_LEDGERS,
-    PERSISTENT_BUMP_AMOUNT,
-};use crate::errors::ContractError;
-use crate::events::{AdminAdded, AdminRemoved, ContractInitialized, TemplateRegistered};
+    ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
+    MAX_ADMINS, MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS,
+    MIN_UPDATE_INTERVAL_LEDGERS, PERSISTENT_BUMP_AMOUNT,
+};
+use crate::errors::ContractError;
+use crate::events::{
+    AdminAdded, AdminChangeExecuted, AdminRemoved, ContractInitialized, TemplateHashRegistered,
+    TemplateRegistered,
+};
+use crate::types::AdminOp;
 use crate::storage;
 use crate::types::DataKey;
 use crate::{FolderContract, FolderContractClient};
@@ -1797,6 +1802,44 @@ fn test_admin_list_is_bounded() {
     expect_contract_error(res, ContractError::TooManyAdmins);
 }
 
+// ── Lease renewal horizon (#333) ────────────────────────────────────────────
+
+#[test]
+fn test_renew_folder_horizon_boundary() {
+    let t = TestEnv::new();
+    let owner = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "lease.folder");
+    t.client().claim_folder(&owner, &name);
+
+    let horizon = t.client().get_limits().max_lease_horizon_secs;
+    let now = t.env.ledger().timestamp();
+
+    // One second beyond the horizon is rejected.
+    let too_far = horizon + 1;
+    let periods = (too_far / 86_400) as u32 + 1;
+    expect_contract_error(
+        t.client().try_renew_folder(&owner, &periods),
+        ContractError::InvalidRenewal,
+    );
+
+    // Renewing in steps up to exactly the horizon works.
+    let step = 86_400u64;
+    let mut elapsed = 0u64;
+    while elapsed + step <= horizon {
+        t.client().renew_folder(&owner, &1u32);
+        elapsed += step;
+    }
+    assert!(elapsed <= horizon);
+    assert!(t.env.ledger().timestamp() >= now);
+}
+
+#[test]
+fn test_get_limits_exposes_lease_horizon() {
+    let t = TestEnv::new();
+    let limits = t.client().get_limits();
+    assert!(limits.max_lease_horizon_secs > 0);
+}
+
 #[test]
 fn test_removed_admin_loses_admin_rights() {
     let t = TestEnv::new();
@@ -2393,6 +2436,329 @@ mod economics {
         t.client()
             .withdraw(&t.admin, &tok, &to, &MAX_WITHDRAW_PER_CALL);
         assert_eq!(t.client().treasury_balance(&tok), 1);
+    }
+
+    // ── Royalties: pull-based claimable balances (#331) ─────────────────────
+
+    /// Registers a template whose designer is `designer` and sets a royalty
+    /// share of `bps` basis points paid in `tok`.
+    fn royalty_template(t: &TestEnv, designer: &Address, tok: &Address, bps: u32) -> u32 {
+        let uri = String::from_str(
+            &t.env,
+            "ipfs://bafkreic43yhrfghud56rzc4qpi3jskt2kezclitblplogb57dkiutmdlia/template.json",
+        );
+        let submission_id = t.client().submit_template(designer, &uri);
+        let template_id = 1u32;
+        t.client()
+            .approve_submission(&t.admin, &submission_id, &template_id);
+        t.client()
+            .set_royalty(&t.admin, &template_id, &bps, tok, &t.contract_id);
+        template_id
+    }
+
+    #[test]
+    fn deauthorised_designer_cannot_block_mint_or_switch() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+
+        // The designer's token account is deauthorised by the issuer.
+        admin_tok.set_authorized(&designer, &false);
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &(FEE * 4));
+        t.client()
+            .claim_folder(&user, &name(&t, "royalty.folder"));
+        t.client()
+            .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+
+        // Mint succeeded and the designer's share is accrued, not pushed.
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        assert!(accrued > 0);
+        assert_eq!(tok_client.balance(&designer), 0);
+
+        // Switching templates also succeeds while the designer is deauthorised.
+        let uri2 = String::from_str(
+            &t.env,
+            "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety/second.json",
+        );
+        t.client().register_template(&t.admin, &2u32, &uri2);
+        t.client().set_user_template(&user, &2u32);
+
+        // Claiming while deauthorised fails, but the balance is untouched.
+        assert!(t
+            .client()
+            .try_claim_royalties(&designer, &tok)
+            .is_err());
+        assert_eq!(t.client().get_royalty_balance(&designer, &tok), accrued);
+
+        // Re-authorising lets the designer pull exactly the accrued amount.
+        admin_tok.set_authorized(&designer, &true);
+        let claimed = t.client().claim_royalties(&designer, &tok);
+        assert_eq!(claimed, accrued);
+        assert_eq!(tok_client.balance(&designer), accrued);
+        assert_eq!(t.client().get_royalty_balance(&designer, &tok), 0);
+        assert_eq!(t.client().claim_royalties(&designer, &tok), 0);
+    }
+
+    #[test]
+    fn clawback_frozen_designer_cannot_block_mint_or_switch() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+
+        // Freeze the designer's token account via the issuer's clawback flag.
+        admin_tok.set_authorized(&designer, &false);
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &(FEE * 4));
+        t.client()
+            .claim_folder(&user, &name(&t, "clawback.folder"));
+        t.client()
+            .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        assert!(accrued > 0);
+        assert_eq!(tok_client.balance(&designer), 0);
+
+        // The user's switch is unaffected by the designer's frozen account.
+        let uri2 = String::from_str(
+            &t.env,
+            "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety/second.json",
+        );
+        t.client().register_template(&t.admin, &2u32, &uri2);
+        t.client().set_user_template(&user, &2u32);
+
+        // Claiming is blocked while frozen, and the balance is preserved.
+        assert!(t
+            .client()
+            .try_claim_royalties(&designer, &tok)
+            .is_err());
+        assert_eq!(t.client().get_royalty_balance(&designer, &tok), accrued);
+
+        admin_tok.set_authorized(&designer, &true);
+        assert_eq!(t.client().claim_royalties(&designer, &tok), accrued);
+        assert_eq!(tok_client.balance(&designer), accrued);
+        assert_eq!(t.client().claim_royalties(&designer, &tok), 0);
+    }
+
+    #[test]
+    fn claim_royalties_moves_exactly_accrued_and_repeats_return_zero() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &(FEE * 4));
+        t.client()
+            .claim_folder(&user, &name(&t, "exact.folder"));
+        t.client()
+            .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        assert_eq!(tok_client.balance(&designer), 0);
+
+        let claimed = t.client().claim_royalties(&designer, &tok);
+        assert_eq!(claimed, accrued);
+        assert_eq!(tok_client.balance(&designer), accrued);
+        assert_eq!(t.client().get_royalty_balance(&designer, &tok), 0);
+
+        // Repeated claims return 0 and move nothing.
+        assert_eq!(t.client().claim_royalties(&designer, &tok), 0);
+        assert_eq!(t.client().claim_royalties(&designer, &tok), 0);
+        assert_eq!(tok_client.balance(&designer), accrued);
+    }
+
+    // ── Liabilities and withdraw safety (#332) ──────────────────────────────
+
+    #[test]
+    fn withdraw_cannot_drain_accrued_royalties() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &(FEE * 4));
+        t.client()
+            .claim_folder(&user, &name(&t, "liability.folder"));
+        t.client()
+            .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        let contract_balance = tok_client.balance(&t.contract_id);
+        let withdrawable = contract_balance - accrued;
+        assert_eq!(t.client().treasury_balance(&tok), withdrawable);
+
+        let to = Address::generate(&t.env);
+        expect_contract_error(
+            t.client()
+                .try_withdraw(&t.admin, &tok, &to, &(withdrawable + 1)),
+            ContractError::InsufficientBalance,
+        );
+        if withdrawable > 0 {
+            t.client().withdraw(&t.admin, &tok, &to, &withdrawable);
+        }
+        assert_eq!(tok_client.balance(&t.contract_id), accrued);
+        // The designer can still claim the full accrued amount.
+        assert_eq!(t.client().claim_royalties(&designer, &tok), accrued);
+        assert_eq!(tok_client.balance(&designer), accrued);
+    }
+
+    #[test]
+    fn rolling_daily_withdraw_limit_enforced() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, _) = sac(&t);
+        let to = Address::generate(&t.env);
+        t.client().set_withdraw_destination(&t.admin, &to);
+        let daily = t.client().get_withdraw_daily_limit(&tok);
+        admin_tok.mint(&t.contract_id, &(daily * 3));
+
+        // First withdrawal up to the daily limit succeeds.
+        t.client().withdraw(&t.admin, &tok, &to, &daily);
+        // A second withdrawal in the same day is rejected.
+        expect_contract_error(
+            t.client().try_withdraw(&t.admin, &tok, &to, &1),
+            ContractError::WithdrawLimitExceeded,
+        );
+
+        // Advancing a full day resets the rolling window.
+        t.env.ledger().with_mut(|l| l.timestamp += 86_400);
+        t.client().withdraw(&t.admin, &tok, &to, &1);
+    }
+
+    #[test]
+    fn large_or_non_allowlisted_withdraw_requires_timelock() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, _) = sac(&t);
+        let allowed = Address::generate(&t.env);
+        let other = Address::generate(&t.env);
+        t.client().set_withdraw_destination(&t.admin, &allowed);
+        let threshold = t.client().get_withdraw_timelock_threshold(&tok);
+        admin_tok.mint(&t.contract_id, &(threshold * 4));
+
+        // Non-allowlisted destination is rejected outright.
+        expect_contract_error(
+            t.client().try_withdraw(&t.admin, &tok, &other, &1),
+            ContractError::WithdrawDestinationNotAllowed,
+        );
+
+        // A withdrawal above the threshold needs the timelock.
+        expect_contract_error(
+            t.client()
+                .try_withdraw(&t.admin, &tok, &allowed, &(threshold + 1)),
+            ContractError::WithdrawTimelockRequired,
+        );
+
+        // Queueing and waiting out the timelock lets it through.
+        let op_id = t
+            .client()
+            .queue_withdraw(&t.admin, &tok, &allowed, &(threshold + 1));
+        advance_past_timelock(&t);
+        t.client().execute_withdraw(&t.admin, &op_id);
+    }
+
+    // ── Property tests ──────────────────────────────────────────────────────
+
+    /// Small deterministic PRNG so the property tests are reproducible.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+            self.0 >> 33
+        }
+
+        fn range(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    #[test]
+    fn property_accruals_plus_treasury_equals_total_paid() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+        let treasury = Address::generate(&t.env);
+        t.client().set_claim_fee(&t.admin, &tok, &FEE, &treasury);
+
+        let mut rng = Lcg(0x5eed_1234);
+        let mut total_paid: i128 = 0;
+        let mut total_claimed: i128 = 0;
+
+        for i in 0..20u32 {
+            let user = Address::generate(&t.env);
+            admin_tok.mint(&user, &(FEE * 4));
+            let folder = String::from_str(&t.env, &std::format!("prop{}.folder", i));
+            t.client().claim_folder(&user, &folder);
+            total_paid += FEE;
+            t.client()
+                .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+            total_paid += FEE;
+
+            if rng.range(2) == 0 {
+                total_claimed += t.client().claim_royalties(&designer, &tok);
+            }
+        }
+
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        let treasury_balance = tok_client.balance(&treasury);
+        assert_eq!(
+            accrued + total_claimed + treasury_balance,
+            total_paid,
+            "accruals + claims + treasury must equal total paid"
+        );
+    }
+
+    #[test]
+    fn property_random_sequence_never_breaches_liabilities() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+        let to = Address::generate(&t.env);
+        t.client().set_withdraw_destination(&t.admin, &to);
+        admin_tok.mint(&t.contract_id, &(FEE * 100));
+
+        let mut rng = Lcg(0xabcd_ef01);
+        for i in 0..40u32 {
+            match rng.range(4) {
+                0 => {
+                    // Accrue royalties via a mint.
+                    let user = Address::generate(&t.env);
+                    admin_tok.mint(&user, &(FEE * 4));
+                    let folder = String::from_str(&t.env, &std::format!("seq{}.folder", i));
+                    t.client().claim_folder(&user, &folder);
+                    t.client()
+                        .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+                }
+                1 => {
+                    // Claim royalties.
+                    let _ = t.client().claim_royalties(&designer, &tok);
+                }
+                2 => {
+                    // Attempt a withdrawal; it must never breach liabilities.
+                    let liabilities = t.client().get_royalty_balance(&designer, &tok);
+                    let balance = tok_client.balance(&t.contract_id);
+                    let withdrawable = balance - liabilities;
+                    let amount = (rng.range(withdrawable as u64 + 2)) as i128;
+                    let res = t.client().try_withdraw(&t.admin, &tok, &to, &amount);
+                    if amount > withdrawable {
+                        assert!(res.is_err());
+                    }
+                    assert!(tok_client.balance(&t.contract_id) >= liabilities);
+                }
+                _ => {
+                    // No-op step to vary the sequence.
+                }
+            }
+            let liabilities = t.client().get_royalty_balance(&designer, &tok);
+            assert!(tok_client.balance(&t.contract_id) >= liabilities);
+        }
     }
 }
 

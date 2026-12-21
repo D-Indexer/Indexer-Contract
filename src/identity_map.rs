@@ -1,7 +1,10 @@
-use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, String};
+use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
 
 use crate::access_control::{require_admin, require_owner};
-use crate::constants::{MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW};
+use crate::constants::{
+    MAX_LEASE_HORIZON_SECS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
+};
+use crate::types::Limits;
 use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
@@ -242,6 +245,12 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
         .checked_mul(periods as u64)
         .and_then(|extra| expiry.checked_add(extra))
         .ok_or(ContractError::InvalidRenewal)?;
+    // Cap the renewal horizon so pricing policy stays enforceable: a holder
+    // cannot lock in a name for centuries at today's price.
+    let now = env.ledger().timestamp();
+    if new_expiry.saturating_sub(now) > MAX_LEASE_HORIZON_SECS {
+        return Err(ContractError::InvalidRenewal);
+    }
     let fee = pricing::quote_claim(env, &folder_name)?
         .checked_mul(periods as i128)
         .ok_or(ContractError::InvalidRenewal)?;
@@ -272,6 +281,19 @@ pub fn get_identity(env: &Env, owner: &Address) -> Result<String, ContractError>
 #[allow(dead_code)] // entry point dropped in a merge, see lib.rs
 pub fn get_folder_expiry(env: &Env, folder_name: &String) -> Option<u64> {
     storage::get_folder_expiry(env, folder_name)
+}
+
+/// Maximum number of seconds ahead of `now` a lease may be renewed to.
+pub fn max_lease_horizon_secs() -> u64 {
+    MAX_LEASE_HORIZON_SECS
+}
+
+/// Contract limits exposed to clients, including the lease renewal horizon.
+pub fn get_limits(env: &Env) -> Limits {
+    let _ = env;
+    Limits {
+        max_lease_horizon_secs: MAX_LEASE_HORIZON_SECS,
+    }
 }
 
 /// Admin removal of an abusive or impersonating name. Deletes both identity
@@ -349,7 +371,7 @@ pub fn set_record(
     validation::require_valid_record_value(value)?;
     let mut keys = storage::get_record_keys(env, &folder_name);
     if !keys.contains(key) {
-        if keys.len() >= MAX_RECORDS {
+        if keys.len() >= crate::constants::MAX_RECORDS {
             return Err(ContractError::RecordLimitReached);
         }
         keys.push_back(key.clone());

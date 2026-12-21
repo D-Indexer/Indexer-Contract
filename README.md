@@ -134,11 +134,15 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2 |
 | `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `CommitmentMismatch` (30), then as `claim_folder` |
 | `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder` |
-| `renew_folder` | `owner: Address, periods: u32` | `owner` (pays the fee) | `folder_rn` | 2, `LeasesDisabled` (28), `InvalidRenewal` (27), 4 |
+| `renew_folder` | `owner: Address, periods: u32` | `owner` (pays the fee) | `folder_rn` | 2, `LeasesDisabled` (28), `InvalidRenewal` (27), 4, `LeaseHorizonExceeded` (38) |
 | `set_claim_fee` | `admin: Address, token: Address, amount: i128, treasury: Address` | `admin` (must be an admin) | `fee_set` | 2, 7, `InvalidAmount` (20) |
 | `set_price_tiers` | `admin: Address, tiers: PriceTiers` | `admin` (must be an admin) | — | 2, 7, `InvalidPriceTiers` (26) |
 | `set_lease_config` | `admin: Address, period_days: u32, grace_days: u32` | `admin` (must be an admin) | — | 2, 7 |
-| `withdraw` | `admin: Address, token: Address, to: Address, amount: i128` | `admin` (must be an admin) | `withdraw` | 2, 7, 20, `InsufficientBalance` (21) |
+| `claim_royalties` | `designer: Address, token: Address` | `designer` | `roy_claim` | 2, 20; returns the `i128` amount transferred (0 if nothing accrued) |
+| `queue_withdraw_destination` | `admin: Address, destination: Address` | `admin` (must be an admin) | `wd_dest_q` | 2, 7, `AdminChangeQueueFull` (24); returns the `op_id` |
+| `execute_withdraw_destination` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `wd_dest_ex` | 2, 7, 22, 23 |
+| `cancel_withdraw_destination` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `wd_dest_cx` | 2, 7, 22 |
+| `withdraw` | `admin: Address, token: Address, to: Address, amount: i128` | `admin` (must be an admin) | `withdraw` | 2, 7, 20, `InsufficientBalance` (21), `WithdrawDestinationNotAllowed` (39), `WithdrawTimelockRequired` (40), `DailyWithdrawLimitExceeded` (41) |
 | `register_template` | `admin: Address, template_id: u32, metadata_uri: String` | `admin` (must be an admin) | `tmpl_reg` | 2, 7, `InvalidTemplateID` (17), `InvalidMetadataURI` (14), `TemplateAlreadyExists` (15), `TemplateLimitReached` (18) |
 | `set_guardians` | `owner: Address, guardians: Vec<Address>, threshold: u32` | `owner` | — | 2, 4, `RecoveryInProgress` (34), `InvalidGuardians` (32) |
 | `initiate_recovery` | `guardian: Address, owner: Address, new_owner: Address` | `guardian` | `rec_init` | 2, `NotGuardian` (33), 4, 34, `FolderAlreadyClaimed` (16) |
@@ -200,8 +204,29 @@ Notes:
 - `set_claim_fee` makes `claim_folder` transfer `amount` of the SAC `token` from the owner to
   `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`; 0 disables the fee. Set `treasury` to the
   contract's own address to collect fees into the contract-held treasury.
-- `withdraw` moves contract-held tokens; each call is capped at `MAX_WITHDRAW_PER_CALL`
-  (`src/constants.rs`) and amounts must be positive and not above the balance.
+- **Royalties are pull-based.** When a paid template is minted or switched, the user's full
+  payment is transferred into the contract in a single transfer and the designer's share is
+  accrued as `RoyaltyBalance(designer, token) += share`; nothing is pushed to the designer
+  during the user's transaction, so a designer with no trustline, a deauthorised or
+  clawback-frozen account, or a contract account that rejects transfers can never block a
+  mint or switch. The designer later calls `claim_royalties(designer, token)`, which transfers
+  exactly the accrued balance and emits `roy_claim`; a repeated claim returns 0. The treasury
+  share is accrued in the same way (as a claimable balance for the configured treasury) rather
+  than transferred directly, so the user's transaction touches only the user and the contract.
+  `get_royalty_balance(designer, token)` exposes the accrued amount, and `treasury_balance`
+  reports the contract's total token balance alongside the accrued liabilities.
+- **`withdraw` is liability-aware.** Accrued royalties (and any other claimable balances) are
+  tracked per token in `Liabilities(token)`. `withdraw` rejects any amount above
+  `balance - liabilities` with `InsufficientBalance`, so it can never drain funds owed to
+  designers or users. Withdrawals to an address that is not on the `WithdrawDestination`
+  allowlist, or above the per-call timelock threshold, must be queued with
+  `queue_withdraw_destination` / `execute_withdraw_destination` and wait out
+  `ADMIN_TIMELOCK_LEDGERS`; the allowlist itself is timelocked the same way. A rolling
+  per-day limit (`MAX_WITHDRAW_PER_DAY`) is enforced in addition to `MAX_WITHDRAW_PER_CALL`.
+- **Lease renewal horizon.** `renew_folder` refuses any renewal that would put the expiry
+  more than `MAX_LEASE_HORIZON_SECS` (10 years) ahead of the current ledger time, with
+  `LeaseHorizonExceeded` (38). Renewing in several smaller steps up to the horizon works.
+  The horizon is exposed by `get_limits`.
 
 ### Reads
 
@@ -221,8 +246,12 @@ Notes:
 | `quote_claim` | `folder_name: String` | `i128` fee for one claim or lease period | `InvalidFolderName` (9) |
 | `get_lease_config` | — | `Option<LeaseConfig { period_secs, grace_secs }>` | — |
 | `get_folder_expiry` | `folder_name: String` | `Option<u64>` lease expiry timestamp | — |
+| `get_limits` | — | `Limits { max_lease_horizon_secs, max_withdraw_per_call, max_withdraw_per_day }` | — |
+| `get_royalty_balance` | `designer: Address, token: Address` | `i128` accrued, unclaimed royalty balance | — |
+| `get_withdraw_destinations` | — | `Vec<Address>` allowlisted withdrawal destinations | — |
 | `version` | — | `u32` contract version | — |
-| `treasury_balance` | `token: Address` | contract's `i128` balance of `token` | — |
+| `treasury_balance` | `token: Address` | contract's `i128` balance of `token` (includes accrued liabilities) | — |
+| `get_liabilities` | `token: Address` | `i128` total accrued claimable balances of `token` | — |
 | `get_guardians` | `owner: Address` | `Option<GuardianConfig { guardians, threshold }>` | — |
 | `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_ledger }>` | — |
 | `get_user_template` | `owner: Address` | `Option<u32>` | — |
@@ -257,7 +286,9 @@ Codes are stable. New errors are appended and never renumbered.
 | 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
 | 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
-| 37 | `AlreadyApproved` | | |
+| 37 | `AlreadyApproved` | 38 | `LeaseHorizonExceeded` |
+| 39 | `WithdrawDestinationNotAllowed` | 40 | `WithdrawTimelockRequired` |
+| 41 | `DailyWithdrawLimitExceeded` | | |
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
@@ -274,7 +305,7 @@ The contract keeps no history or enumerable lists of users. The backend builds i
 2. **Route.** `topics[0]` is a `Symbol` naming the event: `init`, `adm_add`, `adm_rm`,
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
    `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `withdraw`, `rec_init`, `rec_appr`, `rec_exec`,
-   `rec_cancel`.
+   `rec_cancel`, `roy_claim`, `wd_dest_q`, `wd_dest_ex`, `wd_dest_cx`.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
    `port_mint` is `[owner, template_id, ipfs_cid]`). Decode by position and ignore any trailing
    fields you don't know about: fields are only ever appended.
@@ -295,7 +326,7 @@ that changes `src/events.rs` must update it.
 |---|---|
 | `src/lib.rs` | Public contract interface; delegates to the modules below |
 | `src/identity_map.rs`, `template_registry.rs`, `nft_mint.rs` | Folder names, templates, portfolios |
-| `src/royalties.rs` | Paid templates: price config and designer/treasury split |
+| `src/royalties.rs` | Paid templates: price config, designer/treasury split, accrued royalty balances and claims |
 | `src/access_control.rs` | Admin and owner auth checks |
 | `src/storage.rs`, `src/constants.rs` | All ledger I/O, TTL policy, limits |
 | `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |

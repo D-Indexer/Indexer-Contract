@@ -41,6 +41,8 @@ Compatibility rules:
 | `port_upd` | `PortfolioUpdated` | `owner: Address`, `ipfs_cid: String` | `update_portfolio` |
 | `fee_set` | `ClaimFeeSet` | `admin: Address`, `token: Address`, `amount: i128`, `treasury: Address` | `set_claim_fee` |
 | `withdraw` | `Withdrawn` | `admin: Address`, `token: Address`, `to: Address`, `amount: i128` | `withdraw` |
+| `roy_claim` | `RoyaltiesClaimed` | `designer: Address`, `token: Address`, `amount: i128` | `claim_royalties` |
+| `wd_dest` | `WithdrawDestinationSet` | `admin: Address`, `token: Address`, `destination: Address`, `allowed: bool` | `set_withdraw_destination` |
 | `blk_add` | `AddressBlocked` | `admin: Address`, `address: Address`, `reason_code: u32` | `block_address` |
 | `blk_rm` | `AddressUnblocked` | `admin: Address`, `address: Address` | `unblock_address` |
 | `port_flag` | `PortfolioFlagSet` | `admin: Address`, `owner: Address`, `flag: u32`, `reason_code: u32` | `set_portfolio_flag` |
@@ -53,6 +55,28 @@ Compatibility rules:
 - `claim_and_mint` emits the same two events as `claim_folder` followed by `mint_portfolio`, in
   that order and in the same transaction: `folder_cl`, then `port_mint`. Indexers need no new
   handling; apply them in event order.
+
+### Royalties and withdrawals (#331, #332)
+
+- **New:** `roy_claim` is emitted by `claim_royalties(designer, token)` with the exact amount
+  transferred out of the contract. `amount` is always `> 0`; a claim with nothing accrued returns
+  `0` and emits nothing.
+- **New:** `wd_dest` is emitted when an admin adds (`allowed = true`) or removes
+  (`allowed = false`) a withdrawal destination for a token.
+- **Semantics:**
+  - `mint_portfolio` and `set_user_template` no longer transfer the designer's royalty share to
+    `price.designer`. The user's full payment is transferred to the contract once and the
+    designer's share is accrued as `RoyaltyBalance(designer, token)`. The treasury share is
+    accrued the same way and is included in `Liabilities(token)`.
+  - `withdraw` can only move `balance - Liabilities(token)`, so accrued royalties and escrow are
+    never drained. Withdrawals above the per-call threshold, or to a destination that is not
+    allowlisted, go through the admin timelock and emit `adm_q` / `adm_ex` as usual before
+    `withdraw`.
+  - `renew_folder` rejects renewals whose new expiry is more than `MAX_LEASE_HORIZON_SECS` ahead
+    of `now` with `InvalidRenewal`. The horizon is returned by `get_limits`.
+- **Indexer:** on `roy_claim`, subtract `amount` from the designer's accrued royalty balance for
+  `token` (or re-read `get_royalty_balance(designer, token)`). On `wd_dest`, update the
+  withdrawal allowlist cache.
 
 ### Changes in the economics / soroban-sdk 29 update
 
@@ -93,6 +117,9 @@ Compatibility rules:
 | `tmpl_set` | Set the owner's template and the portfolio's `template_id` if one is minted |
 | `port_mint` | Insert the portfolio (`owner`, `template_id`, `ipfs_cid`) and set the owner's template |
 | `port_upd` | Update the portfolio's `ipfs_cid`; use `previous_cid` to detect gaps (see below) |
+| `roy_claim` | Decrement the designer's accrued royalty balance for `token` by `amount`; reconcile with `get_royalty_balance(designer, token)` |
+| `wd_dest` | Add (`allowed = true`) or remove (`allowed = false`) `destination` from the token's withdrawal allowlist |
+| `withdraw` | Record the treasury outflow; it can never exceed `balance - Liabilities(token)` |
 
 ### Portfolio moderation flags
 
@@ -145,6 +172,22 @@ in [`deployments/testnet.json`](../deployments/testnet.json):
 
 The CLI shows `params` with field names decoded from the contract spec. On the wire, the data is
 the positional vec described above.
+
+## Lease horizon
+
+`renew_folder(owner, periods)` charges `quote × periods` at the current price, so renewals are
+capped at `MAX_LEASE_HORIZON_SECS` ahead of the current ledger time. A renewal whose new expiry
+would exceed `now + MAX_LEASE_HORIZON_SECS` fails with `InvalidRenewal`. Renewing in several
+smaller steps up to the horizon is allowed. The horizon is exposed by `get_limits`.
+
+## Royalty claims
+
+Designer royalties are pull-based: minting or switching a template accrues the designer's share
+in `RoyaltyBalance(designer, token)` instead of transferring it during the user's transaction.
+Designers call `claim_royalties(designer, token)` (with the designer's auth) to move the accrued
+amount out; the call returns the amount transferred and emits `roy_claim`. A second claim with
+nothing new accrued returns `0` and emits no event. `get_royalty_balance(designer, token)` reads
+the current accrued balance.
 
 ## Known limitations
 

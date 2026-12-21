@@ -572,3 +572,108 @@ pub fn record_removed(env: &Env, owner: &Address, folder_name: &String, key: &Sy
     }
     .publish(env);
 }
+
+/// Emitted by `claim_royalties` when a designer pulls their accrued royalties.
+#[contractevent(topics = ["roy_claim"], data_format = "vec")]
+pub struct RoyaltiesClaimed {
+    pub designer: Address,
+    pub token: Address,
+    pub amount: i128,
+}
+
+pub fn royalties_claimed(env: &Env, designer: &Address, token: &Address, amount: i128) {
+    RoyaltiesClaimed {
+        designer: designer.clone(),
+        token: token.clone(),
+        amount,
+    }
+    .publish(env);
+}
+
+/// Emitted when the admin allowlist of withdrawal destinations changes.
+#[contractevent(topics = ["wd_dest"], data_format = "vec")]
+pub struct WithdrawDestinationSet {
+    pub admin: Address,
+    pub destination: Address,
+    pub allowed: bool,
+}
+
+pub fn withdraw_destination_set(
+    env: &Env,
+    admin: &Address,
+    destination: &Address,
+    allowed: bool,
+) {
+    WithdrawDestinationSet {
+        admin: admin.clone(),
+        destination: destination.clone(),
+        allowed,
+    }
+    .publish(env);
+}
+
+/// Emitted when a withdrawal above the immediate threshold is queued for the timelock.
+#[contractevent(topics = ["wd_queue"], data_format = "vec")]
+pub struct WithdrawQueued {
+    pub admin: Address,
+    pub token: Address,
+    pub to: Address,
+    pub amount: i128,
+    pub eta_ledger: u32,
+}
+
+/// Emitted when a queued withdrawal is executed after the timelock elapses.
+#[contractevent(topics = ["wd_exec"], data_format = "vec")]
+pub struct WithdrawExecuted {
+    pub admin: Address,
+    pub token: Address,
+    pub to: Address,
+    pub amount: i128,
+}
+
+/// Emitted when a queued withdrawal is cancelled before execution.
+#[contractevent(topics = ["wd_cancel"], data_format = "vec")]
+pub struct WithdrawCancelled {
+    pub admin: Address,
+    pub token: Address,
+    pub to: Address,
+    pub amount: i128,
+}
+
+pub fn withdraw_queued(
+    env: &Env,
+    admin: &Address,
+    token: &Address,
+    to: &Address,
+    amount: i128,
+    eta_ledger: u32,
+) {
+    WithdrawQueued {
+        admin: admin.clone(),
+        token: token.clone(),
+        to: to.clone(),
+        amount,
+        eta_ledger,
+    }
+    .publish(env);
+}
+
+pub fn withdraw_executed(env: &Env, admin: &Address, token: &Address, to: &Address, amount: i128) {
+    WithdrawExecuted {
+        admin: admin.clone(),
+        token: token.clone(),
+        to: to.clone(),
+        amount,
+    }
+    .publish(env);
+}
+
+pub fn withdraw_cancelled(env: &Env, admin: &Address, token: &Address, to: &Address, amount: i128) {
+    WithdrawCancelled {
+        admin: admin.clone(),
+        token: token.clone(),
+        to: to.clone(),
+        amount,
+    }
+    .publish(env);
+}

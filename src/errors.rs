@@ -110,4 +110,10 @@ pub enum ContractError {
     /// The admin change timelock has not elapsed.
     /// User message: That admin change is not ready yet.
     AdminChangeNotReady = 35,
+    /// The withdrawal destination is not allowlisted or the amount requires the admin timelock.
+    /// User message: This withdrawal needs to go through the admin timelock or to an allowlisted address.
+    TimelockRequired = 36,
+    /// The rolling daily withdrawal limit would be exceeded.
+    /// User message: This withdrawal would exceed the daily withdrawal limit.
+    DailyWithdrawLimitExceeded = 37,
 }

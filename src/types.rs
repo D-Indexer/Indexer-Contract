@@ -78,6 +78,44 @@ pub struct AdminChange {
     pub eta_ledger: u32,
 }
 
+/// A timelocked change to the withdrawal destination allowlist.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithdrawAllowlistChange {
+    pub destination: Address,
+    pub allowed: bool,
+    pub eta_ledger: u32,
+}
+
+/// A timelocked large withdrawal, executed once `eta_ledger` is reached.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingWithdrawal {
+    pub token: Address,
+    pub destination: Address,
+    pub amount: i128,
+    pub eta_ledger: u32,
+}
+
+/// Rolling per-day withdrawal total for a token: the ledger day the total
+/// belongs to and the amount withdrawn so far in that day.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithdrawDailyTotal {
+    pub day: u64,
+    pub amount: i128,
+}
+
+/// Protocol limits exposed through `get_limits`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub max_withdraw_per_call: i128,
+    pub max_withdraw_per_day: i128,
+    pub withdraw_timelock_threshold: i128,
+    pub max_lease_horizon_secs: u64,
+}
+
 #[contracttype]
 pub enum DataKey {
     AdminList,
@@ -131,4 +169,18 @@ pub enum DataKey {
     TemplateDesigner(u32),
     // template usage
     TemplateUsage(u32),
+    // royalties: accrued claimable balance per (designer, token)
+    RoyaltyBalance(Address, Address),
+    // economics: total claimable liabilities per token (royalties + escrow)
+    Liabilities(Address),
+    // economics: allowlisted withdrawal destinations
+    WithdrawDestination(Address),
+    // economics: rolling daily withdrawal total per token
+    WithdrawDailyTotal(Address),
+    // economics: pending timelocked allowlist changes
+    PendingWithdrawAllowlistChange(u32),
+    NextWithdrawAllowlistChangeId,
+    // economics: pending timelocked large withdrawals
+    PendingWithdrawal(u32),
+    NextPendingWithdrawalId,
 }

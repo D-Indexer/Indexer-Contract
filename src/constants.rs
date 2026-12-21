@@ -74,6 +74,24 @@ pub const MAX_CLAIM_FEE: i128 = 10_000 * 10_000_000;
 /// withdrawals must be split across calls, each emitting its own event.
 pub const MAX_WITHDRAW_PER_CALL: i128 = 100_000 * 10_000_000;
 
+/// Maximum total amount that may be withdrawn from the treasury within a
+/// rolling 24-hour window, in the token's smallest unit (500_000 XLM for a
+/// 7-decimal token). Enforced on top of `MAX_WITHDRAW_PER_CALL` so the
+/// per-call cap cannot be bypassed by calling repeatedly.
+pub const MAX_WITHDRAW_PER_DAY: i128 = 500_000 * 10_000_000;
+
+/// Withdrawals strictly above this amount (in the token's smallest unit,
+/// 10_000 XLM for a 7-decimal token) must be queued through the admin
+/// timelock instead of executing immediately. Withdrawals to addresses that
+/// are not on the destination allowlist also require the timelock.
+pub const WITHDRAW_TIMELOCK_THRESHOLD: i128 = 10_000 * 10_000_000;
+
+/// Maximum lease horizon, in seconds (10 years). A Folder's expiry may never
+/// be pushed further than this beyond the current ledger timestamp, so
+/// pricing policy stays enforceable and `quote * periods` cannot approach
+/// overflow.
+pub const MAX_LEASE_HORIZON_SECS: u64 = 10 * 365 * 24 * 60 * 60;
+
 /// Maximum number of length-based Folder pricing tiers.
 pub const MAX_PRICE_TIERS: u32 = 32;
 

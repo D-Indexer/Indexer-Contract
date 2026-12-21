@@ -23,6 +23,7 @@ mod nft_mint;
 #[allow(dead_code)]
 mod pricing;
 mod recovery;
+mod royalties;
 mod storage;
 mod template_registry;
 mod types;
@@ -250,8 +251,12 @@ impl FolderContract {
         storage::get_claim_fee(&env)
     }
 
-    /// Withdraws `amount` of `token` held by this contract to `to`, capped at
-    /// `MAX_WITHDRAW_PER_CALL` per call.
+    /// Withdraws `amount` of `token` held by this contract to `to`. Only the
+    /// withdrawable balance (`balance - liabilities`) can be withdrawn, and
+    /// the rolling daily limit plus `MAX_WITHDRAW_PER_CALL` apply. Withdrawals
+    /// above the timelock threshold or to a non-allowlisted destination are
+    /// queued and must be executed via `execute_withdrawal` after the admin
+    /// timelock.
     pub fn withdraw(
         env: Env,
         admin: Address,
@@ -261,6 +266,78 @@ impl FolderContract {
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         economics::withdraw(&env, &admin, &token, &to, amount)
+    }
+
+    /// Executes a previously queued withdrawal once its timelock has elapsed.
+    pub fn execute_withdrawal(
+        env: Env,
+        admin: Address,
+        withdrawal_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        economics::execute_withdrawal(&env, &admin, withdrawal_id)
+    }
+
+    /// Cancels a queued withdrawal before it is executed.
+    pub fn cancel_withdrawal(
+        env: Env,
+        admin: Address,
+        withdrawal_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        economics::cancel_withdrawal(&env, &admin, withdrawal_id)
+    }
+
+    /// Queues a change to the withdraw destination allowlist; executable after
+    /// the admin timelock.
+    pub fn queue_withdraw_destination(
+        env: Env,
+        admin: Address,
+        destination: Address,
+        allowed: bool,
+    ) -> Result<u32, ContractError> {
+        require_initialized(&env)?;
+        economics::queue_withdraw_destination(&env, &admin, &destination, allowed)
+    }
+
+    /// Executes a queued withdraw destination allowlist change.
+    pub fn execute_withdraw_destination(
+        env: Env,
+        admin: Address,
+        op_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        economics::execute_withdraw_destination(&env, &admin, op_id)
+    }
+
+    /// Returns whether `destination` is on the withdraw allowlist.
+    pub fn is_withdraw_destination_allowed(env: Env, destination: Address) -> bool {
+        economics::is_withdraw_destination_allowed(&env, &destination)
+    }
+
+    /// Returns the amount of `token` currently withdrawable by the treasury
+    /// (`balance - liabilities`).
+    pub fn withdrawable_balance(env: Env, token: Address) -> i128 {
+        economics::withdrawable_balance(&env, &token)
+    }
+
+    // ── Royalties ─────────────────────────────────────────────────────────────
+
+    /// Returns the royalties accrued to `designer` in `token` and not yet
+    /// claimed.
+    pub fn get_royalty_balance(env: Env, designer: Address, token: Address) -> i128 {
+        royalties::get_royalty_balance(&env, &designer, &token)
+    }
+
+    /// Transfers the designer's accrued royalties in `token` out of the
+    /// contract and returns the amount moved. Repeated calls return 0.
+    pub fn claim_royalties(
+        env: Env,
+        designer: Address,
+        token: Address,
+    ) -> Result<i128, ContractError> {
+        require_initialized(&env)?;
+        royalties::claim_royalties(&env, &designer, &token)
     }
 
     /// Replaces the length-based premium tiers (at most 5, sorted, validated).
@@ -618,6 +695,7 @@ impl FolderContract {
             persistent_lifetime_threshold: constants::PERSISTENT_LIFETIME_THRESHOLD,
             instance_bump_amount: constants::INSTANCE_BUMP_AMOUNT,
             instance_lifetime_threshold: constants::INSTANCE_LIFETIME_THRESHOLD,
+            max_lease_horizon_secs: constants::MAX_LEASE_HORIZON_SECS,
         }
     }
 
