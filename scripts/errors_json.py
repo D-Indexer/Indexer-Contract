@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "errors.rs"
+SRC_DIR = ROOT / "src"
 OUT = ROOT / "errors.json"
 LOCK = ROOT / "errors.lock.json"
 README = ROOT / "README.md"
@@ -24,6 +25,7 @@ USER_PREFIX = "User message:"
 VARIANT = re.compile(r"^\s*([A-Z][A-Za-z0-9]*)\s*=\s*(\d+)\s*,?\s*$")
 README_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*`?([A-Z][A-Za-z0-9]*)`?\s*\|")
 TS_ENTRY = re.compile(r"^\s*(\d+)\s*:\s*['\"]([A-Z][A-Za-z0-9]*)['\"]\s*,?\s*$")
+REFERENCE = re.compile(r"ContractError::([A-Za-z][A-Za-z0-9]*)")
 
 
 def parse(text):
@@ -52,6 +54,24 @@ def parse(text):
     if not errors:
         raise ValueError("no ContractError variants found")
     return errors
+
+
+def check_references(errors):
+    """Fail when src/ references a ContractError variant that is not defined."""
+    defined = {entry["name"] for entry in errors}
+    missing = {}
+    for path in sorted(SRC_DIR.rglob("*.rs")):
+        text = path.read_text()
+        for match in REFERENCE.finditer(text):
+            name = match.group(1)
+            if name not in defined:
+                missing.setdefault(name, set()).add(str(path.relative_to(ROOT)))
+    if missing:
+        details = "; ".join(
+            f"ContractError::{name} (referenced in {', '.join(sorted(paths))})"
+            for name, paths in sorted(missing.items())
+        )
+        raise ValueError(f"undefined ContractError variant(s) referenced: {details}")
 
 
 def render(errors):
@@ -140,6 +160,8 @@ def check_sources(errors):
 def main(argv):
     try:
         errors = parse(SRC.read_text())
+        check_references(errors)
+        expected = render(errors)
     except ValueError as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
