@@ -32,14 +32,16 @@ mod validation_core;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, Address, BytesN, ContractExecutable, Env, String, Vec};
+use soroban_sdk::{
+    contract, contractimpl, symbol_short, Address, BytesN, ContractExecutable, Env, String, Vec,
+};
 
+use crate::constants;
 use crate::errors::ContractError;
-use crate::types::AdminOp;
-use crate::types::ClaimFee;
-use crate::types::Template;
-use crate::types::{AdminOp, PortfolioNFT};
-use crate::types::Recovery;
+use crate::types::{
+    AdminOp, AdminSubject, CidEntry, ClaimFee, LeaseConfig, Limits, PortfolioNFT, PriceTiers,
+    Recovery, Revocation, Template,
+};
 
 #[contract]
 pub struct FolderContract;
@@ -83,25 +85,10 @@ impl FolderContract {
         storage::get_admins(&env)
     }
 
-    pub fn add_admin(
-        env: Env,
-        admin: Address,
-        new_admin: Address,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        access_control::add_admin(&env, &admin, &new_admin)
-    }
-
-    pub fn remove_admin(
-        env: Env,
-        admin: Address,
-        target: Address,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        access_control::remove_admin(&env, &admin, &target)
-    }
-
-    /// Queues an admin addition; executable after `ADMIN_TIMELOCK_LEDGERS`.
+    /// Queues an admin change (add/remove admin, or a wasm upgrade) for
+    /// execution after its timelock: `ADMIN_TIMELOCK_LEDGERS` for admin set
+    /// changes, `UPGRADE_TIMELOCK_LEDGERS` for upgrades. Emits `adm_q` with
+    /// the operation and, for upgrades, the proposed wasm hash.
     pub fn queue_admin_change(
         env: Env,
         admin: Address,
@@ -112,7 +99,8 @@ impl FolderContract {
         access_control::queue_admin_change(&env, &admin, op, &target)
     }
 
-    /// Executes a queued admin change once its ETA ledger has passed.
+    /// Executes a queued admin change once its ETA ledger has passed. This is
+    /// the only path that mutates the admin set or the contract code.
     pub fn execute_admin_change(env: Env, admin: Address, op_id: u32) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::execute_admin_change(&env, &admin, op_id)
@@ -140,12 +128,6 @@ impl FolderContract {
         Ok(())
     }
 
-    /// Returns `true` when `addr` is blocked. Central moderation check used by
-    /// every role entry point through `access_control::require_not_blocked`.
-    pub fn is_address_blocked(env: Env, addr: Address) -> bool {
-        access_control::require_not_blocked(&env, &[&addr]).is_err()
-    }
-
     pub fn unblock_address(
         env: Env,
         admin: Address,
@@ -160,6 +142,12 @@ impl FolderContract {
 
     pub fn is_blocked(env: Env, addr: Address) -> bool {
         storage::is_blocked(&env, &addr)
+    }
+
+    /// Returns `true` when `addr` is blocked. Central moderation check used by
+    /// every role entry point through `access_control::require_not_blocked`.
+    pub fn is_address_blocked(env: Env, addr: Address) -> bool {
+        access_control::require_not_blocked(&env, &[&addr]).is_err()
     }
 
     pub fn set_portfolio_flag(
@@ -197,8 +185,9 @@ impl FolderContract {
         economics::set_claim_fee(&env, &admin, &token, amount, &treasury)
     }
 
-    /// Replaces the length-based premium tiers (at most 5, sorted, validated).
-    /// Tiers only apply while a claim fee is configured.
+    /// Replaces the length-based premium tiers (at most `MAX_PRICE_TIERS`,
+    /// sorted, validated). Tiers only apply while a claim fee is configured;
+    /// labels longer than every tier pay the `ClaimFee` amount.
     pub fn set_price_tiers(
         env: Env,
         admin: Address,
@@ -208,11 +197,13 @@ impl FolderContract {
         pricing::set_price_tiers(&env, &admin, &tiers)
     }
 
+    /// Returns the current length-based premium tiers.
     pub fn get_price_tiers(env: Env) -> PriceTiers {
         storage::get_price_tiers(&env)
     }
 
     /// Fee charged to claim `folder_name` (or to renew it for one period).
+    /// Labels longer than every configured tier pay the `ClaimFee` amount.
     pub fn quote_claim(env: Env, folder_name: String) -> Result<i128, ContractError> {
         pricing::quote_claim(&env, &folder_name)
     }
@@ -270,44 +261,9 @@ impl FolderContract {
         economics::withdraw(&env, &admin, &token, &to, amount)
     }
 
-    /// Replaces the length-based premium tiers (at most 5, sorted, validated).
-    /// Labels longer than every tier pay the `ClaimFee` amount.
-    pub fn set_price_tiers(
-        env: Env,
-        admin: Address,
-        tiers: PriceTiers,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        pricing::set_price_tiers(&env, &admin, &tiers)
-    }
-
-    pub fn get_price_tiers(env: Env) -> PriceTiers {
-        storage::get_price_tiers(&env)
-    }
-
-    /// Fee charged to claim `folder_name` (or to renew it for one period).
-    pub fn quote_claim(env: Env, folder_name: String) -> Result<i128, ContractError> {
-        pricing::quote_claim(&env, &folder_name)
-    }
-
     /// Returns this contract's balance of `token`.
     pub fn treasury_balance(env: Env, token: Address) -> i128 {
         economics::treasury_balance(&env, &token)
-    }
-
-    /// Replaces the contract code with `new_wasm_hash`. Admin only. Storage is
-    /// untouched: instance and persistent entries survive an upgrade.
-    pub fn upgrade(
-        env: Env,
-        admin: Address,
-        new_wasm_hash: BytesN<32>,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        access_control::require_admin(&env, &admin)?;
-        env.deployer()
-            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash.clone()));
-        events::contract_upgraded(&env, &admin, &new_wasm_hash);
-        Ok(())
     }
 
     /// Returns the contract version (`CONTRACT_VERSION`).
@@ -421,20 +377,90 @@ impl FolderContract {
         identity_map::get_identity(&env, &owner)
     }
 
+    // ── Recovery ──────────────────────────────────────────────────────────────
+
+    /// Starts a guardian recovery for `owner`, proposing `new_owner`.
+    /// `new_owner` must not be blocked.
+    pub fn initiate_recovery(
+        env: Env,
+        owner: Address,
+        new_owner: Address,
+    ) -> Result<u32, ContractError> {
+        require_initialized(&env)?;
+        recovery::initiate_recovery(&env, &owner, &new_owner)
+    }
+
+    /// A guardian approves an in-flight recovery. Blocked guardians are refused.
+    pub fn approve_recovery(
+        env: Env,
+        guardian: Address,
+        recovery_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::approve_recovery(&env, &guardian, recovery_id)
+    }
+
+    /// Executes a recovery once its delay has passed. Re-checks that the
+    /// proposed `new_owner` is not blocked.
+    pub fn execute_recovery(env: Env, recovery_id: u32) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::execute_recovery(&env, recovery_id)
+    }
+
+    /// Cancels an in-flight recovery. A supermajority of guardians cannot be
+    /// vetoed by the owner key (see `docs/adr/` for the escalation design).
+    pub fn cancel_recovery(
+        env: Env,
+        owner: Address,
+        recovery_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::cancel_recovery(&env, &owner, recovery_id)
+    }
+
+    /// Returns the in-flight recovery for `owner`, if any.
+    pub fn get_recovery(env: Env, owner: Address) -> Option<Recovery> {
+        recovery::get_recovery(&env, &owner)
+    }
+
+    /// Sets the payment address for `owner`'s name. The payment target must
+    /// not be blocked.
+    pub fn set_payment_address(
+        env: Env,
+        owner: Address,
+        payment_address: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::set_payment_address(&env, &owner, &payment_address)
+    }
+
+    /// Returns the payment address configured for `owner`, if any.
+    pub fn get_payment_address(env: Env, owner: Address) -> Option<Address> {
+        identity_map::get_payment_address(&env, &owner)
+    }
+
     // ── Cross-contract resolver interface ─────────────────────────────────────
 
-    /// Resolves a Folder name to its owner. Returns `None` for unknown names so
-    /// that consumer contracts can branch without decoding an error.
+    /// Resolves a Folder name to its owner. Returns `None` unless the name is
+    /// in `LeaseState::Active` (grace, released, revoked and unknown names all
+    /// resolve to `None`), matching `get_folder` semantics without errors.
     pub fn resolve(env: Env, folder_name: String) -> Option<Address> {
-        storage::get_folder_owner(&env, &folder_name)
+        identity_map::resolve(&env, &folder_name)
     }
 
-    /// Reverse lookup: returns the Folder name owned by `owner`, or `None`.
+    /// Reverse lookup: returns the Folder name owned by `owner`, or `None` if
+    /// the owner has no name in `LeaseState::Active`.
     pub fn reverse(env: Env, owner: Address) -> Option<String> {
-        storage::get_owner_folder(&env, &owner)
+        identity_map::reverse(&env, &owner)
     }
 
-    // ── Template Registry ─────────────────────────────────────────────────────
+    /// Like `resolve`, but reports the lease state and expiry so integrators
+    /// can distinguish active, grace, released, revoked and unknown names.
+    pub fn resolve_with_status(env: Env, folder_name: String) -> ResolveResult {
+        identity_map::resolve_with_status(&env, &folder_name)
+    }
+
+    // ── Templates ─────────────────────────────────────────────────────────────
 
     pub fn register_template(
         env: Env,
@@ -524,69 +550,7 @@ impl FolderContract {
         storage::get_template_usage(&env, template_id)
     }
 
-    // ── Recovery ──────────────────────────────────────────────────────────────
-
-    /// Starts a guardian recovery for `owner`, proposing `new_owner`.
-    /// `new_owner` must not be blocked.
-    pub fn initiate_recovery(
-        env: Env,
-        owner: Address,
-        new_owner: Address,
-    ) -> Result<u32, ContractError> {
-        require_initialized(&env)?;
-        recovery::initiate_recovery(&env, &owner, &new_owner)
-    }
-
-    /// A guardian approves an in-flight recovery. Blocked guardians are refused.
-    pub fn approve_recovery(
-        env: Env,
-        guardian: Address,
-        recovery_id: u32,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        recovery::approve_recovery(&env, &guardian, recovery_id)
-    }
-
-    /// Executes a recovery once its delay has passed. Re-checks that the
-    /// proposed `new_owner` is not blocked.
-    pub fn execute_recovery(env: Env, recovery_id: u32) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        recovery::execute_recovery(&env, recovery_id)
-    }
-
-    /// Cancels an in-flight recovery. A supermajority of guardians cannot be
-    /// vetoed by the owner key (see `docs/adr/` for the escalation design).
-    pub fn cancel_recovery(
-        env: Env,
-        owner: Address,
-        recovery_id: u32,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        recovery::cancel_recovery(&env, &owner, recovery_id)
-    }
-
-    /// Returns the in-flight recovery for `owner`, if any.
-    pub fn get_recovery(env: Env, owner: Address) -> Option<Recovery> {
-        recovery::get_recovery(&env, &owner)
-    }
-
-    /// Sets the payment address for `owner`'s name. The payment target must
-    /// not be blocked.
-    pub fn set_payment_address(
-        env: Env,
-        owner: Address,
-        payment_address: Address,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        identity_map::set_payment_address(&env, &owner, &payment_address)
-    }
-
-    /// Returns the payment address configured for `owner`, if any.
-    pub fn get_payment_address(env: Env, owner: Address) -> Option<Address> {
-        identity_map::get_payment_address(&env, &owner)
-    }
-
-    // ── Portfolio NFT ─────────────────────────────────────────────────────────
+    // ── Portfolio ─────────────────────────────────────────────────────────────
 
     pub fn mint_portfolio(
         env: Env,
@@ -692,10 +656,15 @@ impl FolderContract {
             persistent_lifetime_threshold: constants::PERSISTENT_LIFETIME_THRESHOLD,
             instance_bump_amount: constants::INSTANCE_BUMP_AMOUNT,
             instance_lifetime_threshold: constants::INSTANCE_LIFETIME_THRESHOLD,
+            min_reveal_delay: constants::MIN_REVEAL_DELAY,
+            reveal_window: constants::REVEAL_WINDOW,
+            recovery_delay: constants::RECOVERY_DELAY,
+            max_guardians: constants::MAX_GUARDIANS,
+            max_cid_history: constants::MAX_CID_HISTORY,
         }
     }
 
-    // ── TTL maintenance ───────────────────────────────────────────────────────
+    // ── TTL ───────────────────────────────────────────────────────────────────
 
     /// Extends the TTL of all persistent keys belonging to `owner`. Callable
     /// without auth; does not modify any data. Returns the number of keys

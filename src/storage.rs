@@ -9,6 +9,10 @@ use crate::types::{
     AdminChange, ClaimFee, DataKey, FeeConfig, LeaseConfig, PortfolioNFT, PriceTiers, Template,
     TemplateSubmission,
 };
+use crate::types::{
+    AdminLogEntry, AdminSubject, CidEntry, Guardians, PaymentAddress, Recovery, Revocation,
+    TemplateHash, TemplatePrice, Treasury,
+};
 
 // ── Initialization ────────────────────────────────────────────────────────────
 
@@ -614,21 +618,6 @@ pub fn get_portfolio_flag(env: &Env, owner: &Address) -> u32 {
     env.storage().persistent().get(&key).unwrap_or(0)
 }
 
-// ── Last update ────────────────────────────────────────────────────────────
-
-pub fn get_last_update(env: &Env, owner: &Address) -> u64 {
-    env.storage()
-        .persistent()
-        .get(&DataKey::LastUpdate(owner.clone()))
-        .unwrap_or(0)
-}
-
-pub fn set_last_update(env: &Env, owner: &Address, timestamp: u64) {
-    let key = DataKey::LastUpdate(owner.clone());
-    env.storage().persistent().set(&key, &timestamp);
-    extend_persistent(env, &key);
-}
-
 pub fn set_portfolio_flag(env: &Env, owner: &Address, flag: u32) {
     let key = DataKey::PortfolioFlag(owner.clone());
     if flag == 0 {
@@ -773,6 +762,231 @@ pub fn remove_folder(env: &Env, folder_name: &String, owner: &Address) {
         .remove(&DataKey::FolderExpiry(folder_name.clone()));
 }
 
+// ── Revocation ────────────────────────────────────────────────────────────────
+
+/// Revocation records live in persistent storage and are bumped on write.
+/// Absent entries read as `None` so upgraded contracts keep working.
+pub fn get_revocation(env: &Env, address: &Address) -> Option<Revocation> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Revocation(address.clone()))
+}
+
+pub fn set_revocation(env: &Env, address: &Address, revocation: &Revocation) {
+    let key = DataKey::Revocation(address.clone());
+    env.storage().persistent().set(&key, revocation);
+    extend_persistent(env, &key);
+}
+
+pub fn remove_revocation(env: &Env, address: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Revocation(address.clone()));
+}
+
+// ── Claim commits ─────────────────────────────────────────────────────────────
+
+/// Claim commits are short-lived: temporary storage with the claim commit TTL.
+pub fn get_claim_commit(env: &Env, address: &Address) -> Option<u64> {
+    env.storage()
+        .temporary()
+        .get(&DataKey::ClaimCommit(address.clone()))
+}
+
+pub fn set_claim_commit(env: &Env, address: &Address, commit: u64) {
+    let key = DataKey::ClaimCommit(address.clone());
+    env.storage().temporary().set(&key, &commit);
+    env.storage()
+        .temporary()
+        .extend_ttl(&key, CLAIM_COMMIT_TTL, CLAIM_COMMIT_TTL);
+}
+
+pub fn remove_claim_commit(env: &Env, address: &Address) {
+    env.storage()
+        .temporary()
+        .remove(&DataKey::ClaimCommit(address.clone()));
+}
+
+// ── Guardians and recovery ────────────────────────────────────────────────────
+
+/// Guardian sets live in persistent storage and are bumped on write.
+pub fn get_guardians(env: &Env, owner: &Address) -> Option<Guardians> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Guardians(owner.clone()))
+}
+
+pub fn set_guardians(env: &Env, owner: &Address, guardians: &Guardians) {
+    let key = DataKey::Guardians(owner.clone());
+    env.storage().persistent().set(&key, guardians);
+    extend_persistent(env, &key);
+}
+
+pub fn remove_guardians(env: &Env, owner: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Guardians(owner.clone()));
+}
+
+/// Pending recovery requests live in persistent storage and are bumped on write.
+pub fn get_recovery(env: &Env, owner: &Address) -> Option<Recovery> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Recovery(owner.clone()))
+}
+
+pub fn set_recovery(env: &Env, owner: &Address, recovery: &Recovery) {
+    let key = DataKey::Recovery(owner.clone());
+    env.storage().persistent().set(&key, recovery);
+    extend_persistent(env, &key);
+}
+
+pub fn remove_recovery(env: &Env, owner: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Recovery(owner.clone()));
+}
+
+// ── Payment addresses ─────────────────────────────────────────────────────────
+
+/// Payment addresses are contract-level config and live in instance storage.
+pub fn get_payment_address(env: &Env, kind: u32) -> Option<PaymentAddress> {
+    env.storage()
+        .instance()
+        .get(&DataKey::PaymentAddress(kind))
+}
+
+pub fn set_payment_address(env: &Env, kind: u32, address: &PaymentAddress) {
+    env.storage()
+        .instance()
+        .set(&DataKey::PaymentAddress(kind), address);
+}
+
+pub fn remove_payment_address(env: &Env, kind: u32) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::PaymentAddress(kind));
+}
+
+// ── Records ───────────────────────────────────────────────────────────────────
+
+/// Per-owner records live in persistent storage and are bumped on write.
+pub fn get_record(env: &Env, owner: &Address, id: u32) -> Option<String> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Record(owner.clone(), id))
+}
+
+pub fn set_record(env: &Env, owner: &Address, id: u32, value: &String) {
+    let key = DataKey::Record(owner.clone(), id);
+    env.storage().persistent().set(&key, value);
+    extend_persistent(env, &key);
+}
+
+pub fn remove_record(env: &Env, owner: &Address, id: u32) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::Record(owner.clone(), id));
+}
+
+/// Record key index for an owner. Absent entries read as an empty vector.
+pub fn get_record_keys(env: &Env, owner: &Address) -> Vec<u32> {
+    let key = DataKey::RecordKeys(owner.clone());
+    match env.storage().persistent().get(&key) {
+        Some(keys) => {
+            extend_persistent(env, &key);
+            keys
+        }
+        None => Vec::new(env),
+    }
+}
+
+pub fn set_record_keys(env: &Env, owner: &Address, keys: &Vec<u32>) {
+    let key = DataKey::RecordKeys(owner.clone());
+    env.storage().persistent().set(&key, keys);
+    extend_persistent(env, &key);
+}
+
+/// Removes every record and the key index belonging to `owner`.
+pub fn remove_owner_records(env: &Env, owner: &Address) {
+    let keys = get_record_keys(env, owner);
+    for id in keys.iter() {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Record(owner.clone(), id));
+    }
+    env.storage()
+        .persistent()
+        .remove(&DataKey::RecordKeys(owner.clone()));
+}
+
+// ── Identity rekeying ─────────────────────────────────────────────────────────
+
+/// Moves the identity entries of `old_owner` to `new_owner`. Missing entries
+/// are skipped so the call is safe on partially populated identities.
+pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
+    if let Some(folder_name) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, String>(&DataKey::OwnerFolder(old_owner.clone()))
+    {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OwnerFolder(old_owner.clone()));
+        set_folder_owner(env, &folder_name, new_owner);
+    }
+
+    if let Some(template_id) = get_user_template(env, old_owner) {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::UserTemplate(old_owner.clone()));
+        set_user_template(env, new_owner, template_id);
+    }
+
+    if let Some(portfolio) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, PortfolioNFT>(&DataKey::Portfolio(old_owner.clone()))
+    {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Portfolio(old_owner.clone()));
+        let mut moved = portfolio;
+        moved.owner = new_owner.clone();
+        save_portfolio(env, &moved);
+    }
+
+    if let Some(token_id) = get_owner_token(env, old_owner) {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OwnerToken(old_owner.clone()));
+        let owner_key = DataKey::OwnerToken(new_owner.clone());
+        env.storage().persistent().set(&owner_key, &token_id);
+        extend_persistent(env, &owner_key);
+        let token_key = DataKey::TokenOwner(token_id);
+        env.storage().persistent().set(&token_key, new_owner);
+        extend_persistent(env, &token_key);
+    }
+
+    let old_keys = get_record_keys(env, old_owner);
+    if !old_keys.is_empty() {
+        let mut new_keys = get_record_keys(env, new_owner);
+        for id in old_keys.iter() {
+            if let Some(value) = get_record(env, old_owner, id) {
+                set_record(env, new_owner, id, &value);
+                if !new_keys.contains(id) {
+                    new_keys.push_back(id);
+                }
+            }
+            remove_record(env, old_owner, id);
+        }
+        set_record_keys(env, new_owner, &new_keys);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::RecordKeys(old_owner.clone()));
+    }
+}
+
 // ── Owner-keyed record registry ───────────────────────────────────────────────
 
 /// Classification of every `DataKey` variant that is keyed by an owner
@@ -802,9 +1016,9 @@ pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
         DataKey::PortfolioHistory(_) => OwnerKeyKind::Owner,
         DataKey::LastUpdate(_) => OwnerKeyKind::Owner,
         DataKey::PortfolioFlag(_) => OwnerKeyKind::OwnerFlag,
-        DataKey::OwnerRecord(_, _) => OwnerKeyKind::Owner,
-        DataKey::OwnerPaymentAddress(_) => OwnerKeyKind::Owner,
-        DataKey::GuardianConfig(_) => OwnerKeyKind::Owner,
+        DataKey::Record(_, _) => OwnerKeyKind::Owner,
+        DataKey::RecordKeys(_) => OwnerKeyKind::Owner,
+        DataKey::Guardians(_) => OwnerKeyKind::Owner,
         DataKey::Recovery(_) => OwnerKeyKind::Owner,
         DataKey::ClaimCommit(_) => OwnerKeyKind::Owner,
         DataKey::BlockedAddress(_) => OwnerKeyKind::NotOwnerKeyed,
@@ -836,9 +1050,13 @@ pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
         DataKey::FeeConfig => OwnerKeyKind::NotOwnerKeyed,
         DataKey::PriceTiers => OwnerKeyKind::NotOwnerKeyed,
         DataKey::LeaseConfig => OwnerKeyKind::NotOwnerKeyed,
-        DataKey::NameRecord(_, _) => OwnerKeyKind::NotOwnerKeyed,
-        DataKey::NamePaymentAddress(_) => OwnerKeyKind::NotOwnerKeyed,
         DataKey::Revocation(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PaymentAddress(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Treasury => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplatePrice(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateHash(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::StorageVersion => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::ExtraSlots(_) => OwnerKeyKind::NotOwnerKeyed,
     }
 }
 
@@ -856,8 +1074,8 @@ pub fn owner_keys(owner: &Address) -> Vec<DataKey> {
         DataKey::PortfolioHistory(owner.clone()),
         DataKey::LastUpdate(owner.clone()),
         DataKey::PortfolioFlag(owner.clone()),
-        DataKey::OwnerPaymentAddress(owner.clone()),
-        DataKey::GuardianConfig(owner.clone()),
+        DataKey::RecordKeys(owner.clone()),
+        DataKey::Guardians(owner.clone()),
         DataKey::Recovery(owner.clone()),
         DataKey::ClaimCommit(owner.clone()),
     ];
@@ -883,8 +1101,8 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
             DataKey::PortfolioHistory(_) => DataKey::PortfolioHistory(new_owner.clone()),
             DataKey::LastUpdate(_) => DataKey::LastUpdate(new_owner.clone()),
             DataKey::PortfolioFlag(_) => DataKey::PortfolioFlag(new_owner.clone()),
-            DataKey::OwnerPaymentAddress(_) => DataKey::OwnerPaymentAddress(new_owner.clone()),
-            DataKey::GuardianConfig(_) => DataKey::GuardianConfig(new_owner.clone()),
+            DataKey::RecordKeys(_) => DataKey::RecordKeys(new_owner.clone()),
+            DataKey::Guardians(_) => DataKey::Guardians(new_owner.clone()),
             DataKey::Recovery(_) => DataKey::Recovery(new_owner.clone()),
             DataKey::ClaimCommit(_) => DataKey::ClaimCommit(new_owner.clone()),
             _ => continue,
@@ -946,8 +1164,6 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::FolderOwner(_) => NameKeyKind::Name,
         DataKey::FolderOwnerHash(_) => NameKeyKind::Name,
         DataKey::FolderExpiry(_) => NameKeyKind::Name,
-        DataKey::NameRecord(_, _) => NameKeyKind::Name,
-        DataKey::NamePaymentAddress(_) => NameKeyKind::Name,
         DataKey::Revocation(_) => NameKeyKind::Name,
         DataKey::OwnerFolder(_) => NameKeyKind::NotNameKeyed,
         DataKey::OwnerToken(_) => NameKeyKind::NotNameKeyed,
@@ -956,9 +1172,9 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::PortfolioHistory(_) => NameKeyKind::NotNameKeyed,
         DataKey::LastUpdate(_) => NameKeyKind::NotNameKeyed,
         DataKey::PortfolioFlag(_) => NameKeyKind::NotNameKeyed,
-        DataKey::OwnerRecord(_, _) => NameKeyKind::NotNameKeyed,
-        DataKey::OwnerPaymentAddress(_) => NameKeyKind::NotNameKeyed,
-        DataKey::GuardianConfig(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Record(_, _) => NameKeyKind::NotNameKeyed,
+        DataKey::RecordKeys(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Guardians(_) => NameKeyKind::NotNameKeyed,
         DataKey::Recovery(_) => NameKeyKind::NotNameKeyed,
         DataKey::ClaimCommit(_) => NameKeyKind::NotNameKeyed,
         DataKey::BlockedAddress(_) => NameKeyKind::NotNameKeyed,
@@ -987,12 +1203,18 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::FeeConfig => NameKeyKind::NotNameKeyed,
         DataKey::PriceTiers => NameKeyKind::NotNameKeyed,
         DataKey::LeaseConfig => NameKeyKind::NotNameKeyed,
+        DataKey::PaymentAddress(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Treasury => NameKeyKind::NotNameKeyed,
+        DataKey::TemplatePrice(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateHash(_) => NameKeyKind::NotNameKeyed,
+        DataKey::StorageVersion => NameKeyKind::NotNameKeyed,
+        DataKey::ExtraSlots(_) => NameKeyKind::NotNameKeyed,
     }
 }
 
-/// Removes every name-keyed record for `folder_name` (owner mapping, expiry,
-/// text records and payment address). `Revocation` is intentionally kept so
-/// `get_revocation` remains readable after a revoke.
+/// Removes every name-keyed record for `folder_name` (owner mapping, expiry
+/// and revocation). `Revocation` is intentionally kept so `get_revocation`
+/// remains readable after a revoke.
 pub fn remove_name_records(env: &Env, folder_name: &String) {
     let hash_key = folder_owner_key(env, folder_name);
     env.storage().persistent().remove(&hash_key);
@@ -1002,23 +1224,96 @@ pub fn remove_name_records(env: &Env, folder_name: &String) {
     env.storage()
         .persistent()
         .remove(&DataKey::FolderExpiry(folder_name.clone()));
+}
+
+// ── Last update ───────────────────────────────────────────────────────────────
+
+/// Ledger timestamp of the last owner update, in persistent storage.
+pub fn get_last_update(env: &Env, owner: &Address) -> Option<u64> {
     env.storage()
         .persistent()
-        .remove(&DataKey::NamePaymentAddress(folder_name.clone()));
-    // Text records are stored per (name, key); enumerate known keys via the
-    // record key list if present.
-    if let Some(keys) = env
-        .storage()
+        .get(&DataKey::LastUpdate(owner.clone()))
+}
+
+pub fn set_last_update(env: &Env, owner: &Address, at: u64) {
+    let key = DataKey::LastUpdate(owner.clone());
+    env.storage().persistent().set(&key, &at);
+    extend_persistent(env, &key);
+}
+
+// ── Treasury ──────────────────────────────────────────────────────────────────
+
+/// Treasury configuration lives in instance storage.
+pub fn get_treasury(env: &Env) -> Option<Treasury> {
+    env.storage().instance().get(&DataKey::Treasury)
+}
+
+pub fn set_treasury(env: &Env, treasury: &Treasury) {
+    env.storage().instance().set(&DataKey::Treasury, treasury);
+}
+
+// ── Template price and hash ───────────────────────────────────────────────────
+
+/// Template prices live in persistent storage and are bumped on write.
+pub fn get_template_price(env: &Env, template_id: u32) -> Option<TemplatePrice> {
+    env.storage()
         .persistent()
-        .get::<DataKey, Vec<String>>(&DataKey::NameRecordKeys(folder_name.clone()))
-    {
-        for k in keys.iter() {
-            env.storage()
-                .persistent()
-                .remove(&DataKey::NameRecord(folder_name.clone(), k));
-        }
-        env.storage()
-            .persistent()
-            .remove(&DataKey::NameRecordKeys(folder_name.clone()));
-    }
+        .get(&DataKey::TemplatePrice(template_id))
+}
+
+pub fn set_template_price(env: &Env, template_id: u32, price: &TemplatePrice) {
+    let key = DataKey::TemplatePrice(template_id);
+    env.storage().persistent().set(&key, price);
+    extend_persistent(env, &key);
+}
+
+/// Template hashes live in persistent storage and are bumped on write.
+pub fn get_template_hash(env: &Env, template_id: u32) -> Option<TemplateHash> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::TemplateHash(template_id))
+}
+
+pub fn set_template_hash(env: &Env, template_id: u32, hash: &TemplateHash) {
+    let key = DataKey::TemplateHash(template_id);
+    env.storage().persistent().set(&key, hash);
+    extend_persistent(env, &key);
+}
+
+// ── Storage version ───────────────────────────────────────────────────────────
+
+/// Schema version of the stored layout, in instance storage. Absent on
+/// contracts deployed before versioning, so reads default to 0.
+pub fn get_storage_version(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::StorageVersion)
+        .unwrap_or(0)
+}
+
+pub fn set_storage_version(env: &Env, version: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::StorageVersion, &version);
+}
+
+// ── Extra slots ───────────────────────────────────────────────────────────────
+
+/// Spare persistent slots reserved for forward-compatible extensions.
+pub fn get_extra_slot(env: &Env, slot: u32) -> Option<String> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ExtraSlots(slot))
+}
+
+pub fn set_extra_slot(env: &Env, slot: u32, value: &String) {
+    let key = DataKey::ExtraSlots(slot);
+    env.storage().persistent().set(&key, value);
+    extend_persistent(env, &key);
+}
+
+pub fn remove_extra_slot(env: &Env, slot: u32) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::ExtraSlots(slot));
 }

@@ -68,6 +68,32 @@ pub struct TemplateSubmission {
 pub enum AdminOp {
     Add,
     Remove,
+    /// Queue a contract wasm upgrade. The hash must already be uploaded to
+    /// the network before the change is queued; the upgrade is applied by
+    /// `execute_admin_change` once the timelock ETA has passed.
+    Upgrade(BytesN<32>),
+}
+
+/// Lease state of a folder name as reported by `resolve_with_status`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolveStatus {
+    Active,
+    Grace,
+    Released,
+    Revoked,
+    Unknown,
+}
+
+/// Result of `resolve_with_status`: the current owner (only set when the
+/// lease is `Active`) together with the lease status and expiry ledger
+/// timestamp, if the name is known.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolveResult {
+    pub owner: Option<Address>,
+    pub status: ResolveStatus,
+    pub expiry: Option<u64>,
 }
 
 #[contracttype]
@@ -131,12 +157,38 @@ pub enum DataKey {
     TemplateDesigner(u32),
     // template usage
     TemplateUsage(u32),
-    // portfolio moderation: owner -> last update ledger
+    // revocation: owner -> revocation record
+    Revocation(Address),
+    // claim commit: folder hash -> pending claim commitment
+    ClaimCommit(BytesN<32>),
+    // guardians: owner -> guardian list
+    Guardians(Address),
+    // recovery: owner -> pending recovery state
+    Recovery(Address),
+    // payment address: owner -> payment address
+    PaymentAddress(Address),
+    // records: owner -> record data
+    Record(Address),
+    // records: owner -> record key list
+    RecordKeys(Address),
+    // last update: owner -> last update ledger
     LastUpdate(Address),
+    // treasury address
+    Treasury,
+    // template price: template_id -> price
+    TemplatePrice(u32),
+    // template hash: template_id -> metadata hash
+    TemplateHash(u32),
+    // admin log: entry index -> log entry
+    AdminLog(u32),
+    // admin log: head index
+    AdminLogHead,
+    // storage schema version
+    StorageVersion,
+    // extra slots: owner -> extra slot data
+    ExtraSlots(Address),
     // recovery: owner -> guardian configuration
     GuardianConfig(Address),
-    // recovery: owner -> in-flight recovery state
-    Recovery(Address),
     // rate limiting: owner -> last action ledger
     RateLimit(Address),
     // per-folder records: folder_name -> record value
@@ -173,7 +225,13 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::LastUpdate(_)
         | DataKey::GuardianConfig(_)
         | DataKey::Recovery(_)
-        | DataKey::RateLimit(_) => KeyScope::Owner,
+        | DataKey::RateLimit(_)
+        | DataKey::Revocation(_)
+        | DataKey::Guardians(_)
+        | DataKey::PaymentAddress(_)
+        | DataKey::Record(_)
+        | DataKey::RecordKeys(_)
+        | DataKey::ExtraSlots(_) => KeyScope::Owner,
 
         // name-keyed variants
         DataKey::FolderOwner(_)
@@ -202,7 +260,14 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::PendingTemplateSubmissions
         | DataKey::NextTemplateSubmissionId
         | DataKey::TemplateDesigner(_)
-        | DataKey::TemplateUsage(_) => KeyScope::Global,
+        | DataKey::TemplateUsage(_)
+        | DataKey::ClaimCommit(_)
+        | DataKey::Treasury
+        | DataKey::TemplatePrice(_)
+        | DataKey::TemplateHash(_)
+        | DataKey::AdminLog(_)
+        | DataKey::AdminLogHead
+        | DataKey::StorageVersion => KeyScope::Global,
     }
 }
 
@@ -221,6 +286,12 @@ pub const OWNER_KEYS: &[fn(&Address) -> DataKey] = &[
     |a| DataKey::GuardianConfig(a.clone()),
     |a| DataKey::Recovery(a.clone()),
     |a| DataKey::RateLimit(a.clone()),
+    |a| DataKey::Revocation(a.clone()),
+    |a| DataKey::Guardians(a.clone()),
+    |a| DataKey::PaymentAddress(a.clone()),
+    |a| DataKey::Record(a.clone()),
+    |a| DataKey::RecordKeys(a.clone()),
+    |a| DataKey::ExtraSlots(a.clone()),
 ];
 
 /// Registry of every per-name `DataKey` constructor, used when revoking a folder.
@@ -230,3 +301,19 @@ pub const NAME_KEYS: &[fn(&String) -> DataKey] = &[
     |n| DataKey::FolderRecord(n.clone()),
     |n| DataKey::FolderPayment(n.clone()),
 ];
+
+/// Protocol limits exposed to clients via `get_limits`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub max_revoke_reason: u32,
+    pub min_reveal_delay: u32,
+    pub reveal_window: u32,
+    pub max_guardians: u32,
+    pub recovery_delay: u32,
+    pub max_bps: u32,
+    pub max_records: u32,
+    pub max_update_interval_ledgers: u32,
+    pub max_cid_history: u32,
+    pub admin_log_size: u32,
+}
