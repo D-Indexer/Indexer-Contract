@@ -19,6 +19,16 @@ pub struct State {
     pub templates: BTreeMap<u32, (String, String)>,
     pub user_template: BTreeMap<String, u32>,
     pub portfolios: BTreeMap<String, (u32, String)>,
+    /// Lease mode configuration: `(period_secs, grace_secs)`.
+    pub lease: Option<(u64, u64)>,
+    /// Price tiers, keyed by tier index, as raw string values.
+    pub tiers: BTreeMap<u32, String>,
+    /// Minimum update interval in ledgers.
+    pub min_update_interval: Option<u32>,
+    /// Guardian set per owner, plus the threshold required to act.
+    pub guardians: BTreeMap<String, (Vec<String>, u32)>,
+    /// Owners that have committed a claim (commitment value is not replayed).
+    pub committed: Vec<String>,
     /// Pending recovery requests, keyed by the account that requested them.
     pub recoveries: BTreeMap<String, String>,
     /// Revoked template ids, keyed by id with the revoking account as value.
@@ -96,6 +106,50 @@ impl State {
                     None => return Err(format!("port_upd for unminted owner {}", owner)),
                 }
             }
+            "lease_set" => {
+                // [admin, period_secs, grace_secs]
+                let _admin = field(0)?;
+                let period = parse_u64(field(1)?)?;
+                let grace = parse_u64(field(2)?)?;
+                self.lease = Some((period, grace));
+            }
+            "tiers_set" => {
+                // [admin, tiers]
+                let _admin = field(0)?;
+                let tiers = field(1)?;
+                self.tiers.clear();
+                for (idx, raw) in tiers.split(',').enumerate() {
+                    if raw.is_empty() {
+                        continue;
+                    }
+                    self.tiers.insert(idx as u32, raw.to_string());
+                }
+            }
+            "upd_int" => {
+                // [admin, ledgers]
+                let _admin = field(0)?;
+                let ledgers = parse_u32(field(1)?)?;
+                self.min_update_interval = Some(ledgers);
+            }
+            "guard_set" => {
+                // [owner, guardians, threshold]
+                let owner = field(0)?.to_string();
+                let guardians_raw = field(1)?;
+                let threshold = parse_u32(field(2)?)?;
+                let guardians: Vec<String> = guardians_raw
+                    .split(',')
+                    .filter(|g| !g.is_empty())
+                    .map(|g| g.to_string())
+                    .collect();
+                self.guardians.insert(owner, (guardians, threshold));
+            }
+            "commit" => {
+                // [owner] — the commitment itself is deliberately not emitted.
+                let owner = field(0)?.to_string();
+                if !self.committed.contains(&owner) {
+                    self.committed.push(owner);
+                }
+            }
             "rec_init" => {
                 let owner = field(0)?.to_string();
                 let target = field(1)?.to_string();
@@ -139,6 +193,10 @@ impl State {
 
 fn parse_u32(raw: &str) -> Result<u32, String> {
     raw.parse::<u32>().map_err(|_| format!("invalid u32 {:?}", raw))
+}
+
+fn parse_u64(raw: &str) -> Result<u64, String> {
+    raw.parse::<u64>().map_err(|_| format!("invalid u64 {:?}", raw))
 }
 
 /// One difference between rebuilt and live state.
@@ -193,6 +251,43 @@ pub fn diff(rebuilt: &State, live: &State) -> Vec<Diff> {
         .map(|(k, (id, cid))| (k.clone(), format!("{}|{}", id, cid)))
         .collect();
     diff_map(&mut diffs, "portfolio", &portfolios_rebuilt, &portfolios_live);
+    if rebuilt.lease != live.lease {
+        diffs.push(Diff {
+            key: "lease".to_string(),
+            rebuilt: rebuilt.lease.map(|(p, g)| format!("{}|{}", p, g)),
+            live: live.lease.map(|(p, g)| format!("{}|{}", p, g)),
+        });
+    }
+    diff_map(&mut diffs, "tiers", &rebuilt.tiers, &live.tiers);
+    if rebuilt.min_update_interval != live.min_update_interval {
+        diffs.push(Diff {
+            key: "min_update_interval".to_string(),
+            rebuilt: rebuilt.min_update_interval.map(|v| v.to_string()),
+            live: live.min_update_interval.map(|v| v.to_string()),
+        });
+    }
+    let guardians_rebuilt: BTreeMap<String, String> = rebuilt
+        .guardians
+        .iter()
+        .map(|(k, (gs, t))| (k.clone(), format!("{}|{}", gs.join(","), t)))
+        .collect();
+    let guardians_live: BTreeMap<String, String> = live
+        .guardians
+        .iter()
+        .map(|(k, (gs, t))| (k.clone(), format!("{}|{}", gs.join(","), t)))
+        .collect();
+    diff_map(&mut diffs, "guardians", &guardians_rebuilt, &guardians_live);
+    let mut committed_rebuilt = rebuilt.committed.clone();
+    let mut committed_live = live.committed.clone();
+    committed_rebuilt.sort();
+    committed_live.sort();
+    if committed_rebuilt != committed_live {
+        diffs.push(Diff {
+            key: "committed".to_string(),
+            rebuilt: Some(committed_rebuilt.join(",")),
+            live: Some(committed_live.join(",")),
+        });
+    }
     diff_map(&mut diffs, "recovery", &rebuilt.recoveries, &live.recoveries);
     diff_map(
         &mut diffs,

@@ -56,6 +56,32 @@ pub struct LeaseConfig {
     pub grace_secs: u64,
 }
 
+/// Effective pricing mode for `claim_folder`, exposed to UIs via
+/// `get_fee_mode()` and included in the `fee_set` event.
+///
+/// - `Disabled`: no fee is charged for any name (e.g. `amount == 0`).
+/// - `Flat`: every name is charged `ClaimFee::amount`.
+/// - `Tiered`: the price is looked up in `PriceTiers` by name length,
+///   falling back to `ClaimFee::amount` when no tier matches.
+#[contracttype]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeeMode {
+    Disabled,
+    Flat,
+    Tiered,
+}
+
+/// Lease snapshot stored per name at claim or renewal time.
+///
+/// `grace_secs` is captured from the `LeaseConfig` in force at that moment so
+/// that later config changes are never retroactive for existing names.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderLease {
+    pub expiry: u64,
+    pub grace_secs: u64,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateSubmission {
@@ -68,6 +94,32 @@ pub struct TemplateSubmission {
 pub enum AdminOp {
     Add,
     Remove,
+    /// Queue a contract wasm upgrade. The hash must already be uploaded to
+    /// the network before the change is queued; the upgrade is applied by
+    /// `execute_admin_change` once the timelock ETA has passed.
+    Upgrade(BytesN<32>),
+}
+
+/// Lease state of a folder name as reported by `resolve_with_status`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolveStatus {
+    Active,
+    Grace,
+    Released,
+    Revoked,
+    Unknown,
+}
+
+/// Result of `resolve_with_status`: the current owner (only set when the
+/// lease is `Active`) together with the lease status and expiry ledger
+/// timestamp, if the name is known.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolveResult {
+    pub owner: Option<Address>,
+    pub status: ResolveStatus,
+    pub expiry: Option<u64>,
 }
 
 #[contracttype]
@@ -117,6 +169,8 @@ pub enum DataKey {
     PriceTiers,
     LeaseConfig,
     FolderExpiry(String),
+    // identity_map: folder_name -> FolderLease (expiry + grace snapshot)
+    FolderLease(String),
     // admin timelock
     PendingAdminChanges,
     NextAdminChangeId,
@@ -131,4 +185,50 @@ pub enum DataKey {
     TemplateDesigner(u32),
     // template usage
     TemplateUsage(u32),
+    // revocation: owner -> revocation record
+    Revocation(Address),
+    // claim commit: folder hash -> pending claim commitment
+    ClaimCommit(BytesN<32>),
+    // guardians: owner -> guardian list
+    Guardians(Address),
+    // recovery: owner -> pending recovery state
+    Recovery(Address),
+    // payment address: owner -> payment address
+    PaymentAddress(Address),
+    // records: owner -> record data
+    Record(Address),
+    // records: owner -> record key list
+    RecordKeys(Address),
+    // last update: owner -> last update ledger
+    LastUpdate(Address),
+    // treasury address
+    Treasury,
+    // template price: template_id -> price
+    TemplatePrice(u32),
+    // template hash: template_id -> metadata hash
+    TemplateHash(u32),
+    // admin log: entry index -> log entry
+    AdminLog(u32),
+    // admin log: head index
+    AdminLogHead,
+    // storage schema version
+    StorageVersion,
+    // extra slots: owner -> extra slot data
+    ExtraSlots(Address),
+}
+
+/// Protocol limits exposed to clients via `get_limits`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub max_revoke_reason: u32,
+    pub min_reveal_delay: u32,
+    pub reveal_window: u32,
+    pub max_guardians: u32,
+    pub recovery_delay: u32,
+    pub max_bps: u32,
+    pub max_records: u32,
+    pub max_update_interval_ledgers: u32,
+    pub max_cid_history: u32,
+    pub admin_log_size: u32,
 }

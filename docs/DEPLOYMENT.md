@@ -97,8 +97,39 @@ template URIs, then `list_templates` after the last template.
 
 ## Upgrades
 
-There is no in-place upgrade. Deploy a new contract, then update `CONTRACT_ID` in
-`Indexer-Frontend` and `Indexer-Backend` and re-index from the new contract.
+Contract code is upgraded in place, but never in a single transaction. An upgrade goes through
+the same admin timelock queue as admin set changes, with a longer delay
+(`UPGRADE_TIMELOCK_LEDGERS`, 3 days). The direct `upgrade` entry point has been removed, so the
+only way to change the code is:
+
+1. **Upload the wasm first.** `queue_admin_change` does not check that the hash is already
+   uploaded (the host rejects an unknown hash at execute time), so upload before queueing:
+
+   ```bash
+   stellar contract upload --wasm target/wasm32v1-none/release/<contract>.wasm --network testnet
+   ```
+
+2. **Queue the upgrade.** `queue_admin_change` with `AdminOp::Upgrade(<wasm hash>)`. This emits
+   `adm_q` with the wasm hash, so monitors and users can fetch the wasm and verify it with
+   `make verify-deployment` before it goes live. The queued change can be cancelled with
+   `cancel_admin_change`.
+3. **Wait for the ETA.** Executing before the ETA fails.
+4. **Execute.** `execute_admin_change` calls `update_current_contract_wasm` and emits `upgraded`
+   with `[old_version, new_wasm_hash]`.
+
+`./scripts/upgrade.sh <network> <wasm>` runs these steps, waiting for the ETA between queueing
+and executing:
+
+```bash
+./scripts/upgrade.sh testnet target/wasm32v1-none/release/<contract>.wasm
+```
+
+The script uploads the wasm, queues `AdminOp::Upgrade`, polls until the ETA ledger is reached,
+then executes the change and prints the new wasm hash. Use `--queue-only` to stop after queueing
+(for example to inspect the wasm before executing), and `--cancel` to cancel a pending upgrade.
+
+If you need to move to a different contract instead, deploy a new contract, then update
+`CONTRACT_ID` in `Indexer-Frontend` and `Indexer-Backend` and re-index from the new contract.
 
 ## Reproducible build (Docker)
 

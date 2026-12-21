@@ -67,6 +67,15 @@ jobs:
       - name: Template CIDs match committed files
         run: python3 scripts/template_cids.py --check
 
+      - name: Interface snapshot has no duplicate exported names
+        run: python3 scripts/interface_snapshot.py --check
+
+      - name: events.schema.json matches src/events.rs
+        run: python3 scripts/events_schema.py --check
+
+      - name: README constant tables match src/constants.rs
+        run: python3 scripts/constants_docs.py --check
+
       - name: Deployment records match deployments/schema.json
         run: python3 scripts/validate_deployments.py
 

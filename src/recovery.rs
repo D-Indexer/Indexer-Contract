@@ -46,6 +46,7 @@ pub fn set_guardians(
             threshold,
         },
     );
+    events::guard_set(env, owner, guardians, threshold);
     Ok(())
 }
 
