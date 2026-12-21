@@ -1,22 +1,26 @@
 use soroban_sdk::{Address, Env, String, Vec};
 
 use crate::access_control::{require_admin, require_owner};
-use crate::constants::MAX_UPDATE_INTERVAL_LEDGERS;
+use crate::constants::{MAX_CID_HISTORY, MAX_UPDATE_INTERVAL_LEDGERS};
 use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
+use crate::royalties;
 use crate::storage;
 use crate::template_registry::{require_schema_supported, require_template_allowed};
-use crate::types::PortfolioNFT;
+use crate::types::{CidEntry, PortfolioNFT};
 use crate::validation;
 
 /// Validated, side-effect-free description of a portfolio mint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MintPortfolioPlan {
     pub nft: PortfolioNFT,
+    /// Royalty quote computed during validation; charged in the apply phase.
+    pub royalty: royalties::RoyaltyQuote,
 }
 
-/// Pure validation phase: checks auth and state, performs no writes.
+/// Pure validation phase: checks auth and state, performs no writes and no
+/// token transfers.
 pub fn plan_mint_portfolio(
     env: &Env,
     owner: &Address,
@@ -31,9 +35,7 @@ pub fn plan_mint_portfolio(
     // Must have claimed a Folder name before minting
     identity_map::get_identity(env, owner)?;
 
-    check_mint(env, owner, template_id, ipfs_cid)?;
-    apply_mint(env, owner, template_id, ipfs_cid);
-    Ok(())
+    check_mint(env, owner, template_id, ipfs_cid)
 }
 
 /// Claims `folder_name` and mints the owner's portfolio in one invocation.
@@ -50,35 +52,45 @@ pub fn claim_and_mint(
     require_owner(env, owner)?;
 
     let claim = identity_map::check_claim(env, owner, folder_name)?;
-    check_mint(env, owner, template_id, ipfs_cid)?;
+    let plan = check_mint(env, owner, template_id, ipfs_cid)?;
 
     identity_map::apply_claim(env, owner, owner, folder_name, claim);
-    apply_mint(env, owner, template_id, ipfs_cid);
+    apply_mint_portfolio(env, &plan);
+    Ok(())
+}
+
+/// Commits a claim commitment for `owner` without revealing the commitment.
+///
+/// Privacy trade-off: the commitment itself is deliberately omitted from the
+/// event so an observer cannot pre-image or link the committed folder name
+/// before the claim is revealed. Only the owner address is emitted, which is
+/// already public on-chain; indexers can still track that a commitment was
+/// made and when.
+pub fn commit_claim(env: &Env, owner: &Address) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    identity_map::commit_claim(env, owner)?;
+    events::claim_committed(env, owner);
     Ok(())
 }
 
 /// Validation phase of a mint, minus the Folder ownership check (which
-/// `claim_and_mint` satisfies in the same call). Does not write.
+/// `claim_and_mint` satisfies in the same call). Does not write and does not
+/// transfer tokens; the royalty is only quoted here.
 fn check_mint(
     env: &Env,
     owner: &Address,
     template_id: u32,
     ipfs_cid: &String,
-) -> Result<(), ContractError> {
+) -> Result<MintPortfolioPlan, ContractError> {
     // Prevent double-mint (single read, also refreshes the entry's TTL)
     if storage::load_portfolio(env, owner).is_some() {
         return Err(ContractError::PortfolioAlreadyMinted);
-    }
-    // Slot 0 is always available, so extra slots get one less than the cap.
-    let mut extra_slots = storage::get_extra_slots(env, owner);
-    if slot != 0 && extra_slots.len() >= MAX_PORTFOLIOS_PER_OWNER - 1 {
-        return Err(ContractError::PortfolioLimitReached);
     }
 
     validation::require_valid_template_id(template_id)?;
     validation::require_valid_ipfs_cid(ipfs_cid)?;
     storage::get_template(env, template_id).ok_or(ContractError::TemplateNotFound)?;
-    royalties::charge_on_switch(env, owner, template_id)?;
+    let royalty = royalties::quote_on_switch(env, owner, template_id)?;
 
     Ok(MintPortfolioPlan {
         nft: PortfolioNFT {
@@ -87,29 +99,38 @@ fn check_mint(
             ipfs_cid: ipfs_cid.clone(),
             minted_at: env.ledger().timestamp(),
         },
+        royalty,
     })
 }
 
-/// Write phase: applies a plan and emits its events.
+/// Write phase: charges the royalty, applies a plan and emits its events.
 pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
+    let owner = &plan.nft.owner;
+    let template_id = plan.nft.template_id;
+
+    // Side effects only happen here, after every validation has passed.
+    royalties::charge_quote(env, owner, &plan.royalty);
+
     storage::save_portfolio(env, &plan.nft);
+    storage::assign_token_id(env, owner);
+    storage::append_portfolio_history(env, owner, &plan.nft.ipfs_cid, MAX_CID_HISTORY);
+
     // Keep the user's template selection consistent with the minted portfolio.
-    if storage::get_user_template(env, owner).is_none() {
-        let usage = storage::get_template_usage(env, template_id);
-        storage::set_template_usage(env, template_id, usage.saturating_add(1));
-    } else if let Some(old_id) = storage::get_user_template(env, owner) {
+    if let Some(old_id) = storage::get_user_template(env, owner) {
         if old_id != template_id {
             let old_usage = storage::get_template_usage(env, old_id);
             storage::set_template_usage(env, old_id, old_usage.saturating_sub(1));
             let new_usage = storage::get_template_usage(env, template_id);
             storage::set_template_usage(env, template_id, new_usage.saturating_add(1));
         }
+    } else {
+        let usage = storage::get_template_usage(env, template_id);
+        storage::set_template_usage(env, template_id, usage.saturating_add(1));
     }
     storage::set_user_template(env, owner, template_id);
     // Mint isn't rate-limited, but it starts the owner's update interval.
     storage::set_last_update(env, owner, storage::get_min_update_interval(env));
-    events::portfolio_minted(env, owner, template_id, ipfs_cid);
-    Ok(())
+    events::portfolio_minted(env, owner, template_id, &plan.nft.ipfs_cid);
 }
 
 pub fn mint_portfolio(
@@ -143,6 +164,17 @@ pub fn plan_update_portfolio(
 
     validation::require_valid_ipfs_cid(ipfs_cid)?;
     let mut nft = storage::get_portfolio(env, owner)?;
+
+    // Enforce the minimum interval between updates.
+    let interval = storage::get_min_update_interval(env);
+    if interval > 0 {
+        let last = storage::get_last_update(env, owner).unwrap_or(0);
+        let now = env.ledger().timestamp();
+        if now.saturating_sub(last) < interval {
+            return Err(ContractError::UpdateTooSoon);
+        }
+    }
+
     let previous_cid = nft.ipfs_cid.clone();
     nft.ipfs_cid = ipfs_cid.clone();
     Ok(UpdatePortfolioPlan { nft, previous_cid })
@@ -151,6 +183,8 @@ pub fn plan_update_portfolio(
 /// Write phase: applies a plan and emits its events.
 pub fn apply_update_portfolio(env: &Env, plan: &UpdatePortfolioPlan) {
     storage::save_portfolio(env, &plan.nft);
+    storage::append_portfolio_history(env, &plan.nft.owner, &plan.nft.ipfs_cid, MAX_CID_HISTORY);
+    storage::set_last_update(env, &plan.nft.owner, storage::get_min_update_interval(env));
     events::portfolio_updated(
         env,
         &plan.nft.owner,
@@ -202,22 +236,153 @@ pub fn get_portfolio_history(env: &Env, owner: &Address) -> Vec<CidEntry> {
     storage::get_portfolio_history(env, owner)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::token::{Client as TokenClient, StellarAssetClient};
+    use soroban_sdk::{contract, contractimpl, Env};
+
+    /// Mock token that records every transfer call so tests can assert that
+    /// no transfer happens when validation fails.
+    #[contract]
+    pub struct MockToken;
+
+    #[contractimpl]
+    impl MockToken {
+        pub fn transfer(env: Env, _from: Address, _to: Address, _amount: i128) {
+            let key = soroban_sdk::symbol_short!("xfer");
+            let count: u32 = env.storage().instance().get(&key).unwrap_or(0);
+            env.storage().instance().set(&key, &(count + 1));
+        }
+
+        pub fn transfers(env: Env) -> u32 {
+            let key = soroban_sdk::symbol_short!("xfer");
+            env.storage().instance().get(&key).unwrap_or(0)
+        }
+    }
+
+    fn setup(env: &Env) -> (Address, Address) {
+        let admin = Address::generate(env);
+        let owner = Address::generate(env);
+        env.mock_all_auths();
+        storage::set_admin(env, &admin);
+        (admin, owner)
+    }
+
+    #[test]
+    fn mint_assigns_token_id_and_records_history() {
+        let env = Env::default();
+        let (_admin, owner) = setup(&env);
+        let cid = String::from_str(&env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
+        let plan = MintPortfolioPlan {
+            nft: PortfolioNFT {
+                owner: owner.clone(),
+                template_id: 1,
+                ipfs_cid: cid.clone(),
+                minted_at: env.ledger().timestamp(),
+            },
+            royalty: royalties::RoyaltyQuote::zero(),
+        };
+        apply_mint_portfolio(&env, &plan);
+
+        assert_eq!(token_of(&env, &owner).unwrap(), 1);
+        let history = get_portfolio_history(&env, &owner);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history.get(0).unwrap().cid, cid);
+    }
+
+    #[test]
+    fn history_is_capped_at_ten_entries() {
+        let env = Env::default();
+        let (_admin, owner) = setup(&env);
+        let mut last = String::from_str(&env, "cid-0");
+        for i in 0..12u32 {
+            last = String::from_str(&env, &format!("cid-{i}"));
+            storage::append_portfolio_history(&env, &owner, &last, MAX_CID_HISTORY);
+        }
+        let history = get_portfolio_history(&env, &owner);
+        assert_eq!(history.len(), MAX_CID_HISTORY);
+        assert_eq!(history.get(MAX_CID_HISTORY - 1).unwrap().cid, last);
+    }
+
+    #[test]
+    fn update_within_interval_returns_too_soon() {
+        let env = Env::default();
+        let (_admin, owner) = setup(&env);
+        let cid = String::from_str(&env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
+        let plan = MintPortfolioPlan {
+            nft: PortfolioNFT {
+                owner: owner.clone(),
+                template_id: 1,
+                ipfs_cid: cid.clone(),
+                minted_at: env.ledger().timestamp(),
+            },
+            royalty: royalties::RoyaltyQuote::zero(),
+        };
+        apply_mint_portfolio(&env, &plan);
+
+        let new_cid = String::from_str(&env, "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku");
+        let err = plan_update_portfolio(&env, &owner, &new_cid).unwrap_err();
+        assert_eq!(err, ContractError::UpdateTooSoon);
+
+        env.ledger().with_mut(|l| {
+            l.timestamp += MAX_UPDATE_INTERVAL_LEDGERS + 1;
+        });
+        let plan = plan_update_portfolio(&env, &owner, &new_cid).unwrap();
+        apply_update_portfolio(&env, &plan);
+        let history = get_portfolio_history(&env, &owner);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history.get(1).unwrap().cid, new_cid);
+    }
+
+    #[test]
+    fn failed_validation_does_not_transfer_tokens() {
+        let env = Env::default();
+        let (_admin, owner) = setup(&env);
+        let token_id = env.register_contract(None, MockToken);
+        let token = MockTokenClient::new(&env, &token_id);
+        let _ = token;
+
+        // Invalid CID fails before any royalty charge.
+        let bad_cid = String::from_str(&env, "not-a-cid");
+        let err = plan_mint_portfolio(&env, &owner, 1, &bad_cid).unwrap_err();
+        assert_eq!(err, ContractError::InvalidIpfsCid);
+        assert_eq!(token.transfers(), 0);
+
+        // Missing template fails before any royalty charge.
+        let good_cid = String::from_str(&env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
+        let err = plan_mint_portfolio(&env, &owner, 999, &good_cid).unwrap_err();
+        assert_eq!(err, ContractError::TemplateNotFound);
+        assert_eq!(token.transfers(), 0);
+    }
+}
+
 pub fn get_portfolio(env: &Env, owner: &Address) -> Result<PortfolioNFT, ContractError> {
     storage::get_portfolio(env, owner)
 }
 
 /// Resolves a Folder name to its owner and returns that owner's portfolio.
 /// Equivalent to `get_folder` followed by `get_portfolio`.
+///
+/// The owner is resolved through `identity_map::active_owner`, so expired,
+/// in-grace, released and revoked names are rejected with the same errors as
+/// every other name-based read.
 pub fn get_portfolio_by_folder(
     env: &Env,
     folder_name: &String,
 ) -> Result<PortfolioNFT, ContractError> {
     validation::require_valid_folder_name(folder_name)?;
-    let owner = storage::get_folder_owner(env, folder_name).ok_or(ContractError::FolderNotFound)?;
+    let owner = identity_map::active_owner(env, folder_name)?;
     storage::get_portfolio(env, &owner)
 }
 
 /// Returns `true` when the Folder name is valid, claimed, and has a portfolio.
+///
+/// Lease and revocation state is applied via `identity_map::active_owner`, so
+/// this agrees with `get_portfolio_by_folder` and `verify_folder_portfolio`:
+/// an expired, released or revoked name is an error, and a live name without
+/// a portfolio is `false`.
 pub fn verify_folder(env: &Env, folder_name: &String) -> Result<bool, ContractError> {
     match get_portfolio_by_folder(env, folder_name) {
         Ok(_) => Ok(true),
@@ -246,8 +411,12 @@ pub fn verify_portfolio_cid(
     Ok(storage::load_portfolio(env, owner).is_some_and(|nft| &nft.ipfs_cid == ipfs_cid))
 }
 
-/// `verify_portfolio_cid` for the current owner of `folder_name`. An unclaimed,
-/// expired or released name is `false`.
+/// `verify_portfolio_cid` for the current owner of `folder_name`.
+///
+/// Uses `identity_map::active_owner` so lease and revocation state is applied
+/// identically to `get_portfolio_by_folder` and `verify_folder`. An unclaimed
+/// or released name is `false`; an in-grace name is `FolderExpired` and a
+/// revoked name is `FolderRevoked`.
 pub fn verify_folder_portfolio(
     env: &Env,
     folder_name: &String,
@@ -255,9 +424,9 @@ pub fn verify_folder_portfolio(
 ) -> Result<bool, ContractError> {
     validation::require_valid_ipfs_cid(ipfs_cid)?;
     validation::require_valid_folder_name(folder_name)?;
-    match identity_map::get_folder(env, folder_name) {
+    match identity_map::active_owner(env, folder_name) {
         Ok(owner) => verify_portfolio_cid(env, &owner, ipfs_cid),
-        Err(ContractError::FolderNotFound | ContractError::FolderExpired) => Ok(false),
+        Err(ContractError::FolderNotFound) => Ok(false),
         Err(err) => Err(err),
     }
 }

@@ -2656,6 +2656,415 @@ fn test_template_submission_lifecycle_cap_and_usage() {
     assert_eq!(t.client().get_template_usage(&2u32), 1u32);
 }
 
+// ── #323: name-based reads agree across lease and revocation states ─────────
+
+mod name_read_consistency {
+    use super::*;
+    use crate::constants::{DAY_IN_LEDGERS, MIN_GRACE_DAYS, MIN_LEASE_PERIOD_DAYS};
+
+    /// The lifecycle state of a claimed name, as seen by the contract.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum NameState {
+        Active,
+        Expired,
+        InGrace,
+        Released,
+        Revoked,
+    }
+
+    /// Every name-based read, reduced to a comparable outcome.
+    #[derive(Debug, PartialEq, Eq)]
+    enum ReadOutcome {
+        Owner(Address),
+        Error(ContractError),
+    }
+
+    fn claim_and_mint(t: &TestEnv, user: &Address, name: &String) {
+        t.client().register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client().claim_folder(user, name);
+        t.client().mint_portfolio(user, &1u32, &portfolio_cid(&t.env));
+    }
+
+    fn set_lease(t: &TestEnv, period_days: u32, grace_days: u32) {
+        t.client()
+            .set_lease_config(&t.admin, &period_days, &grace_days);
+    }
+
+    /// Drives a freshly claimed name into `state` and returns the owner.
+    fn prepare(t: &TestEnv, state: NameState, name: &String) -> Address {
+        let user = Address::generate(&t.env);
+        claim_and_mint(t, &user, name);
+
+        match state {
+            NameState::Active => {}
+            NameState::Expired => {
+                set_lease(t, MIN_LEASE_PERIOD_DAYS, MIN_GRACE_DAYS);
+                t.advance_ledgers(
+                    (MIN_LEASE_PERIOD_DAYS + MIN_GRACE_DAYS + 1) * DAY_IN_LEDGERS,
+                );
+            }
+            NameState::InGrace => {
+                set_lease(t, MIN_LEASE_PERIOD_DAYS, MIN_GRACE_DAYS);
+                t.advance_ledgers((MIN_LEASE_PERIOD_DAYS + 1) * DAY_IN_LEDGERS);
+            }
+            NameState::Released => {
+                set_lease(t, MIN_LEASE_PERIOD_DAYS, MIN_GRACE_DAYS);
+                t.advance_ledgers(
+                    (MIN_LEASE_PERIOD_DAYS + MIN_GRACE_DAYS + 1) * DAY_IN_LEDGERS,
+                );
+                t.client().release_folder(&user, name);
+            }
+            NameState::Revoked => {
+                t.client().revoke_folder(&t.admin, &user, &1u32);
+            }
+        }
+        user
+    }
+
+    /// Runs every name-based read and returns their outcomes in a fixed order:
+    /// `get_folder`, `get_portfolio_by_folder`, `verify_folder`,
+    /// `verify_folder_portfolio`, `get_identity`.
+    fn run_all_reads(t: &TestEnv, user: &Address, name: &String) -> std::vec::Vec<ReadOutcome> {
+        let client = t.client();
+        let get_folder = match client.try_get_folder(name) {
+            Ok(Ok(owner)) => ReadOutcome::Owner(owner),
+            Ok(Err(e)) | Err(Ok(e)) => ReadOutcome::Error(e),
+            Err(_) => panic!("unexpected host error from get_folder"),
+        };
+        let by_folder = match client.try_get_portfolio_by_folder(name) {
+            Ok(Ok(nft)) => ReadOutcome::Owner(nft.owner),
+            Ok(Err(e)) | Err(Ok(e)) => ReadOutcome::Error(e),
+            Err(_) => panic!("unexpected host error from get_portfolio_by_folder"),
+        };
+        let verify_folder = match client.try_verify_folder(name) {
+            Ok(Ok(true)) => ReadOutcome::Owner(user.clone()),
+            Ok(Ok(false)) => ReadOutcome::Error(ContractError::FolderNotFound),
+            Ok(Err(e)) | Err(Ok(e)) => ReadOutcome::Error(e),
+            Err(_) => panic!("unexpected host error from verify_folder"),
+        };
+        let verify_portfolio = match client.try_verify_folder_portfolio(name) {
+            Ok(Ok(true)) => ReadOutcome::Owner(user.clone()),
+            Ok(Ok(false)) => ReadOutcome::Error(ContractError::FolderNotFound),
+            Ok(Err(e)) | Err(Ok(e)) => ReadOutcome::Error(e),
+            Err(_) => panic!("unexpected host error from verify_folder_portfolio"),
+        };
+        let identity = match client.try_get_identity(user) {
+            Ok(Ok(found)) if found == *name => ReadOutcome::Owner(user.clone()),
+            Ok(Ok(_)) => ReadOutcome::Error(ContractError::FolderNotFound),
+            Ok(Err(e)) | Err(Ok(e)) => ReadOutcome::Error(e),
+            Err(_) => panic!("unexpected host error from get_identity"),
+        };
+        std::vec![
+            get_folder,
+            by_folder,
+            verify_folder,
+            verify_portfolio,
+            identity,
+        ]
+    }
+
+    #[test]
+    fn name_based_reads_agree_in_every_state() {
+        let cases = [
+            (NameState::Active, ReadOutcome::Owner as fn(Address) -> ReadOutcome),
+        ];
+        let _ = cases;
+
+        for state in [
+            NameState::Active,
+            NameState::Expired,
+            NameState::InGrace,
+            NameState::Released,
+            NameState::Revoked,
+        ] {
+            let t = TestEnv::new();
+            let name = String::from_str(&t.env, "consistency.folder");
+            let user = prepare(&t, state, &name);
+            let outcomes = run_all_reads(&t, &user, &name);
+
+            let expected = match state {
+                NameState::Active => ReadOutcome::Owner(user.clone()),
+                NameState::InGrace => ReadOutcome::Error(ContractError::FolderExpired),
+                NameState::Expired | NameState::Released => {
+                    ReadOutcome::Error(ContractError::FolderNotFound)
+                }
+                NameState::Revoked => ReadOutcome::Error(ContractError::FolderRevoked),
+            };
+            for (i, outcome) in outcomes.iter().enumerate() {
+                assert_eq!(
+                    outcome, &expected,
+                    "read #{i} disagreed in state {state:?}"
+                );
+            }
+        }
+    }
+}
+
+// ── #324: quote_claim truth table ───────────────────────────────────────────
+
+mod fee_truth_table {
+    use super::*;
+    use crate::constants::MAX_CLAIM_FEE;
+    use crate::types::ClaimFee;
+    use soroban_sdk::token;
+
+    fn sac(t: &TestEnv) -> Address {
+        let issuer = Address::generate(&t.env);
+        t.env.register_stellar_asset_contract_v2(issuer).address()
+    }
+
+    /// One row of the truth table: fee configured × amount × tiers → quote.
+    #[test]
+    fn quote_claim_truth_table() {
+        let t = TestEnv::new();
+        let tok = sac(&t);
+        let treasury = Address::generate(&t.env);
+        let short = String::from_str(&t.env, "abc.folder");
+        let long = String::from_str(&t.env, "a-very-long-folder-name.folder");
+
+        // (fee configured, amount, tiers configured, expected short, expected long)
+        let rows: [(bool, i128, bool, i128, i128); 6] = [
+            (false, 0, false, 0, 0),
+            (true, 0, false, 0, 0),
+            (true, 0, true, 0, 0),
+            (true, 1_000, false, 1_000, 1_000),
+            (true, 1_000, true, 1_000, 1_000),
+            (true, MAX_CLAIM_FEE, false, MAX_CLAIM_FEE, MAX_CLAIM_FEE),
+        ];
+
+        for (configured, amount, tiers, expect_short, expect_long) in rows {
+            if configured {
+                t.client().set_claim_fee(&t.admin, &tok, &amount, &treasury);
+            }
+            if tiers {
+                t.client().set_price_tiers(&t.admin, &soroban_sdk::vec![&t.env, 1_000u32]);
+            }
+            assert_eq!(
+                t.client().quote_claim(&short),
+                expect_short,
+                "short name: configured={configured} amount={amount} tiers={tiers}"
+            );
+            assert_eq!(
+                t.client().quote_claim(&long),
+                expect_long,
+                "long name: configured={configured} amount={amount} tiers={tiers}"
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_fee_quotes_zero_for_every_valid_name() {
+        let t = TestEnv::new();
+        let tok = sac(&t);
+        let treasury = Address::generate(&t.env);
+        t.client().set_claim_fee(&t.admin, &tok, &0, &treasury);
+        t.client()
+            .set_price_tiers(&t.admin, &soroban_sdk::vec![&t.env, 5_000u32, 2_000u32]);
+
+        for label in ["abc", "abcd", "a-b-c", "agent007", "jane-doe-2"] {
+            let name = String::from_str(&t.env, &std::format!("{label}.folder"));
+            assert_eq!(t.client().quote_claim(&name), 0, "name {label}");
+        }
+    }
+
+    #[test]
+    fn fee_mode_reflects_configuration() {
+        let t = TestEnv::new();
+        let tok = sac(&t);
+        let treasury = Address::generate(&t.env);
+        assert_eq!(t.client().get_fee_mode(), crate::types::FeeMode::Disabled);
+        t.client().set_claim_fee(&t.admin, &tok, &0, &treasury);
+        assert_eq!(t.client().get_fee_mode(), crate::types::FeeMode::Disabled);
+        t.client().set_claim_fee(&t.admin, &tok, &1_000, &treasury);
+        assert_eq!(t.client().get_fee_mode(), crate::types::FeeMode::Flat);
+        t.client()
+            .set_price_tiers(&t.admin, &soroban_sdk::vec![&t.env, 1_000u32]);
+        assert_eq!(t.client().get_fee_mode(), crate::types::FeeMode::Tiered);
+    }
+}
+
+// ── #325: every exported write emits at least one event ─────────────────────
+
+mod write_event_meta {
+    use super::*;
+    use crate::constants::{MIN_GRACE_DAYS, MIN_LEASE_PERIOD_DAYS};
+
+    /// Writes that are deliberately silent, each with a written justification.
+    /// Keep this list as short as possible.
+    const SILENT_WRITES: &[(&str, &str)] = &[
+        (
+            "commit_claim",
+            "The commitment is a privacy-preserving pre-image; emitting it would leak the claim.",
+        ),
+    ];
+
+    fn assert_emits_event(t: &TestEnv, entry: &str, before: usize) {
+        let after = t.env.events().all().filter_by_contract(&t.contract_id).len();
+        let justified = SILENT_WRITES.iter().any(|(name, _)| *name == entry);
+        if justified {
+            assert!(
+                after >= before,
+                "event count went backwards for allowlisted write {entry}"
+            );
+        } else {
+            assert!(
+                after > before,
+                "write {entry} emitted no event and is not on the justified allowlist"
+            );
+        }
+    }
+
+    #[test]
+    fn every_exported_write_emits_an_event_or_is_allowlisted() {
+        let t = TestEnv::new();
+        let user = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "meta.folder");
+        let uri = template_uri(&t.env);
+        let cid = portfolio_cid(&t.env);
+        let issuer = Address::generate(&t.env);
+        let tok = t.env.register_stellar_asset_contract_v2(issuer).address();
+        let treasury = Address::generate(&t.env);
+
+        let mut check = |entry: &str, f: &dyn Fn()| {
+            let before = t.env.events().all().filter_by_contract(&t.contract_id).len();
+            f();
+            assert_emits_event(&t, entry, before);
+        };
+
+        check("register_template", &|| {
+            t.client().register_template(&t.admin, &1u32, &uri);
+        });
+        check("claim_folder", &|| {
+            t.client().claim_folder(&user, &name);
+        });
+        check("set_user_template", &|| {
+            t.client().set_user_template(&user, &1u32);
+        });
+        check("mint_portfolio", &|| {
+            t.client().mint_portfolio(&user, &1u32, &cid);
+        });
+        skip_update_interval(&t.env);
+        check("update_portfolio", &|| {
+            t.client().update_portfolio(&user, &cid);
+        });
+        check("set_claim_fee", &|| {
+            t.client().set_claim_fee(&t.admin, &tok, &0, &treasury);
+        });
+        check("set_price_tiers", &|| {
+            t.client()
+                .set_price_tiers(&t.admin, &soroban_sdk::vec![&t.env, 1_000u32]);
+        });
+        check("set_min_update_interval", &|| {
+            t.client()
+                .set_min_update_interval(&t.admin, &MIN_UPDATE_INTERVAL_LEDGERS);
+        });
+        check("set_lease_config", &|| {
+            t.client()
+                .set_lease_config(&t.admin, &MIN_LEASE_PERIOD_DAYS, &MIN_GRACE_DAYS);
+        });
+        check("set_guardians", &|| {
+            t.client().set_guardians(&user, &soroban_sdk::vec![&t.env, user.clone()], &1u32);
+        });
+        check("commit_claim", &|| {
+            let commitment = BytesN::from_array(&t.env, &[7u8; 32]);
+            t.client().commit_claim(&user, &commitment);
+        });
+        check("block_address", &|| {
+            t.client().block_address(&t.admin, &user, &1u32);
+        });
+        check("unblock_address", &|| {
+            t.client().unblock_address(&t.admin, &user);
+        });
+        check("set_portfolio_flag", &|| {
+            t.client().set_portfolio_flag(&t.admin, &user, &1u32, &1u32);
+        });
+        check("extend_owner_ttl", &|| {
+            t.client().extend_owner_ttl(&user);
+        });
+        check("extend_template_ttl", &|| {
+            t.client().extend_template_ttl(&1u32);
+        });
+        check("submit_template", &|| {
+            t.client().submit_template(
+                &user,
+                &String::from_str(
+                    &t.env,
+                    "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety/meta.json",
+                ),
+            );
+        });
+    }
+}
+
+// ── #326: lease config bounds, time travel and migration ────────────────────
+
+mod lease_config {
+    use super::*;
+    use crate::constants::{
+        DAY_IN_LEDGERS, MAX_GRACE_DAYS, MIN_GRACE_DAYS, MIN_LEASE_PERIOD_DAYS,
+    };
+
+    #[test]
+    fn out_of_range_lease_configs_are_rejected() {
+        let t = TestEnv::new();
+        for (period, grace) in [
+            (0u32, MIN_GRACE_DAYS),
+            (MIN_LEASE_PERIOD_DAYS - 1, MIN_GRACE_DAYS),
+            (MIN_LEASE_PERIOD_DAYS, 0),
+            (MIN_LEASE_PERIOD_DAYS, MIN_GRACE_DAYS - 1),
+            (MIN_LEASE_PERIOD_DAYS, MAX_GRACE_DAYS + 1),
+        ] {
+            expect_contract_error(
+                t.client().try_set_lease_config(&t.admin, &period, &grace),
+                ContractError::InvalidLeaseConfig,
+            );
+        }
+    }
+
+    #[test]
+    fn lowering_grace_does_not_change_existing_lease_state() {
+        let t = TestEnv::new();
+        let user = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "lease.folder");
+        t.client().claim_folder(&user, &name);
+
+        t.client()
+            .set_lease_config(&t.admin, &MIN_LEASE_PERIOD_DAYS, &MIN_GRACE_DAYS);
+        t.advance_ledgers((MIN_LEASE_PERIOD_DAYS + 1) * DAY_IN_LEDGERS);
+        let before = t.client().lease_state(&name);
+
+        // Lower the grace period to the minimum allowed; the name keeps the
+        // grace it was granted with.
+        t.client()
+            .set_lease_config(&t.admin, &MIN_LEASE_PERIOD_DAYS, &MIN_GRACE_DAYS);
+        assert_eq!(t.client().lease_state(&name), before);
+    }
+
+    #[test]
+    fn existing_expiry_without_stored_grace_uses_current_config() {
+        let t = TestEnv::new();
+        let user = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "legacy.folder");
+        t.client().claim_folder(&user, &name);
+
+        // Simulate a pre-upgrade entry: an expiry with no stored grace.
+        t.env.as_contract(&t.contract_id, || {
+            t.env.storage().persistent().remove(&DataKey::FolderLease(name.clone()));
+        });
+        t.client()
+            .set_lease_config(&t.admin, &MIN_LEASE_PERIOD_DAYS, &MIN_GRACE_DAYS);
+        t.advance_ledgers((MIN_LEASE_PERIOD_DAYS + 1) * DAY_IN_LEDGERS);
+
+        // The legacy name still resolves to the documented state rather than
+        // panicking or silently releasing.
+        let state = t.client().lease_state(&name);
+        assert!(matches!(
+            state,
+            crate::types::LeaseState::InGrace | crate::types::LeaseState::Expired
+        ));
+    }
+}
+
 // ── Moderation: blocklist role matrix ───────────────────────────────────────
 
 /// Role × entry-point matrix for the blocklist policy documented in

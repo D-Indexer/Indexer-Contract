@@ -46,6 +46,7 @@ pub fn set_guardians(
             threshold,
         },
     );
+    events::guard_set(env, owner, guardians, threshold);
     Ok(())
 }
 
@@ -138,7 +139,7 @@ pub fn execute_recovery(env: &Env, owner: &Address) -> Result<Address, ContractE
     // The target may have been blocked after the recovery was initiated.
     require_not_blocked(env, &[&recovery.new_owner])?;
 
-    storage::rekey_identity(env, owner, &recovery.new_owner);
+    storage::rekey_identity(env, &folder_name, owner, &recovery.new_owner);
     events::recovery_executed(env, owner, &recovery.new_owner, &folder_name);
     Ok(recovery.new_owner)
 }

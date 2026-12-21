@@ -110,10 +110,249 @@ pub enum ContractError {
     /// The admin change timelock has not elapsed.
     /// User message: That admin change is not ready yet.
     AdminChangeNotReady = 35,
+    /// The Folder has been revoked by an admin.
+    /// User message: That Folder has been revoked.
+    FolderRevoked = 36,
+    /// The configured admin quorum is below the minimum allowed.
+    /// User message: The admin quorum setting is too low.
+    AdminQuorumTooLow = 37,
+    /// The caller has already approved this request.
+    /// User message: You have already approved this request.
+    AlreadyApproved = 38,
+    /// The IPFS CID does not start with the expected prefix.
+    /// User message: The portfolio content ID does not start with the expected prefix.
+    CidBadPrefix = 39,
+    /// The revealed value does not match the stored commitment.
+    /// User message: The revealed value does not match what was committed.
+    CommitmentMismatch = 40,
+    /// No commitment exists for the given key.
+    /// User message: We could not find that commitment.
+    CommitmentNotFound = 41,
+    /// The Folder name contains characters that are not allowed.
+    /// User message: Folder names may only use a-z, 0-9 and hyphens.
+    FolderNameBadChars = 42,
+    /// The Folder name contains a hyphen in a disallowed position.
+    /// User message: Folder names cannot start or end with a hyphen.
+    FolderNameBadHyphen = 43,
+    /// The Folder name exceeds the maximum length.
+    /// User message: That Folder name is too long.
+    FolderNameTooLong = 44,
+    /// The Folder name is shorter than the minimum length.
+    /// User message: That Folder name is too short.
+    FolderNameTooShort = 45,
+    /// The requested batch size is outside the supported range.
+    /// User message: That batch size is not valid.
+    InvalidBatchSize = 46,
+    /// The contract configuration is invalid.
+    /// User message: The contract configuration is not valid.
+    InvalidConfig = 47,
+    /// The guardian set configuration is invalid.
+    /// User message: The guardian configuration is not valid.
+    InvalidGuardians = 48,
+    /// The price is negative, zero where not allowed, or above its cap.
+    /// User message: That price is not valid.
+    InvalidPrice = 49,
+    /// The reason code is not recognized.
+    /// User message: That reason code is not valid.
+    InvalidReasonCode = 50,
+    /// The record key is malformed or not allowed.
+    /// User message: That record key is not valid.
+    InvalidRecordKey = 51,
+    /// The record value is malformed or not allowed.
+    /// User message: That record value is not valid.
+    InvalidRecordValue = 52,
+    /// The royalty shares do not sum to the required total.
+    /// User message: The royalty shares are not valid.
+    InvalidRoyaltyShare = 53,
+    /// The caller is not a guardian.
+    /// User message: You are not a guardian.
+    NotGuardian = 54,
+    /// The owner has reached the maximum number of portfolios.
+    /// User message: You have reached the portfolio limit.
+    PortfolioLimitReached = 55,
+    /// The maximum number of records has been reached.
+    /// User message: The record limit has been reached.
+    RecordLimitReached = 56,
+    /// No record exists for the given key.
+    /// User message: We could not find that record.
+    RecordNotFound = 57,
+    /// A recovery is already in progress.
+    /// User message: A recovery is already in progress.
+    RecoveryInProgress = 58,
+    /// No recovery exists for the given request.
+    /// User message: We could not find that recovery.
+    RecoveryNotFound = 59,
+    /// The recovery is not ready to be executed yet.
+    /// User message: That recovery is not ready yet.
+    RecoveryNotReady = 60,
+    /// The reveal was attempted before the reveal window opened.
+    /// User message: It is too early to reveal that value.
+    RevealTooEarly = 61,
+    /// No token exists for the given ID.
+    /// User message: We could not find that token.
+    TokenNotFound = 62,
+    /// The contract treasury address has not been set.
+    /// User message: The treasury has not been set yet.
+    TreasuryNotSet = 63,
+    /// The reveal window has closed; the commitment can no longer be revealed.
+    /// User message: The reveal window has closed.
+    RevealWindowClosed = 64,
     /// The recovery has supermajority guardian approval and cannot be cancelled by the owner key.
     /// User message: This recovery has enough guardian approvals and cannot be cancelled.
-    RecoveryNotCancellable = 36,
+    RecoveryNotCancellable = 65,
     /// The recovery escalation cooldown has not elapsed yet.
     /// User message: The recovery cooldown has not elapsed yet. Please try again later.
-    RecoveryCooldownActive = 37,
+    RecoveryCooldownActive = 66,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContractError;
+
+    /// Checked-in table of every variant name and its ABI code.
+    /// Codes are append-only: never renumber or reuse an existing code.
+    const EXPECTED: &[(&str, u32)] = &[
+        ("AlreadyInitialized", 1),
+        ("NotInitialized", 2),
+        ("FolderNameTaken", 3),
+        ("FolderNotFound", 4),
+        ("PortfolioNotFound", 5),
+        ("TemplateNotFound", 6),
+        ("Unauthorized", 7),
+        ("InvalidCID", 8),
+        ("InvalidFolderName", 9),
+        ("AdminAlreadyExists", 10),
+        ("AdminNotFound", 11),
+        ("CannotRemoveLastAdmin", 12),
+        ("PortfolioAlreadyMinted", 13),
+        ("InvalidMetadataURI", 14),
+        ("TemplateAlreadyExists", 15),
+        ("FolderAlreadyClaimed", 16),
+        ("InvalidTemplateID", 17),
+        ("TemplateLimitReached", 18),
+        ("TooManyAdmins", 19),
+        ("InvalidAmount", 20),
+        ("InsufficientBalance", 21),
+        ("AddressBlocked", 22),
+        ("CannotBlockAdmin", 23),
+        ("InvalidPortfolioFlag", 24),
+        ("SubmissionNotFound", 25),
+        ("SubmissionQueueFull", 26),
+        ("InvalidLeaseConfig", 27),
+        ("InvalidRenewal", 28),
+        ("LeasesDisabled", 29),
+        ("InvalidPriceTiers", 30),
+        ("InvalidFee", 31),
+        ("FolderExpired", 32),
+        ("AdminChangeQueueFull", 33),
+        ("AdminChangeNotFound", 34),
+        ("AdminChangeNotReady", 35),
+        ("FolderRevoked", 36),
+        ("AdminQuorumTooLow", 37),
+        ("AlreadyApproved", 38),
+        ("CidBadPrefix", 39),
+        ("CommitmentMismatch", 40),
+        ("CommitmentNotFound", 41),
+        ("FolderNameBadChars", 42),
+        ("FolderNameBadHyphen", 43),
+        ("FolderNameTooLong", 44),
+        ("FolderNameTooShort", 45),
+        ("InvalidBatchSize", 46),
+        ("InvalidConfig", 47),
+        ("InvalidGuardians", 48),
+        ("InvalidPrice", 49),
+        ("InvalidReasonCode", 50),
+        ("InvalidRecordKey", 51),
+        ("InvalidRecordValue", 52),
+        ("InvalidRoyaltyShare", 53),
+        ("NotGuardian", 54),
+        ("PortfolioLimitReached", 55),
+        ("RecordLimitReached", 56),
+        ("RecordNotFound", 57),
+        ("RecoveryInProgress", 58),
+        ("RecoveryNotFound", 59),
+        ("RecoveryNotReady", 60),
+        ("RevealTooEarly", 61),
+        ("TokenNotFound", 62),
+        ("TreasuryNotSet", 63),
+        ("RevealWindowClosed", 64),
+        ("RecoveryNotCancellable", 65),
+        ("RecoveryCooldownActive", 66),
+    ];
+
+    #[test]
+    fn error_codes_match_checked_in_table() {
+        for (name, code) in EXPECTED {
+            let variant = match *name {
+                "AlreadyInitialized" => ContractError::AlreadyInitialized,
+                "NotInitialized" => ContractError::NotInitialized,
+                "FolderNameTaken" => ContractError::FolderNameTaken,
+                "FolderNotFound" => ContractError::FolderNotFound,
+                "PortfolioNotFound" => ContractError::PortfolioNotFound,
+                "TemplateNotFound" => ContractError::TemplateNotFound,
+                "Unauthorized" => ContractError::Unauthorized,
+                "InvalidCID" => ContractError::InvalidCID,
+                "InvalidFolderName" => ContractError::InvalidFolderName,
+                "AdminAlreadyExists" => ContractError::AdminAlreadyExists,
+                "AdminNotFound" => ContractError::AdminNotFound,
+                "CannotRemoveLastAdmin" => ContractError::CannotRemoveLastAdmin,
+                "PortfolioAlreadyMinted" => ContractError::PortfolioAlreadyMinted,
+                "InvalidMetadataURI" => ContractError::InvalidMetadataURI,
+                "TemplateAlreadyExists" => ContractError::TemplateAlreadyExists,
+                "FolderAlreadyClaimed" => ContractError::FolderAlreadyClaimed,
+                "InvalidTemplateID" => ContractError::InvalidTemplateID,
+                "TemplateLimitReached" => ContractError::TemplateLimitReached,
+                "TooManyAdmins" => ContractError::TooManyAdmins,
+                "InvalidAmount" => ContractError::InvalidAmount,
+                "InsufficientBalance" => ContractError::InsufficientBalance,
+                "AddressBlocked" => ContractError::AddressBlocked,
+                "CannotBlockAdmin" => ContractError::CannotBlockAdmin,
+                "InvalidPortfolioFlag" => ContractError::InvalidPortfolioFlag,
+                "SubmissionNotFound" => ContractError::SubmissionNotFound,
+                "SubmissionQueueFull" => ContractError::SubmissionQueueFull,
+                "InvalidLeaseConfig" => ContractError::InvalidLeaseConfig,
+                "InvalidRenewal" => ContractError::InvalidRenewal,
+                "LeasesDisabled" => ContractError::LeasesDisabled,
+                "InvalidPriceTiers" => ContractError::InvalidPriceTiers,
+                "InvalidFee" => ContractError::InvalidFee,
+                "FolderExpired" => ContractError::FolderExpired,
+                "AdminChangeQueueFull" => ContractError::AdminChangeQueueFull,
+                "AdminChangeNotFound" => ContractError::AdminChangeNotFound,
+                "AdminChangeNotReady" => ContractError::AdminChangeNotReady,
+                "FolderRevoked" => ContractError::FolderRevoked,
+                "AdminQuorumTooLow" => ContractError::AdminQuorumTooLow,
+                "AlreadyApproved" => ContractError::AlreadyApproved,
+                "CidBadPrefix" => ContractError::CidBadPrefix,
+                "CommitmentMismatch" => ContractError::CommitmentMismatch,
+                "CommitmentNotFound" => ContractError::CommitmentNotFound,
+                "FolderNameBadChars" => ContractError::FolderNameBadChars,
+                "FolderNameBadHyphen" => ContractError::FolderNameBadHyphen,
+                "FolderNameTooLong" => ContractError::FolderNameTooLong,
+                "FolderNameTooShort" => ContractError::FolderNameTooShort,
+                "InvalidBatchSize" => ContractError::InvalidBatchSize,
+                "InvalidConfig" => ContractError::InvalidConfig,
+                "InvalidGuardians" => ContractError::InvalidGuardians,
+                "InvalidPrice" => ContractError::InvalidPrice,
+                "InvalidReasonCode" => ContractError::InvalidReasonCode,
+                "InvalidRecordKey" => ContractError::InvalidRecordKey,
+                "InvalidRecordValue" => ContractError::InvalidRecordValue,
+                "InvalidRoyaltyShare" => ContractError::InvalidRoyaltyShare,
+                "NotGuardian" => ContractError::NotGuardian,
+                "PortfolioLimitReached" => ContractError::PortfolioLimitReached,
+                "RecordLimitReached" => ContractError::RecordLimitReached,
+                "RecordNotFound" => ContractError::RecordNotFound,
+                "RecoveryInProgress" => ContractError::RecoveryInProgress,
+                "RecoveryNotFound" => ContractError::RecoveryNotFound,
+                "RecoveryNotReady" => ContractError::RecoveryNotReady,
+                "RevealTooEarly" => ContractError::RevealTooEarly,
+                "TokenNotFound" => ContractError::TokenNotFound,
+                "TreasuryNotSet" => ContractError::TreasuryNotSet,
+                "RevealWindowClosed" => ContractError::RevealWindowClosed,
+                "RecoveryNotCancellable" => ContractError::RecoveryNotCancellable,
+                "RecoveryCooldownActive" => ContractError::RecoveryCooldownActive,
+                other => panic!("unknown variant in table: {other}"),
+            };
+            assert_eq!(variant as u32, *code, "code mismatch for {name}");
+        }
+    }
 }
