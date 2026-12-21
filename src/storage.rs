@@ -840,6 +840,141 @@ pub fn remove_folder(env: &Env, folder_name: &String, owner: &Address) {
         .remove(&DataKey::FolderLease(folder_name.clone()));
 }
 
+// ── Royalty balances (pull-based payouts) ──────────────────────────────────
+
+/// Accrued royalty balance for `(designer, token)`. Read-only getter: does
+/// not extend the TTL.
+pub fn get_royalty_balance(env: &Env, designer: &Address, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::RoyaltyBalance(designer.clone(), token.clone()))
+        .unwrap_or(0)
+}
+
+/// Overwrites the accrued royalty balance for `(designer, token)`. A zero
+/// balance removes the entry so the ledger does not keep empty keys.
+pub fn set_royalty_balance(env: &Env, designer: &Address, token: &Address, amount: i128) {
+    let key = DataKey::RoyaltyBalance(designer.clone(), token.clone());
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Adds `amount` to the accrued royalty balance for `(designer, token)` and
+/// returns the new balance. Callers must keep `Liabilities(token)` in sync in
+/// the same invocation (see `add_liability`) so the two never diverge.
+pub fn add_royalty_balance(
+    env: &Env,
+    designer: &Address,
+    token: &Address,
+    amount: i128,
+) -> i128 {
+    let new_balance = get_royalty_balance(env, designer, token) + amount;
+    set_royalty_balance(env, designer, token, new_balance);
+    new_balance
+}
+
+// ── Liabilities (sum of claimable balances per token) ──────────────────────
+
+/// Total claimable liabilities held by the contract for `token`. Read-only
+/// getter: does not extend the TTL.
+pub fn get_liability(env: &Env, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Liabilities(token.clone()))
+        .unwrap_or(0)
+}
+
+/// Overwrites the liability total for `token`. A zero total removes the entry.
+pub fn set_liability(env: &Env, token: &Address, amount: i128) {
+    let key = DataKey::Liabilities(token.clone());
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Adds `amount` (which may be negative when a claim is paid out) to the
+/// liability total for `token` and returns the new total. Must be called in
+/// the same invocation as the matching royalty balance update so the two
+/// stay consistent.
+pub fn add_liability(env: &Env, token: &Address, amount: i128) -> i128 {
+    let new_total = get_liability(env, token) + amount;
+    set_liability(env, token, new_total);
+    new_total
+}
+
+// ── Withdraw destination allowlist ─────────────────────────────────────────
+
+/// Whether `destination` is on the withdrawal allowlist.
+pub fn is_withdraw_destination_allowed(env: &Env, destination: &Address) -> bool {
+    env.storage()
+        .instance()
+        .has(&DataKey::WithdrawDestination(destination.clone()))
+}
+
+/// Adds `destination` to the withdrawal allowlist.
+pub fn allow_withdraw_destination(env: &Env, destination: &Address) {
+    env.storage()
+        .instance()
+        .set(&DataKey::WithdrawDestination(destination.clone()), &true);
+}
+
+/// Removes `destination` from the withdrawal allowlist.
+pub fn disallow_withdraw_destination(env: &Env, destination: &Address) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::WithdrawDestination(destination.clone()));
+}
+
+// ── Rolling daily withdrawal totals ────────────────────────────────────────
+
+/// Withdrawal total for `token` in the rolling window identified by `window`.
+/// Read-only getter: does not extend the TTL.
+pub fn get_daily_withdraw_total(env: &Env, token: &Address, window: u64) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::DailyWithdraw(token.clone(), window))
+        .unwrap_or(0)
+}
+
+/// Overwrites the withdrawal total for `(token, window)`. A zero total removes
+/// the entry.
+pub fn set_daily_withdraw_total(env: &Env, token: &Address, window: u64, amount: i128) {
+    let key = DataKey::DailyWithdraw(token.clone(), window);
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Adds `amount` to the withdrawal total for `(token, window)` and returns the
+/// new total.
+pub fn add_daily_withdraw_total(env: &Env, token: &Address, window: u64, amount: i128) -> i128 {
+    let new_total = get_daily_withdraw_total(env, token, window) + amount;
+    set_daily_withdraw_total(env, token, window, new_total);
+    new_total
+}
+
+// ── Lease horizon ──────────────────────────────────────────────────────────
+
+/// Configured maximum lease horizon in seconds, if an override has been set.
+pub fn get_lease_horizon(env: &Env) -> Option<u64> {
+    env.storage().instance().get(&DataKey::LeaseHorizon)
+}
+
+/// Stores the maximum lease horizon in seconds.
+pub fn set_lease_horizon(env: &Env, horizon: u64) {
+    env.storage().instance().set(&DataKey::LeaseHorizon, &horizon);
+}
+
 // ── Revocation ────────────────────────────────────────────────────────────────
 
 /// Revocation records live in persistent storage and are bumped on write.
