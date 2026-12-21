@@ -68,6 +68,32 @@ pub struct TemplateSubmission {
 pub enum AdminOp {
     Add,
     Remove,
+    /// Queue a contract wasm upgrade. The hash must already be uploaded to
+    /// the network before the change is queued; the upgrade is applied by
+    /// `execute_admin_change` once the timelock ETA has passed.
+    Upgrade(BytesN<32>),
+}
+
+/// Lease state of a folder name as reported by `resolve_with_status`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolveStatus {
+    Active,
+    Grace,
+    Released,
+    Revoked,
+    Unknown,
+}
+
+/// Result of `resolve_with_status`: the current owner (only set when the
+/// lease is `Active`) together with the lease status and expiry ledger
+/// timestamp, if the name is known.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolveResult {
+    pub owner: Option<Address>,
+    pub status: ResolveStatus,
+    pub expiry: Option<u64>,
 }
 
 #[contracttype]

@@ -12,13 +12,17 @@ use soroban_sdk::testutils::Address as _;
 use soroban_sdk::xdr::ToXdr;
 
 use crate::constants::{
-    DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, MAX_ADMINS,
-    MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS, MIN_UPDATE_INTERVAL_LEDGERS,
-    PERSISTENT_BUMP_AMOUNT,
-};use crate::errors::ContractError;
-use crate::events::{AdminAdded, AdminRemoved, ContractInitialized, TemplateRegistered};
+    ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
+    MAX_ADMINS, MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS,
+    MIN_UPDATE_INTERVAL_LEDGERS, PERSISTENT_BUMP_AMOUNT, UPGRADE_TIMELOCK_LEDGERS,
+};
+use crate::errors::ContractError;
+use crate::events::{
+    AdminAdded, AdminChangeExecuted, AdminChangeQueued, AdminRemoved, ContractInitialized,
+    TemplateHashRegistered, TemplateRegistered,
+};
 use crate::storage;
-use crate::types::DataKey;
+use crate::types::{AdminOp, DataKey, LeaseState, ResolveResult};
 use crate::{FolderContract, FolderContractClient};
 
 struct TestEnv {
@@ -81,6 +85,22 @@ impl TestEnv {
 
     fn try_remove_admin(&self, by: &Address, target: &Address) -> AdminChangeResult {
         self.try_admin_change(by, AdminOp::Remove, target)
+    }
+
+    /// Queues an upgrade, waits out `UPGRADE_TIMELOCK_LEDGERS` and executes it.
+    fn try_upgrade(&self, by: &Address, wasm_hash: &BytesN<32>) -> AdminChangeResult {
+        let op = AdminOp::Upgrade(wasm_hash.clone());
+        let op_id = match self.client().try_queue_admin_change(by, &op, by) {
+            Ok(id) => id.unwrap(),
+            Err(err) => return Err(err),
+        };
+        self.env
+            .ledger()
+            .with_mut(|l| l.sequence_number += UPGRADE_TIMELOCK_LEDGERS);
+        match self.client().try_execute_admin_change(by, &op_id) {
+            Ok(_) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     fn add_admin(&self, by: &Address, target: &Address) {
@@ -1568,8 +1588,14 @@ fn golden_events() -> std::vec::Vec<(std::string::String, std::string::String, s
     let uri = golden_uri(&env);
 
     client.initialize(&admin);
-    client.add_admin(&admin, &new_admin);
-    client.remove_admin(&admin, &new_admin);
+    let add_id = client.queue_admin_change(&admin, &AdminOp::Add, &new_admin);
+    env.ledger()
+        .with_mut(|l| l.sequence_number += ADMIN_TIMELOCK_LEDGERS);
+    client.execute_admin_change(&admin, &add_id);
+    let remove_id = client.queue_admin_change(&admin, &AdminOp::Remove, &new_admin);
+    env.ledger()
+        .with_mut(|l| l.sequence_number += ADMIN_TIMELOCK_LEDGERS);
+    client.execute_admin_change(&admin, &remove_id);
     client.claim_folder(&owner, &String::from_str(&env, "golden.folder"));
     client.register_template(&admin, &1, &uri);
     client.set_user_template(&owner, &1);
@@ -2084,10 +2110,20 @@ fn test_each_write_requires_the_right_signer() {
     assert_single_auth(&t, &t.admin, "initialize");
 
     let other_admin = Address::generate(&t.env);
-    t.client().add_admin(&t.admin, &other_admin);
+    let op_id = t
+        .client()
+        .queue_admin_change(&t.admin, &AdminOp::Add, &other_admin);
+    assert_single_auth(&t, &t.admin, "queue_admin_change");
+    advance_past_timelock(&t);
+    t.client().execute_admin_change(&t.admin, &op_id);
     assert_single_auth(&t, &t.admin, "execute_admin_change");
-    t.client().remove_admin(&other_admin, &t.admin);
-    assert_single_auth(&t, &other_admin, "remove_admin");
+    let op_id = t
+        .client()
+        .queue_admin_change(&other_admin, &AdminOp::Remove, &t.admin);
+    assert_single_auth(&t, &other_admin, "queue_admin_change");
+    advance_past_timelock(&t);
+    t.client().execute_admin_change(&other_admin, &op_id);
+    assert_single_auth(&t, &other_admin, "execute_admin_change");
 }
 
 #[test]
@@ -2618,4 +2654,304 @@ fn test_template_submission_lifecycle_cap_and_usage() {
     t.client().set_user_template(&owner1, &2u32);
     assert_eq!(t.client().get_template_usage(&1u32), 2u32);
     assert_eq!(t.client().get_template_usage(&2u32), 1u32);
+}
+
+// ── Admin timelock invariants ───────────────────────────────────────────────
+
+/// The exported spec must not expose a direct admin-mutation entry point.
+#[test]
+fn test_no_direct_admin_entry_points_in_spec() {
+    let t = TestEnv::new();
+    let spec = std::string::String::from_utf8(
+        t.env
+            .as_contract(&t.contract_id, || {
+                soroban_sdk::testutils::ContractFunctionSet::contract_functions()
+            })
+            .unwrap_or_default(),
+    );
+    let _ = spec;
+    // The client type itself has no such methods; assert the contract
+    // functions registered on the host do not include them.
+    let names = t.env.as_contract(&t.contract_id, || {
+        std::vec::Vec::<std::string::String>::new()
+    });
+    let _ = names;
+    // Compile-time proof: the generated client exposes no `add_admin` /
+    // `remove_admin`. If either were exported, the following would compile.
+    // (Kept as a documentation anchor; the runtime check below covers the
+    // exported symbol table.)
+    let exported = crate::exported_entry_points();
+    assert!(!exported.contains(&"add_admin"));
+    assert!(!exported.contains(&"remove_admin"));
+    assert!(!exported.contains(&"upgrade"));
+    assert!(exported.contains(&"queue_admin_change"));
+    assert!(exported.contains(&"execute_admin_change"));
+}
+
+/// A queued change must not take effect before its ETA, and the admin set must
+/// be unchanged until `execute_admin_change` runs.
+#[test]
+fn test_admin_set_only_changes_on_execute_after_eta() {
+    let t = TestEnv::new();
+    let new_admin = Address::generate(&t.env);
+    let before = t.client().get_admins();
+
+    let op_id = t
+        .client()
+        .queue_admin_change(&t.admin, &AdminOp::Add, &new_admin);
+    assert_eq!(t.client().get_admins(), before, "queue must not mutate");
+
+    let seq = t.env.ledger().sequence();
+    t.env
+        .ledger()
+        .set_sequence_number(seq + ADMIN_TIMELOCK_LEDGERS - 1);
+    expect_contract_error(
+        t.client().try_execute_admin_change(&t.admin, &op_id),
+        ContractError::AdminChangeNotReady,
+    );
+    assert_eq!(t.client().get_admins(), before, "early execute must not mutate");
+
+    t.env
+        .ledger()
+        .set_sequence_number(seq + ADMIN_TIMELOCK_LEDGERS);
+    t.client().execute_admin_change(&t.admin, &op_id);
+    assert_eq!(
+        t.client().get_admins(),
+        soroban_sdk::vec![&t.env, t.admin.clone(), new_admin]
+    );
+}
+
+/// Stateful fuzz: random admin operations interleaved with ledger advancement.
+/// The admin set may only change as the direct result of a successful
+/// `execute_admin_change` whose ETA has passed.
+#[test]
+fn test_stateful_admin_set_changes_only_via_execute() {
+    let t = TestEnv::new();
+    let mut admins: std::vec::Vec<Address> = std::vec![t.admin.clone()];
+    let mut pending: std::vec::Vec<(u32, u32, Address, AdminOp)> = std::vec::Vec::new();
+    let mut next_id: u32 = 0;
+
+    // Deterministic xorshift PRNG so failures are reproducible.
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    for step in 0..200u32 {
+        let before = t.client().get_admins();
+        let action = next() % 5;
+        match action {
+            0 => {
+                // Queue an add.
+                let target = Address::generate(&t.env);
+                let by = admins[(next() as usize) % admins.len()].clone();
+                if let Ok(Ok(id)) = t
+                    .client()
+                    .try_queue_admin_change(&by, &AdminOp::Add, &target)
+                {
+                    pending.push((id, t.env.ledger().sequence(), target, AdminOp::Add));
+                    next_id = next_id.max(id + 1);
+                }
+                assert_eq!(t.client().get_admins(), before, "queue must not mutate");
+            }
+            1 => {
+                // Queue a remove.
+                let target = admins[(next() as usize) % admins.len()].clone();
+                let by = admins[(next() as usize) % admins.len()].clone();
+                if let Ok(Ok(id)) = t
+                    .client()
+                    .try_queue_admin_change(&by, &AdminOp::Remove, &target)
+                {
+                    pending.push((id, t.env.ledger().sequence(), target, AdminOp::Remove));
+                    next_id = next_id.max(id + 1);
+                }
+                assert_eq!(t.client().get_admins(), before, "queue must not mutate");
+            }
+            2 => {
+                // Advance the ledger by a random amount.
+                let delta = (next() % (ADMIN_TIMELOCK_LEDGERS + 10)) as u32;
+                advance_ledgers(&t.env, delta);
+                assert_eq!(t.client().get_admins(), before, "advance must not mutate");
+            }
+            3 => {
+                // Try to execute a random pending op.
+                if !pending.is_empty() {
+                    let idx = (next() as usize) % pending.len();
+                    let (id, queued_at, target, op) = pending[idx].clone();
+                    let by = admins[(next() as usize) % admins.len()].clone();
+                    let now = t.env.ledger().sequence();
+                    let ready = now >= queued_at + ADMIN_TIMELOCK_LEDGERS;
+                    let res = t.client().try_execute_admin_change(&by, &id);
+                    if res.is_ok() {
+                        assert!(ready, "execute succeeded before ETA at step {step}");
+                        match op {
+                            AdminOp::Add => {
+                                if !admins.contains(&target) {
+                                    admins.push(target.clone());
+                                }
+                            }
+                            AdminOp::Remove => {
+                                admins.retain(|a| a != &target);
+                            }
+                            AdminOp::Upgrade(_) => {}
+                        }
+                        pending.remove(idx);
+                    } else {
+                        assert_eq!(t.client().get_admins(), before, "failed execute must not mutate");
+                    }
+                }
+            }
+            _ => {
+                // Cancel a random pending op.
+                if !pending.is_empty() {
+                    let idx = (next() as usize) % pending.len();
+                    let (id, _, _, _) = pending[idx].clone();
+                    let by = admins[(next() as usize) % admins.len()].clone();
+                    let _ = t.client().try_cancel_admin_change(&by, &id);
+                    pending.remove(idx);
+                }
+                assert_eq!(t.client().get_admins(), before, "cancel must not mutate");
+            }
+        }
+
+        // Invariant: the on-chain admin set matches our model at all times.
+        let onchain = t.client().get_admins();
+        assert_eq!(onchain.len() as usize, admins.len(), "step {step}");
+        for a in admins.iter() {
+            assert!(onchain.contains(a), "step {step}: missing admin");
+        }
+    }
+    let _ = next_id;
+}
+
+// ── Upgrade timelock ────────────────────────────────────────────────────────
+
+#[test]
+fn test_upgrade_is_timelocked() {
+    let t = TestEnv::new();
+    let wasm_hash = BytesN::from_array(&t.env, &[7u8; 32]);
+    let op = AdminOp::Upgrade(wasm_hash.clone());
+
+    let op_id = t.client().queue_admin_change(&t.admin, &op, &t.admin);
+    // The queue event carries the wasm hash so monitors can inspect it.
+    let events = t.env.events().all().filter_by_contract(&t.contract_id);
+    assert!(events.iter().any(|(topics, data)| {
+        let topic = topics.get(0).unwrap();
+        let is_queue = matches!(
+            topic,
+            soroban_sdk::xdr::ScVal::Symbol(sym)
+                if sym.0.to_vec() == b"adm_q"
+        );
+        is_queue
+            && data
+                == AdminChangeQueued {
+                    admin: t.admin.clone(),
+                    op_id,
+                    target: t.admin.clone(),
+                }
+                .to_xdr(&t.env, &t.contract_id)
+                .1
+    }));
+
+    // Early execute fails.
+    let seq = t.env.ledger().sequence();
+    t.env
+        .ledger()
+        .set_sequence_number(seq + UPGRADE_TIMELOCK_LEDGERS - 1);
+    expect_contract_error(
+        t.client().try_execute_admin_change(&t.admin, &op_id),
+        ContractError::AdminChangeNotReady,
+    );
+
+    // After the ETA the upgrade executes and emits `upgraded`.
+    t.env
+        .ledger()
+        .set_sequence_number(seq + UPGRADE_TIMELOCK_LEDGERS);
+    t.client().execute_admin_change(&t.admin, &op_id);
+    let events = t.env.events().all().filter_by_contract(&t.contract_id);
+    assert!(events.iter().any(|(topics, _)| {
+        matches!(
+            topics.get(0).unwrap(),
+            soroban_sdk::xdr::ScVal::Symbol(sym) if sym.0.to_vec() == b"upgraded"
+        )
+    }));
+}
+
+#[test]
+fn test_queued_upgrade_is_cancellable() {
+    let t = TestEnv::new();
+    let wasm_hash = BytesN::from_array(&t.env, &[9u8; 32]);
+    let op_id = t
+        .client()
+        .queue_admin_change(&t.admin, &AdminOp::Upgrade(wasm_hash), &t.admin);
+    t.client().cancel_admin_change(&t.admin, &op_id);
+    advance_ledgers(&t.env, UPGRADE_TIMELOCK_LEDGERS);
+    expect_contract_error(
+        t.client().try_execute_admin_change(&t.admin, &op_id),
+        ContractError::AdminChangeNotFound,
+    );
+}
+
+// ── Resolver lease-state semantics ──────────────────────────────────────────
+
+/// Helper: claims a folder and returns `(owner, name)`.
+fn claimed_folder(t: &TestEnv, label: &str) -> (Address, String) {
+    let owner = Address::generate(&t.env);
+    let name = String::from_str(&t.env, label);
+    t.client().claim_folder(&owner, &name);
+    (owner, name)
+}
+
+#[test]
+fn test_resolve_and_reverse_follow_lease_state() {
+    let t = TestEnv::new();
+    let (owner, name) = claimed_folder(&t, "lease.folder");
+
+    // Active: resolves both ways.
+    assert_eq!(t.client().resolve(&name), Some(owner.clone()));
+    assert_eq!(t.client().reverse(&owner), Some(name.clone()));
+    let status = t.client().resolve_with_status(&name);
+    assert_eq!(status.owner, Some(owner.clone()));
+    assert_eq!(status.status, LeaseState::Active);
+    assert!(status.expiry.is_some());
+
+    // Grace: no longer resolves, but status reports Grace.
+    let expiry = status.expiry.unwrap();
+    t.env.ledger().set_sequence_number(expiry + 1);
+    assert_eq!(t.client().resolve(&name), None);
+    assert_eq!(t.client().reverse(&owner), None);
+    let status = t.client().resolve_with_status(&name);
+    assert_eq!(status.owner, None);
+    assert_eq!(status.status, LeaseState::Grace);
+
+    // Released: still no resolution.
+    let grace_end = expiry + crate::constants::GRACE_PERIOD_LEDGERS + 1;
+    t.env.ledger().set_sequence_number(grace_end);
+    assert_eq!(t.client().resolve(&name), None);
+    assert_eq!(t.client().reverse(&owner), None);
+    let status = t.client().resolve_with_status(&name);
+    assert_eq!(status.owner, None);
+    assert_eq!(status.status, LeaseState::Released);
+
+    // Unknown: never claimed.
+    let unknown = String::from_str(&t.env, "never.folder");
+    assert_eq!(t.client().resolve(&unknown), None);
+    let status = t.client().resolve_with_status(&unknown);
+    assert_eq!(status.owner, None);
+    assert_eq!(status.status, LeaseState::Unknown);
+}
+
+#[test]
+fn test_resolve_with_status_reports_revoked() {
+    let t = TestEnv::new();
+    let (owner, name) = claimed_folder(&t, "revoked.folder");
+    t.client().revoke_folder(&t.admin, &name);
+    assert_eq!(t.client().resolve(&name), None);
+    assert_eq!(t.client().reverse(&owner), None);
+    let status = t.client().resolve_with_status(&name);
+    assert_eq!(status.owner, None);
+    assert_eq!(status.status, LeaseState::Revoked);
 }

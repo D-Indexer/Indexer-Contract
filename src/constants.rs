@@ -83,5 +83,10 @@ pub const MAX_PENDING_TEMPLATE_SUBMISSIONS: u32 = 50;
 /// Ledger delay before a queued admin change can execute.
 pub const ADMIN_TIMELOCK_LEDGERS: u32 = 172_800;
 
+/// Ledger delay before a queued contract upgrade can execute. Longer than
+/// `ADMIN_TIMELOCK_LEDGERS` (3 days) so users and integrators have time to
+/// inspect the committed wasm hash before it goes live.
+pub const UPGRADE_TIMELOCK_LEDGERS: u32 = 3 * DAY_IN_LEDGERS;
+
 /// Maximum number of pending admin changes.
 pub const MAX_PENDING_ADMIN_CHANGES: u32 = 16;

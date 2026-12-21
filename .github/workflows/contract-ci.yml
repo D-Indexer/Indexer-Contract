@@ -68,6 +68,11 @@ jobs:
       - name: Template CIDs match committed files
         run: python3 scripts/template_cids.py --check
 
+      - name: README generated tables match the contract spec
+        run: |
+          python3 scripts/test_gen_readme_tables.py
+          python3 scripts/gen_readme_tables.py --check
+
       - name: Deployment records match deployments/schema.json
         run: python3 scripts/validate_deployments.py
 

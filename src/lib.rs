@@ -32,13 +32,12 @@ mod validation_core;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, Address, BytesN, ContractExecutable, Env, String, Vec};
+use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
 
 use crate::errors::ContractError;
-use crate::types::AdminOp;
 use crate::types::ClaimFee;
 use crate::types::Template;
-use crate::types::{AdminOp, PortfolioNFT};
+use crate::types::{AdminOp, PortfolioNFT, ResolveResult};
 
 #[contract]
 pub struct FolderContract;
@@ -82,25 +81,10 @@ impl FolderContract {
         storage::get_admins(&env)
     }
 
-    pub fn add_admin(
-        env: Env,
-        admin: Address,
-        new_admin: Address,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        access_control::add_admin(&env, &admin, &new_admin)
-    }
-
-    pub fn remove_admin(
-        env: Env,
-        admin: Address,
-        target: Address,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        access_control::remove_admin(&env, &admin, &target)
-    }
-
-    /// Queues an admin addition; executable after `ADMIN_TIMELOCK_LEDGERS`.
+    /// Queues an admin change (add/remove admin, or a wasm upgrade) for
+    /// execution after its timelock: `ADMIN_TIMELOCK_LEDGERS` for admin set
+    /// changes, `UPGRADE_TIMELOCK_LEDGERS` for upgrades. Emits `adm_q` with
+    /// the operation and, for upgrades, the proposed wasm hash.
     pub fn queue_admin_change(
         env: Env,
         admin: Address,
@@ -111,7 +95,8 @@ impl FolderContract {
         access_control::queue_admin_change(&env, &admin, op, &target)
     }
 
-    /// Executes a queued admin change once its ETA ledger has passed.
+    /// Executes a queued admin change once its ETA ledger has passed. This is
+    /// the only path that mutates the admin set or the contract code.
     pub fn execute_admin_change(env: Env, admin: Address, op_id: u32) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::execute_admin_change(&env, &admin, op_id)
@@ -288,21 +273,6 @@ impl FolderContract {
         economics::treasury_balance(&env, &token)
     }
 
-    /// Replaces the contract code with `new_wasm_hash`. Admin only. Storage is
-    /// untouched: instance and persistent entries survive an upgrade.
-    pub fn upgrade(
-        env: Env,
-        admin: Address,
-        new_wasm_hash: BytesN<32>,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        access_control::require_admin(&env, &admin)?;
-        env.deployer()
-            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash.clone()));
-        events::contract_upgraded(&env, &admin, &new_wasm_hash);
-        Ok(())
-    }
-
     /// Returns the contract version (`CONTRACT_VERSION`).
     pub fn version(_env: Env) -> u32 {
         constants::CONTRACT_VERSION
@@ -411,15 +381,23 @@ impl FolderContract {
 
     // ── Cross-contract resolver interface ─────────────────────────────────────
 
-    /// Resolves a Folder name to its owner. Returns `None` for unknown names so
-    /// that consumer contracts can branch without decoding an error.
+    /// Resolves a Folder name to its owner. Returns `None` unless the name is
+    /// in `LeaseState::Active` (grace, released, revoked and unknown names all
+    /// resolve to `None`), matching `get_folder` semantics without errors.
     pub fn resolve(env: Env, folder_name: String) -> Option<Address> {
-        storage::get_folder_owner(&env, &folder_name)
+        identity_map::resolve(&env, &folder_name)
     }
 
-    /// Reverse lookup: returns the Folder name owned by `owner`, or `None`.
+    /// Reverse lookup: returns the Folder name owned by `owner`, or `None` if
+    /// the owner has no name in `LeaseState::Active`.
     pub fn reverse(env: Env, owner: Address) -> Option<String> {
-        storage::get_owner_folder(&env, &owner)
+        identity_map::reverse(&env, &owner)
+    }
+
+    /// Like `resolve`, but reports the lease state and expiry so integrators
+    /// can distinguish active, grace, released, revoked and unknown names.
+    pub fn resolve_with_status(env: Env, folder_name: String) -> ResolveResult {
+        identity_map::resolve_with_status(&env, &folder_name)
     }
 
     // ── Template Registry ─────────────────────────────────────────────────────

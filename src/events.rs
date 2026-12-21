@@ -130,26 +130,32 @@ fn publish<E: Event>(env: &Env, seq: u64, event: E) {
     event.publish(env);
 }
 
+/// Emitted when a queued upgrade is executed. `old_version` is the contract
+/// version before the swap; `new_wasm_hash` is the committed wasm hash.
 #[contractevent(topics = ["upgraded"], data_format = "vec")]
 pub struct ContractUpgraded {
-    pub admin: Address,
+    pub old_version: u32,
     pub new_wasm_hash: BytesN<32>,
 }
 
-pub fn contract_upgraded(env: &Env, admin: &Address, new_wasm_hash: &BytesN<32>) {
+pub fn contract_upgraded(env: &Env, old_version: u32, new_wasm_hash: &BytesN<32>) {
     ContractUpgraded {
-        admin: admin.clone(),
+        old_version,
         new_wasm_hash: new_wasm_hash.clone(),
     }
     .publish(env);
 }
 
+/// `adm_q` carries the wasm hash for queued upgrades so monitors and users can
+/// fetch the proposed wasm and verify it before the ETA. For non-upgrade ops
+/// `wasm_hash` is `None`.
 #[contractevent(topics = ["adm_q"], data_format = "vec")]
 pub struct AdminChangeQueued {
     pub admin: Address,
     pub op_id: u32,
     pub target: Address,
     pub eta_ledger: u32,
+    pub wasm_hash: Option<BytesN<32>>,
 }
 
 #[contractevent(topics = ["adm_ex"], data_format = "vec")]
@@ -172,12 +178,14 @@ pub fn admin_change_queued(
     op_id: u32,
     target: &Address,
     eta_ledger: u32,
+    wasm_hash: Option<&BytesN<32>>,
 ) {
     AdminChangeQueued {
         admin: admin.clone(),
         op_id,
         target: target.clone(),
         eta_ledger,
+        wasm_hash: wasm_hash.cloned(),
     }
     .publish(env);
 }
@@ -491,20 +499,6 @@ pub fn template_submission_rejected(
         admin: admin.clone(),
         submission_id,
         reason_code,
-    }
-    .publish(env);
-}
-
-#[contractevent(topics = ["upgrade"], data_format = "vec")]
-pub struct ContractUpgraded {
-    pub admin: Address,
-    pub wasm_hash: BytesN<32>,
-}
-
-pub fn contract_upgraded(env: &Env, admin: &Address, wasm_hash: &BytesN<32>) {
-    ContractUpgraded {
-        admin: admin.clone(),
-        wasm_hash: wasm_hash.clone(),
     }
     .publish(env);
 }
