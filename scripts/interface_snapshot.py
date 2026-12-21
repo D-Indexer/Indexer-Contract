@@ -50,6 +50,33 @@ def _sorted_by_name(items):
     return sorted(items or [], key=lambda item: item.get("name", ""))
 
 
+def find_duplicates(raw: dict) -> list:
+    """Return a list of human-readable duplicate-name problems in a raw spec.
+
+    Duplicate exported names (for example two `#[contractimpl]` methods with the
+    same name, or two structs/enums/events sharing a name) make the exported
+    contract spec undefined, so they are treated as hard errors.
+    """
+    problems: list = []
+    sections = (
+        ("function", "functions"),
+        ("struct", "structs"),
+        ("enum", "enums"),
+        ("error enum", "error_enums"),
+        ("event", "events"),
+        ("type alias", "type_aliases"),
+    )
+    for kind, key in sections:
+        seen: dict = {}
+        for item in raw.get(key) or []:
+            name = item.get("name")
+            seen[name] = seen.get(name, 0) + 1
+        for name, count in sorted(seen.items(), key=lambda kv: str(kv[0])):
+            if count > 1:
+                problems.append(f"duplicate {kind} `{name}` exported {count} times")
+    return problems
+
+
 def _normalise_function(fn: dict) -> dict:
     return {
         "name": fn.get("name"),
@@ -233,7 +260,18 @@ def diff(base: dict, head: dict) -> list:
 
 
 def cmd_generate(args) -> int:
-    snapshot = normalise(run_interface(pathlib.Path(args.wasm)))
+    raw = run_interface(pathlib.Path(args.wasm))
+    duplicates = find_duplicates(raw)
+    if duplicates:
+        for problem in duplicates:
+            print(f"ERROR: {problem}", file=sys.stderr)
+        print(
+            f"\n{len(duplicates)} duplicate exported name(s) in the contract interface. "
+            "Remove the duplicate definitions (e.g. duplicate `#[contractimpl]` methods).",
+            file=sys.stderr,
+        )
+        return 1
+    snapshot = normalise(raw)
     out = pathlib.Path(args.out)
     out.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n")
     print(f"wrote {out}")
@@ -243,6 +281,17 @@ def cmd_generate(args) -> int:
 def cmd_diff(args) -> int:
     base = json.loads(pathlib.Path(args.base).read_text())
     head = json.loads(pathlib.Path(args.head).read_text())
+
+    duplicate_problems = find_duplicates(base) + find_duplicates(head)
+    if duplicate_problems:
+        for problem in duplicate_problems:
+            print(f"ERROR: {problem}", file=sys.stderr)
+        print(
+            "\nDuplicate exported names found in a snapshot; the interface spec is undefined.",
+            file=sys.stderr,
+        )
+        return 1
+
     changes = diff(base, head)
 
     breaking = [msg for kind, msg in changes if kind == "breaking"]
@@ -268,6 +317,17 @@ def cmd_diff(args) -> int:
     return 0
 
 
+def cmd_check_duplicates(args) -> int:
+    snapshot = json.loads(pathlib.Path(args.snapshot).read_text())
+    problems = find_duplicates(snapshot)
+    if problems:
+        for problem in problems:
+            print(f"ERROR: {problem}", file=sys.stderr)
+        return 1
+    print("no duplicate exported names")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -282,6 +342,13 @@ def main(argv=None) -> int:
     dif.add_argument("--head", required=True)
     dif.add_argument("--breaking-ok", action="store_true")
     dif.set_defaults(func=cmd_diff)
+
+    chk = sub.add_parser(
+        "check-duplicates",
+        help="fail when a snapshot contains duplicate exported names",
+    )
+    chk.add_argument("--snapshot", required=True)
+    chk.set_defaults(func=cmd_check_duplicates)
 
     args = parser.parse_args(argv)
     return args.func(args)

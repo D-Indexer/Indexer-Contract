@@ -3,22 +3,68 @@
 `DataKey` is defined in [`src/types.rs`](../src/types.rs). All I/O goes through
 [`src/storage.rs`](../src/storage.rs).
 
-| Key | Storage | Value | Bound |
-|---|---|---|---|
-| `Initialized` | instance | `bool` | 1 |
-| `AdminList` | instance | `Vec<Address>` | `MAX_ADMINS` = 10 |
-| `MinUpdateInterval` | instance | `u32` (unset = 12) | 1 |
-| `Template(u32)` | persistent | `Template` | `MAX_TEMPLATES` = 256 |
-| `TemplateCount` | persistent | `u32` | 1 |
-| `TemplatePage(u32)` | persistent | `Vec<u32>` (≤ 32 IDs) | 8 pages |
-| `TemplateList` (legacy) | persistent | `Vec<u32>` | removed on first registration |
-| `FolderOwner(String)` | persistent | `Address` | one per owner |
-| `OwnerFolder(Address)` | persistent | `String` | one per owner |
-| `UserTemplate(Address)` | persistent | `u32` | one per owner |
-| `Portfolio(Address)` | persistent | `PortfolioNFT` | one per owner |
-| `PaymentAddress(String)` | persistent | `Address` | one per Folder |
-| `FolderRecord(String, Symbol)` | persistent | `String` (≤ 256 bytes) | `MAX_RECORDS` = 16 per Folder |
-| `FolderRecordKeys(String)` | persistent | `Vec<Symbol>` | `MAX_RECORDS` = 16 per Folder |
+`DataKey` is serialised by variant **name**, as `ScVal::Vec([Symbol(name), ...args])`, not by
+position. Re-adding a variant with its original name is therefore safe for data already on
+testnet, but renaming a variant silently orphans its entries. `tools/ledger-keys` encodes keys
+from this enum for direct reads and must stay in sync.
+
+## Key table
+
+Every variant, its storage class, the module that owns it, its bound and its TTL policy. "TTL
+policy" refers to the section below: **instance** entries are extended on every state-changing
+call, **persistent** entries on every read or write of that entry, and **temporary** entries are
+never extended and expire on their own.
+
+| Key | Storage | Value | Owner | Bound | TTL policy |
+|---|---|---|---|---|---|
+| `Initialized` | instance | `bool` | `lib.rs` | 1 | instance |
+| `AdminList` | instance | `Vec<Address>` | `lib.rs` | `MAX_ADMINS` = 10 | instance |
+| `MinUpdateInterval` | instance | `u32` (unset = 12) | `lib.rs` | 1 | instance |
+| `StorageVersion` | instance | `u32` | `storage.rs` | 1 | instance |
+| `AdminLogHead` | instance | `u32` | `storage.rs` | 1 | instance |
+| `AdminLog(u32)` | persistent | `AdminOp` | `storage.rs` | ring of `ADMIN_LOG_CAPACITY` entries | persistent |
+| `Limits` | instance | `Limits` | `storage.rs` | 1 | instance |
+| `Treasury` | instance | `Address` | `storage.rs` | 1 | instance |
+| `PriceTiers` | instance | `PriceTiers` | `storage.rs` | 1 (≤ `MAX_PRICE_TIERS` = 32 tiers) | instance |
+| `Template(u32)` | persistent | `Template` | `lib.rs` | `MAX_TEMPLATES` = 256 | persistent |
+| `TemplateCount` | persistent | `u32` | `lib.rs` | 1 | persistent |
+| `TemplatePage(u32)` | persistent | `Vec<u32>` (≤ 32 IDs) | `lib.rs` | 8 pages | persistent |
+| `TemplateList` (legacy) | persistent | `Vec<u32>` | `lib.rs` | removed on first registration | persistent |
+| `TemplatePrice(u32)` | persistent | `i128` | `storage.rs` | one per template | persistent |
+| `TemplateHash(u32)` | persistent | `BytesN<32>` | `storage.rs` | one per template | persistent |
+| `FolderOwner(String)` | persistent | `Address` | `lib.rs` | one per owner | persistent |
+| `OwnerFolder(Address)` | persistent | `String` | `lib.rs` | one per owner | persistent |
+| `UserTemplate(Address)` | persistent | `u32` | `lib.rs` | one per owner | persistent |
+| `Portfolio(Address)` | persistent | `PortfolioNFT` | `lib.rs` | one per owner | persistent |
+| `PaymentAddress(String)` | persistent | `Address` | `lib.rs` | one per Folder | persistent |
+| `FolderRecord(String, Symbol)` | persistent | `String` (≤ 256 bytes) | `lib.rs` | `MAX_RECORDS` = 16 per Folder | persistent |
+| `FolderRecordKeys(String)` | persistent | `Vec<Symbol>` | `lib.rs` | `MAX_RECORDS` = 16 per Folder | persistent |
+| `Record(String, Symbol)` | persistent | `String` (≤ 256 bytes) | `storage.rs` | alias of `FolderRecord`, `MAX_RECORDS` = 16 per Folder | persistent |
+| `RecordKeys(String)` | persistent | `Vec<Symbol>` | `storage.rs` | alias of `FolderRecordKeys`, `MAX_RECORDS` = 16 per Folder | persistent |
+| `CidEntry(String)` | persistent | `CidEntry` | `storage.rs` | one per CID | persistent |
+| `LeaseConfig` | instance | `LeaseConfig` | `storage.rs` | 1 | instance |
+| `Revocation(Address)` | persistent | `Revocation` | `storage.rs` | one per identity | persistent |
+| `ClaimCommit(Address)` | persistent | `ClaimCommit` | `storage.rs` | one per identity | persistent |
+| `Guardians(Address)` | persistent | `Vec<Address>` | `storage.rs` | `MAX_GUARDIANS` per identity | persistent |
+| `Recovery(Address)` | persistent | `Recovery` | `storage.rs` | one per identity | persistent |
+| `LastUpdate(Address)` | persistent | `u64` | `storage.rs` | one per identity | persistent |
+| `ExtraSlots(Address)` | persistent | `u32` | `storage.rs` | one per identity | persistent |
+
+`Record`/`RecordKeys` and `FolderRecord`/`FolderRecordKeys` are two names for the same data:
+the `FolderRecord*` variants are the original names and must not be renamed, while the
+`Record*` variants are kept for the storage helpers that were merged from a feature branch.
+Both are read and written through the same helpers, so a rename of either would orphan live
+entries.
+
+## Pricing and tiers
+
+`PriceTiers` holds at most `MAX_PRICE_TIERS` = 32 tiers (label length → price). The README's
+"at most 5" refers to the number of tiers a caller is expected to configure in practice, not to
+a hard limit; the contract enforces 32. Tiers only apply while a claim fee is configured: when
+no `ClaimFee` is set, `quote_claim` returns zero regardless of the tier table. Labels longer
+than every configured tier pay the `ClaimFee` amount. `set_price_tiers` rejects an empty or
+unsorted table and any table with more than `MAX_PRICE_TIERS` entries.
+=======
 
 Instance storage is a single ledger entry that every invocation loads, so it holds only small,
 bounded values. Templates used to live there and could have grown it without limit. They are now
@@ -96,9 +142,11 @@ Constants are in [`src/constants.rs`](../src/constants.rs). One day is about 17,
 `upgrade(admin, new_wasm_hash)` is admin-only and calls
 `env.deployer().update_current_contract_wasm`. It replaces the contract **code** only:
 
-- Instance storage (`Initialized`, `AdminList`) and every persistent entry (`Template`,
-  `TemplateHash`,
-  `TemplateList`, `FolderOwner`, `OwnerFolder`, `UserTemplate`, `Portfolio`) are preserved
+- Instance storage (`Initialized`, `AdminList`, `StorageVersion`, `Limits`, `Treasury`,
+  `PriceTiers`, `LeaseConfig`) and every persistent entry (`Template`, `TemplateHash`,
+  `TemplateList`, `FolderOwner`, `OwnerFolder`, `UserTemplate`, `Portfolio`, `Revocation`,
+  `ClaimCommit`, `Guardians`, `Recovery`, `PaymentAddress`, `Record`, `RecordKeys`,
+  `LastUpdate`, `TemplatePrice`, `AdminLog`, `CidEntry`, `ExtraSlots`) are preserved
   unchanged. No migration step is needed for a code-only upgrade.
 - The admin list is read from storage, so the same admins keep control after the upgrade.
 - `version()` returns `CONTRACT_VERSION` from [`src/constants.rs`](../src/constants.rs). Bump it

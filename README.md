@@ -195,13 +195,20 @@ Notes:
   `execute_admin_change` once `ADMIN_TIMELOCK_LEDGERS` (~24h) have passed, or `cancel_admin_change`
   before then. An admin may remove itself as long as another admin remains.
 - The fee for a name is `quote_claim(name)`: the first `set_price_tiers` tier whose
-  `max_label_len` covers the label, otherwise the `set_claim_fee` amount. `sponsored_claim` charges
-  the sponsor; `renew_folder` charges the owner one fee per period.
+  `max_label_len` covers the label, otherwise the `set_claim_fee` amount. Tiers only apply while a
+  claim fee is configured; labels longer than every tier pay the `ClaimFee` amount. At most
+  `MAX_PRICE_TIERS` (32) tiers may be configured. `sponsored_claim` charges the sponsor;
+  `renew_folder` charges the owner one fee per period.
 - `set_claim_fee` makes `claim_folder` transfer `amount` of the SAC `token` from the owner to
   `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`; 0 disables the fee. Set `treasury` to the
   contract's own address to collect fees into the contract-held treasury.
 - `withdraw` moves contract-held tokens; each call is capped at `MAX_WITHDRAW_PER_CALL`
   (`src/constants.rs`) and amounts must be positive and not above the balance.
+- **Protocol limits.** The security-relevant constants are exposed by `get_limits` so clients do
+  not hard-code them: `MIN_REVEAL_DELAY` (10 ledgers), `REVEAL_WINDOW` (~1 day),
+  `RECOVERY_DELAY` (~3 days), `MAX_GUARDIANS` (5), `MAX_PRICE_TIERS` (32), `MAX_CID_HISTORY`
+  (10 entries), `ADMIN_LOG_SIZE` (50 entries) and `MAX_BPS` (10 000). The values in
+  `src/constants.rs` are pinned to the tables in this README by a CI check.
 
 ### Reads
 
@@ -274,7 +281,8 @@ The contract keeps no history or enumerable lists of users. The backend builds i
 2. **Route.** `topics[0]` is a `Symbol` naming the event: `init`, `adm_add`, `adm_rm`,
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
    `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `withdraw`, `rec_init`, `rec_appr`, `rec_exec`,
-   `rec_cancel`.
+   `rec_cancel`. This list is kept in sync with [docs/EVENTS.md](docs/EVENTS.md) by a test that
+   fails on any emitted-but-undocumented or documented-but-unemitted topic.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
    `port_mint` is `[owner, template_id, ipfs_cid]`). Decode by position and ignore any trailing
    fields you don't know about: fields are only ever appended.
@@ -301,7 +309,7 @@ that changes `src/events.rs` must update it.
 | `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |
 | `src/events.rs`, `src/errors.rs`, `src/types.rs` | Events, error codes, stored types |
 | `src/test.rs`, `test_snapshots/` | Unit tests and tracked auth snapshots |
-| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py` |
+| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py` |
 | `templates/` | Template metadata JSON and its CID manifest |
 | `deployments/` | Deployment records per network |
 
@@ -352,6 +360,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 2. Branch from `main` and run `make check` before you push. CI runs the same gates.
 3. If you change a public function, event or error, update this README and
    [docs/EVENTS.md](docs/EVENTS.md) in the same PR. Never renumber errors or reorder event fields.
+   Regenerate the interface snapshot (`scripts/interface_snapshot.py`) and the event schema
+   (`make events-schema`) when the exported interface or events change.
 4. Add a test for every behaviour change. Auth changes should update `test_snapshots/`
    with `make snapshots`; CI fails when the tracked snapshots are stale.
 
