@@ -73,8 +73,25 @@ pub const MAX_PRICE_TIERS: u32 = 32;
 /// Maximum number of pending template submissions.
 pub const MAX_PENDING_TEMPLATE_SUBMISSIONS: u32 = 50;
 
+/// Ledger delay before a queued contract upgrade can execute. Longer than
+/// `ADMIN_TIMELOCK_LEDGERS` (3 days) so users and integrators have time to
+/// inspect the committed wasm hash before it goes live.
+pub const UPGRADE_TIMELOCK_LEDGERS: u32 = 3 * DAY_IN_LEDGERS;
+
 /// Maximum number of pending admin changes.
 pub const MAX_PENDING_ADMIN_CHANGES: u32 = 16;
+
+/// Minimum lease period, in days, that `set_lease_config` accepts. Prevents an
+/// admin from configuring leases so short that names expire almost immediately.
+pub const MIN_LEASE_PERIOD_DAYS: u32 = 30;
+
+/// Minimum grace period, in days, that `set_lease_config` accepts. Names that
+/// are already leased keep the grace period stored with them, so this only
+/// bounds new claims and renewals.
+pub const MIN_GRACE_DAYS: u32 = 14;
+
+/// Maximum grace period, in days, that `set_lease_config` accepts.
+pub const MAX_GRACE_DAYS: u32 = 90;
 
 /// Seconds per day, used to derive ledger-based delays from wall-clock
 /// durations. Stellar ledgers close at roughly 5 seconds, so one day is

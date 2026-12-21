@@ -2,7 +2,8 @@
 extern crate std;
 
 use soroban_sdk::{
-    testutils::Address as _, token, Address, Env, String,
+    testutils::{Address as _, Ledger as _},
+    token, Address, Env, String,
 };
 
 use indexer_contract::{FolderContract, FolderContractClient};
@@ -104,5 +105,25 @@ fn pay_unknown_name_fails() {
         &250,
     );
 
+    assert_eq!(result, Err(Ok(FolderPayError::NameNotFound)));
+}
+
+#[test]
+fn expired_name_does_not_resolve_or_pay() {
+    let s = setup();
+    let client = FolderPayClient::new(&s.env, &s.pay);
+    let name = String::from_str(&s.env, "bob.folder");
+
+    // Advance the ledger well past the lease expiry and grace period so the
+    // name is no longer in the Active state.
+    s.env.ledger().with_mut(|l| {
+        l.sequence_number += 10_000_000;
+        l.timestamp += 10_000_000;
+    });
+
+    assert_eq!(client.resolve(&s.resolver, &name), None);
+    assert_eq!(client.reverse(&s.resolver, &s.owner), None);
+
+    let result = client.try_pay(&s.resolver, &s.token, &s.payer, &name, &250);
     assert_eq!(result, Err(Ok(FolderPayError::NameNotFound)));
 }

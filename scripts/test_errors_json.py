@@ -42,6 +42,21 @@ class ErrorsJsonTest(unittest.TestCase):
         codes = [e["code"] for e in errors]
         self.assertEqual(codes, list(range(1, len(codes) + 1)))
 
+    def test_all_referenced_variants_are_defined(self):
+        defined = {e["name"] for e in errors_json.parse(errors_json.SRC.read_text())}
+        src_dir = errors_json.SRC.parent
+        referenced = set()
+        for path in sorted(src_dir.rglob("*.rs")):
+            if path == errors_json.SRC:
+                continue
+            referenced.update(errors_json.referenced_variants(path.read_text()))
+        undefined = sorted(referenced - defined)
+        self.assertEqual(undefined, [], f"Undefined ContractError variants referenced: {undefined}")
+
+    def test_referenced_variants_scan(self):
+        source = "let e = ContractError::Foo;\nlet f = ContractError::Bar { x: 1 };\n"
+        self.assertEqual(errors_json.referenced_variants(source), {"Foo", "Bar"})
+
 
 if __name__ == "__main__":
     unittest.main()

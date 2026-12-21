@@ -1,4 +1,4 @@
-use soroban_sdk::{contractevent, Address, BytesN, Env, String, Symbol};
+use soroban_sdk::{contractevent, Address, BytesN, Env, String, Symbol, Vec};
 
 use crate::types::Config;
 
@@ -20,6 +20,8 @@ pub struct ClaimFeeSet {
     pub token: Address,
     pub amount: i128,
     pub treasury: Address,
+    /// Appended field: the lease mode (0 = fee only, 1 = lease).
+    pub mode: u32,
 }
 
 #[contractevent(topics = ["withdraw"], data_format = "vec")]
@@ -132,27 +134,33 @@ fn publish<E: Event>(env: &Env, seq: u64, event: E) {
     event.publish(env);
 }
 
+/// Emitted when a queued upgrade is executed. `old_version` is the contract
+/// version before the swap; `new_wasm_hash` is the committed wasm hash.
 #[contractevent(topics = ["upgraded"], data_format = "vec")]
 pub struct ContractUpgraded {
-    pub admin: Address,
+    pub old_version: u32,
     pub new_wasm_hash: BytesN<32>,
 }
 
 /// Emits `upgraded` with fields `(admin, new_wasm_hash)`.
 pub fn contract_upgraded(env: &Env, admin: &Address, new_wasm_hash: &BytesN<32>) {
     ContractUpgraded {
-        admin: admin.clone(),
+        old_version,
         new_wasm_hash: new_wasm_hash.clone(),
     }
     .publish(env);
 }
 
+/// `adm_q` carries the wasm hash for queued upgrades so monitors and users can
+/// fetch the proposed wasm and verify it before the ETA. For non-upgrade ops
+/// `wasm_hash` is `None`.
 #[contractevent(topics = ["adm_q"], data_format = "vec")]
 pub struct AdminChangeQueued {
     pub admin: Address,
     pub op_id: u32,
     pub target: Address,
     pub eta_ledger: u32,
+    pub wasm_hash: Option<BytesN<32>>,
 }
 
 #[contractevent(topics = ["adm_ex"], data_format = "vec")]
@@ -175,12 +183,14 @@ pub fn admin_change_queued(
     op_id: u32,
     target: &Address,
     eta_ledger: u32,
+    wasm_hash: Option<&BytesN<32>>,
 ) {
     AdminChangeQueued {
         admin: admin.clone(),
         op_id,
         target: target.clone(),
         eta_ledger,
+        wasm_hash: wasm_hash.cloned(),
     }
     .publish(env);
 }
@@ -250,12 +260,91 @@ pub fn folder_claimed(env: &Env, owner: &Address, folder_name: &String, fee_paid
     .publish(env);
 }
 
-pub fn claim_fee_set(env: &Env, admin: &Address, fee: &crate::types::ClaimFee) {
+pub fn claim_fee_set(env: &Env, admin: &Address, fee: &crate::types::ClaimFee, mode: u32) {
     ClaimFeeSet {
         admin: admin.clone(),
         token: fee.token.clone(),
         amount: fee.amount,
         treasury: fee.treasury.clone(),
+        mode,
+    }
+    .publish(env);
+}
+
+/// Emitted when the lease configuration (period and grace window) changes.
+#[contractevent(topics = ["lease_set"], data_format = "vec")]
+pub struct LeaseConfigSet {
+    pub admin: Address,
+    pub period_secs: u64,
+    pub grace_secs: u64,
+}
+
+/// Emitted when the template price tiers are replaced.
+#[contractevent(topics = ["tiers_set"], data_format = "vec")]
+pub struct PriceTiersSet {
+    pub admin: Address,
+    pub tiers: Vec<TemplatePrice>,
+}
+
+/// Emitted when the minimum update interval changes.
+#[contractevent(topics = ["upd_int"], data_format = "vec")]
+pub struct MinUpdateIntervalSet {
+    pub admin: Address,
+    pub ledgers: u32,
+}
+
+/// Emitted when an owner replaces their guardian set and threshold.
+#[contractevent(topics = ["guard_set"], data_format = "vec")]
+pub struct GuardiansSet {
+    pub owner: Address,
+    pub guardians: Vec<Address>,
+    pub threshold: u32,
+}
+
+/// Emitted when a claim is committed. Deliberately omits the commitment
+/// preimage so the secret is never revealed on-chain; see `docs/EVENTS.md`.
+#[contractevent(topics = ["commit"], data_format = "vec")]
+pub struct ClaimCommitted {
+    pub owner: Address,
+}
+
+pub fn lease_config_set(env: &Env, admin: &Address, period_secs: u64, grace_secs: u64) {
+    LeaseConfigSet {
+        admin: admin.clone(),
+        period_secs,
+        grace_secs,
+    }
+    .publish(env);
+}
+
+pub fn price_tiers_set(env: &Env, admin: &Address, tiers: &Vec<TemplatePrice>) {
+    PriceTiersSet {
+        admin: admin.clone(),
+        tiers: tiers.clone(),
+    }
+    .publish(env);
+}
+
+pub fn min_update_interval_set(env: &Env, admin: &Address, ledgers: u32) {
+    MinUpdateIntervalSet {
+        admin: admin.clone(),
+        ledgers,
+    }
+    .publish(env);
+}
+
+pub fn guardians_set(env: &Env, owner: &Address, guardians: &Vec<Address>, threshold: u32) {
+    GuardiansSet {
+        owner: owner.clone(),
+        guardians: guardians.clone(),
+        threshold,
+    }
+    .publish(env);
+}
+
+pub fn claim_committed(env: &Env, owner: &Address) {
+    ClaimCommitted {
+        owner: owner.clone(),
     }
     .publish(env);
 }

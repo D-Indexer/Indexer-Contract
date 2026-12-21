@@ -1,6 +1,8 @@
-use soroban_sdk::{Address, Env, Vec};
+use soroban_sdk::{Address, BytesN, Env, Vec};
 
-use crate::constants::{ADMIN_TIMELOCK_LEDGERS, MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES};
+use crate::constants::{
+    ADMIN_TIMELOCK_LEDGERS, MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES, UPGRADE_TIMELOCK_LEDGERS,
+};
 use crate::errors::ContractError;
 use crate::events;
 use crate::storage;
@@ -23,6 +25,8 @@ pub fn require_owner(env: &Env, owner: &Address) -> Result<(), ContractError> {
     Ok(())
 }
 
+/// Internal helper: adds an admin without going through the timelock.
+/// Must only be called from `execute_admin_change` (or the bootstrap path).
 pub fn add_admin(env: &Env, caller: &Address, new_admin: &Address) -> Result<(), ContractError> {
     require_admin(env, caller)?;
     if storage::is_admin(env, new_admin) {
@@ -36,6 +40,8 @@ pub fn add_admin(env: &Env, caller: &Address, new_admin: &Address) -> Result<(),
     Ok(())
 }
 
+/// Internal helper: removes an admin without going through the timelock.
+/// Must only be called from `execute_admin_change`.
 pub fn remove_admin(env: &Env, caller: &Address, target: &Address) -> Result<(), ContractError> {
     require_admin(env, caller)?;
     if !storage::is_admin(env, target) {
@@ -50,7 +56,12 @@ pub fn remove_admin(env: &Env, caller: &Address, target: &Address) -> Result<(),
 }
 
 /// Queues an admin change and returns its op ID. The change becomes
-/// executable once `ADMIN_TIMELOCK_LEDGERS` ledgers have elapsed.
+/// executable once `ADMIN_TIMELOCK_LEDGERS` ledgers have elapsed, or
+/// `UPGRADE_TIMELOCK_LEDGERS` for `AdminOp::Upgrade`.
+///
+/// For `AdminOp::Upgrade`, the target wasm must already be uploaded to the
+/// network before queueing; the hash is recorded in the `adm_q` event so that
+/// monitors and users can fetch and verify the wasm during the timelock.
 ///
 /// Both the ledger-sequence ETA (`eta_ledger`) and the wall-clock ETA
 /// (`eta_timestamp`) are stored so that pending changes created before the
@@ -67,21 +78,32 @@ pub fn queue_admin_change(
         return Err(ContractError::AdminChangeQueueFull);
     }
     let op_id = storage::next_admin_change_id(env);
+    let delay = match op {
+        AdminOp::Upgrade(_) => UPGRADE_TIMELOCK_LEDGERS,
+        _ => ADMIN_TIMELOCK_LEDGERS,
+    };
     let now_ledger = Ledgers::now(env);
     let now_ts = Seconds::now(env);
-    let eta_ledger = now_ledger.add(ADMIN_TIMELOCK_LEDGERS).raw();
-    let eta_timestamp = now_ts.add(ADMIN_TIMELOCK_LEDGERS.to_seconds()).raw();
+    let eta_ledger = now_ledger.add(delay).raw();
+    let eta_timestamp = now_ts.add(delay.to_seconds()).raw();
     pending.push_back((
         op_id,
         AdminChange {
-            op,
+            op: op.clone(),
             target: target.clone(),
             eta_ledger,
             eta_timestamp,
         },
     ));
     storage::save_pending_admin_changes(env, &pending);
-    events::admin_change_queued(env, caller, op_id, target, eta_ledger);
+    match op {
+        AdminOp::Upgrade(wasm_hash) => {
+            events::admin_change_queued_upgrade(env, caller, op_id, &wasm_hash, eta_ledger);
+        }
+        _ => {
+            events::admin_change_queued(env, caller, op_id, target, eta_ledger);
+        }
+    }
     Ok(op_id)
 }
 
@@ -108,6 +130,7 @@ pub fn execute_admin_change(env: &Env, caller: &Address, op_id: u32) -> Result<(
     match change.op {
         AdminOp::Add => apply_add_admin(env, caller, &change.target)?,
         AdminOp::Remove => apply_remove_admin(env, caller, &change.target)?,
+        AdminOp::Upgrade(wasm_hash) => apply_upgrade(env, caller, &wasm_hash)?,
     }
     events::admin_change_executed(env, caller, op_id, &change.target);
     Ok(())
@@ -168,6 +191,21 @@ fn apply_remove_admin(env: &Env, caller: &Address, target: &Address) -> Result<(
     }
     storage::remove_admin_entry(env, target);
     events::admin_removed(env, caller, target);
+    Ok(())
+}
+
+/// Applies a queued upgrade. The wasm must already be uploaded to the
+/// network; `update_current_contract_wasm` traps if the hash is unknown.
+fn apply_upgrade(
+    env: &Env,
+    caller: &Address,
+    wasm_hash: &BytesN<32>,
+) -> Result<(), ContractError> {
+    let old_version = storage::get_version(env);
+    env.deployer()
+        .update_current_contract_wasm(wasm_hash.clone());
+    storage::set_version(env, old_version + 1);
+    events::upgraded(env, caller, old_version, wasm_hash);
     Ok(())
 }
 
