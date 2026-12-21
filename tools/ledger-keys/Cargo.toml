@@ -8,4 +8,4 @@ publish = false
 [dependencies]
 indexer-contract = { path = "../..", features = ["lib"] }
 # `testutils` provides an off-chain `Env` for converting `DataKey` to XDR.
-soroban-sdk = { version = "=25.3.1", features = ["testutils"] }
+soroban-sdk = { workspace = true, features = ["testutils"] }

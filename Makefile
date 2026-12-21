@@ -1,4 +1,4 @@
-.PHONY: errors-json sdk-compat help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
+.PHONY: errors-json errors-lock sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
 
 STELLAR_CLI_VERSION ?= 28.1.0
 WASM_OUT_DIR := target/stellar
@@ -18,7 +18,11 @@ help:
 	@echo "  verify-deployment Verify a deployment's source commit and wasm hash (NETWORK=testnet)"
 	@echo "  script-check  Validate scripts and errors.json drift"
 	@echo "  errors-json   Regenerate errors.json from src/errors.rs"
+	@echo "  errors-lock   Verify errors.lock.json is append-only and matches errors.json"
 	@echo "  sdk-compat    SDK upgrade compatibility report vs origin/main"
+	@echo "  sdk-guard     Fail if cargo metadata resolves more than one soroban-sdk version"
+	@echo "  lockfile-check Fail if Cargo.lock is out of date with the workspace manifests"
+	@echo "  build-js      Build folder-validation-js for wasm32-unknown-unknown"
 	@echo "  snapshot-list List tracked Soroban auth snapshots"
 	@echo "  mutants       Run cargo-mutants with mutants.toml"
 	@echo "  check         Run local pre-PR gates"
@@ -44,6 +48,8 @@ test:
 	cargo test --workspace --locked
 
 # soroban-sdk >= 26 only builds wasm through the Stellar CLI.
+# The JS binding crate targets wasm32-unknown-unknown and is excluded from the
+# workspace, so it is never compiled into the contract wasm.
 build-wasm:
 	@command -v stellar >/dev/null || { echo "stellar CLI not found (expected $(STELLAR_CLI_VERSION))" >&2; exit 1; }
 	# SEP-0055 revision 0.4.1 (Updated 2025-03-12): deterministic source metadata.
@@ -54,6 +60,11 @@ build-optimized:
 	# SEP-0055 revision 0.4.1 (Updated 2025-03-12): deterministic source metadata.
 	stellar contract build --locked --optimize --meta source_repo=github:D-Indexer/Indexer-Contract --out-dir $(WASM_OUT_DIR)
 	@sha256sum $(OPTIMIZED_WASM)
+
+# Dedicated build path for the JS binding crate (wasm32-unknown-unknown).
+build-js:
+	cargo build -p folder-validation-js --target wasm32-unknown-unknown --locked
+=======
 
 # Kept for backwards compatibility with older docs.
 optimize-wasm: build-optimized
@@ -73,8 +84,29 @@ script-check:
 errors-json:
 	python3 scripts/errors_json.py
 
+errors-lock:
+	python3 scripts/errors_json.py --lock --check
+
 sdk-compat:
 	./scripts/sdk-compat.sh
+
+# Fail when the manifest resolves more than one soroban-sdk version.
+# Reuses the version extraction logic from scripts/sdk-compat.sh.
+sdk-guard:
+	@cargo metadata --locked --format-version 1 > /dev/null
+	@versions=$$(cargo metadata --locked --format-version 1 \
+		| python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join(sorted({p["version"] for p in d["packages"] if p["name"]=="soroban-sdk"})))'); \
+	count=$$(printf '%s\n' "$$versions" | grep -c . || true); \
+	if [ "$$count" -ne 1 ]; then \
+		echo "Expected exactly one soroban-sdk version, found $$count:" >&2; \
+		printf '%s\n' "$$versions" >&2; \
+		exit 1; \
+	fi; \
+	echo "soroban-sdk version: $$versions"
+
+# Fail early when Cargo.lock drifts from the workspace manifests.
+lockfile-check:
+	cargo update --workspace --locked --dry-run
 
 events-schema:
 	python3 scripts/events_schema.py
@@ -102,7 +134,7 @@ snapshot-check:
 		exit 1; \
 	}
 
-check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check
+check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check sdk-guard lockfile-check errors-lock
 
 # Reproducible build in the pinned linux/amd64 image (see Dockerfile).
 docker-build:

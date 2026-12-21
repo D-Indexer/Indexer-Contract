@@ -130,14 +130,14 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `execute_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_add` / `adm_rm`, then `adm_ex` | 2, 7, `AdminChangeNotFound` (22), `AdminChangeNotReady` (23), `AdminAlreadyExists` (10), `TooManyAdmins` (19), `AdminNotFound` (11), `CannotRemoveLastAdmin` (12) |
 | `cancel_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_cx` | 2, 7, 22 |
 | `upgrade` | `admin: Address, new_wasm_hash: BytesN<32>` | `admin` (must be an admin) | `upgraded` | 2, 7 |
-| `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3); fee token transfer failure aborts the call |
+| `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3), `AddressBlocked` (38); fee token transfer failure aborts the call |
 | `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2 |
 | `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `CommitmentMismatch` (30), then as `claim_folder` |
 | `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder` |
 | `renew_folder` | `owner: Address, periods: u32` | `owner` (pays the fee) | `folder_rn` | 2, `LeasesDisabled` (28), `InvalidRenewal` (27), 4 |
 | `set_claim_fee` | `admin: Address, token: Address, amount: i128, treasury: Address` | `admin` (must be an admin) | `fee_set` | 2, 7, `InvalidAmount` (20) |
 | `set_price_tiers` | `admin: Address, tiers: PriceTiers` | `admin` (must be an admin) | — | 2, 7, `InvalidPriceTiers` (26) |
-| `set_lease_config` | `admin: Address, period_days: u32, grace_days: u32` | `admin` (must be an admin) | — | 2, 7 |
+| `set_lease_config` | `admin: Address, period_days: u32, grace_days: u32` | `admin` (must be an admin) | — | 2, 7, `InvalidLeaseConfig` (40) |
 | `withdraw` | `admin: Address, token: Address, to: Address, amount: i128` | `admin` (must be an admin) | `withdraw` | 2, 7, 20, `InsufficientBalance` (21) |
 | `register_template` | `admin: Address, template_id: u32, metadata_uri: String` | `admin` (must be an admin) | `tmpl_reg` | 2, 7, `InvalidTemplateID` (17), `InvalidMetadataURI` (14), `TemplateAlreadyExists` (15), `TemplateLimitReached` (18) |
 | `set_guardians` | `owner: Address, guardians: Vec<Address>, threshold: u32` | `owner` | — | 2, 4, `RecoveryInProgress` (34), `InvalidGuardians` (32) |
@@ -237,6 +237,14 @@ Notes:
 
 Codes are stable. New errors are appended and never renumbered.
 
+The table below is the canonical numbering. It is generated from `src/errors.rs` and pinned by
+[`errors.lock.json`](errors.lock.json), an append-only name → code map: CI fails if an existing
+name changes its code, a code is reused, or an entry is deleted. Codes already deployed on testnet
+keep their numbers; every other variant was assigned a fresh code above the previous maximum.
+The full comparison of the five historical sources (deployed testnet wasm, the v0.1.0 upgrade
+fixture, `errors.json`, this README and `src/errors.rs`) is in
+[`docs/errors-reconciliation.md`](docs/errors-reconciliation.md).
+
 | Code | Error | Code | Error |
 |---|---|---|---|
 | 1 | `AlreadyInitialized` | 11 | `AdminNotFound` |
@@ -257,11 +265,16 @@ Codes are stable. New errors are appended and never renumbered.
 | 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
 | 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
-| 37 | `AlreadyApproved` | | |
+| 37 | `AlreadyApproved` | 38 | `AddressBlocked` |
+| 39 | `CannotBlockAdmin` | 40 | `InvalidLeaseConfig` |
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
-attached to each GitHub release.
+attached to each GitHub release. The TypeScript error map in
+[`clients/ts-e2e/src/errors.ts`](clients/ts-e2e/src/errors.ts) is generated from the same source
+and checked in CI, so the README, `errors.json`, the TS map and `src/errors.rs` always agree.
+Clients that hard-coded the pre-reconciliation numbers should follow the migration note in
+[`docs/errors-reconciliation.md`](docs/errors-reconciliation.md).
 
 ## How the backend indexer consumes events
 
@@ -338,6 +351,7 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 ## Documentation
 
 - [docs/EVENTS.md](docs/EVENTS.md): event schema (the backend depends on it)
+- [docs/errors-reconciliation.md](docs/errors-reconciliation.md): canonical error codes, the five-source comparison and the client migration note
 - [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
 - [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, known risks
@@ -352,6 +366,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 2. Branch from `main` and run `make check` before you push. CI runs the same gates.
 3. If you change a public function, event or error, update this README and
    [docs/EVENTS.md](docs/EVENTS.md) in the same PR. Never renumber errors or reorder event fields.
+   New errors are appended above the current maximum and recorded in `errors.lock.json`
+   (`make errors-json`); CI rejects any change to an existing name → code mapping.
 4. Add a test for every behaviour change. Auth changes should update `test_snapshots/`
    with `make snapshots`; CI fails when the tracked snapshots are stale.
 

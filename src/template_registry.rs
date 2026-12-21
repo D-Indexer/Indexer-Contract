@@ -6,7 +6,7 @@ use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
 use crate::storage;
-use crate::types::{Template, TemplateSubmission};
+use crate::types::{PortfolioNFT, Template, TemplateSubmission};
 use crate::validation;
 
 /// Validated, side-effect-free description of a template registration.
@@ -99,11 +99,29 @@ pub fn list_templates(env: &Env) -> Vec<u32> {
 pub struct SetUserTemplatePlan {
     pub owner: Address,
     pub template_id: u32,
+    /// Template the owner had selected before this change, if any.
+    pub previous_template: Option<u32>,
     /// Existing portfolio to keep in sync, if the owner has minted one.
     pub portfolio: Option<PortfolioNFT>,
+    /// `true` when the owner already had `template_id` selected. A no-op plan
+    /// must not write anything and must not emit `tmpl_set`.
+    pub no_op: bool,
 }
 
 /// Pure validation phase: checks auth and state, performs no writes.
+///
+/// This function must only read from storage. It never calls a
+/// `storage::*set*`, `storage::save_*` or `storage::remove_*` helper; every
+/// mutation (user template, usage counters, portfolio sync) happens in
+/// [`apply_set_user_template`]. Keeping planning read-only means callers such
+/// as `claim_and_mint` can plan and then abort without corrupting
+/// `TemplateUsage`.
+///
+/// Auth decision for the re-select case: `require_owner` runs *before* the
+/// no-op check, so re-selecting the current template still requires the
+/// owner's authorization. This keeps the auth surface uniform (every call to
+/// `set_user_template` authenticates the owner) and avoids leaking whether a
+/// template is already selected to an unauthenticated caller.
 pub fn plan_set_user_template(
     env: &Env,
     owner: &Address,
@@ -116,35 +134,58 @@ pub fn plan_set_user_template(
     identity_map::get_identity(env, owner)?;
     validation::require_valid_template_id(template_id)?;
     storage::get_template(env, template_id).ok_or(ContractError::TemplateNotFound)?;
-    let old_template = storage::get_user_template(env, owner);
-    if old_template == Some(template_id) {
-        return Ok(());
+
+    let previous_template = storage::get_user_template(env, owner);
+    if previous_template == Some(template_id) {
+        return Ok(SetUserTemplatePlan {
+            owner: owner.clone(),
+            template_id,
+            previous_template,
+            portfolio: None,
+            no_op: true,
+        });
     }
-    storage::set_user_template(env, owner, template_id);
-    if let Some(old_id) = old_template {
-        let old_usage = storage::get_template_usage(env, old_id);
-        storage::set_template_usage(env, old_id, old_usage.saturating_sub(1));
-    }
-    let new_usage = storage::get_template_usage(env, template_id);
-    storage::set_template_usage(env, template_id, new_usage.saturating_add(1));
+
     // A minted portfolio always renders with the owner's current template.
-    if let Some(mut nft) = storage::load_portfolio(env, owner) {
+    let portfolio = storage::load_portfolio(env, owner).map(|mut nft| {
         nft.template_id = template_id;
         nft
     });
+
     Ok(SetUserTemplatePlan {
         owner: owner.clone(),
         template_id,
+        previous_template,
         portfolio,
+        no_op: false,
     })
 }
 
 /// Write phase: applies a plan and emits its events.
+///
+/// Performs every storage mutation for a template switch: the user template,
+/// the saturating usage counter adjustments (decrement the old ID, increment
+/// the new one), the portfolio `template_id` sync and, when wired, the
+/// royalty charge. `tmpl_set` is emitted exactly once per effective change and
+/// never for a no-op re-select.
 pub fn apply_set_user_template(env: &Env, plan: &SetUserTemplatePlan) {
+    if plan.no_op {
+        return;
+    }
+
     storage::set_user_template(env, &plan.owner, plan.template_id);
+
+    if let Some(old_id) = plan.previous_template {
+        let old_usage = storage::get_template_usage(env, old_id);
+        storage::set_template_usage(env, old_id, old_usage.saturating_sub(1));
+    }
+    let new_usage = storage::get_template_usage(env, plan.template_id);
+    storage::set_template_usage(env, plan.template_id, new_usage.saturating_add(1));
+
     if let Some(nft) = &plan.portfolio {
         storage::save_portfolio(env, nft);
     }
+
     events::template_assigned(env, &plan.owner, plan.template_id);
 }
 

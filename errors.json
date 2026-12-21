@@ -220,5 +220,23 @@
     "name": "AlreadyApproved",
     "description": "The guardian already approved this recovery.",
     "user_message": "You have already approved this recovery."
+  },
+  {
+    "code": 38,
+    "name": "AddressBlocked",
+    "description": "The address is blocked and cannot perform this action.",
+    "user_message": "This address has been blocked."
+  },
+  {
+    "code": 39,
+    "name": "CannotBlockAdmin",
+    "description": "An admin address cannot be blocked.",
+    "user_message": "Admin addresses cannot be blocked."
+  },
+  {
+    "code": 40,
+    "name": "InvalidLeaseConfig",
+    "description": "The lease configuration is malformed.",
+    "user_message": "The lease settings are not valid."
   }
 ]

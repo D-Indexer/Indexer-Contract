@@ -6,6 +6,7 @@ starting with `User message:`.
 
   python3 scripts/errors_json.py          # write errors.json
   python3 scripts/errors_json.py --check  # fail if errors.json is stale
+  python3 scripts/errors_json.py --lock   # write/check errors.lock.json
 """
 import json
 import re
@@ -15,9 +16,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "errors.rs"
 OUT = ROOT / "errors.json"
+LOCK = ROOT / "errors.lock.json"
+README = ROOT / "README.md"
+TS_OUT = ROOT / "clients" / "ts-e2e" / "src" / "errors.ts"
 USER_PREFIX = "User message:"
 
 VARIANT = re.compile(r"^\s*([A-Z][A-Za-z0-9]*)\s*=\s*(\d+)\s*,?\s*$")
+README_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*`?([A-Z][A-Za-z0-9]*)`?\s*\|")
+TS_ENTRY = re.compile(r"^\s*(\d+)\s*:\s*['\"]([A-Z][A-Za-z0-9]*)['\"]\s*,?\s*$")
 
 
 def parse(text):
@@ -52,18 +58,123 @@ def render(errors):
     return json.dumps(errors, indent=2) + "\n"
 
 
+def render_lock(errors):
+    lock = {e["name"]: e["code"] for e in sorted(errors, key=lambda e: e["code"])}
+    return json.dumps(lock, indent=2) + "\n"
+
+
+def check_lock(errors, existing):
+    """Enforce the append-only rule against an existing lock mapping.
+
+    Returns a list of human-readable violations (empty when valid).
+    """
+    current = {e["name"]: e["code"] for e in errors}
+    problems = []
+    for name, code in existing.items():
+        if name not in current:
+            problems.append(f"{name} (code {code}) was deleted from ContractError")
+        elif current[name] != code:
+            problems.append(
+                f"{name} changed code {code} -> {current[name]}; codes are append-only"
+            )
+    seen = {}
+    for name, code in current.items():
+        if code in seen and seen[code] != name:
+            problems.append(f"code {code} is reused by {seen[code]} and {name}")
+        seen[code] = name
+    if existing:
+        max_existing = max(existing.values())
+        for name, code in current.items():
+            if name not in existing and code <= max_existing:
+                problems.append(
+                    f"new error {name} uses code {code}; new errors must be appended "
+                    f"above the current maximum ({max_existing})"
+                )
+    return problems
+
+
+def parse_readme(text):
+    """Extract (code, name) pairs from the README error-code table."""
+    rows = []
+    for line in text.splitlines():
+        match = README_ROW.match(line.strip())
+        if match:
+            rows.append((int(match.group(1)), match.group(2)))
+    return rows
+
+
+def parse_ts(text):
+    """Extract (code, name) pairs from the TS error map."""
+    rows = []
+    for line in text.splitlines():
+        match = TS_ENTRY.match(line)
+        if match:
+            rows.append((int(match.group(1)), match.group(2)))
+    return rows
+
+
+def check_sources(errors):
+    """Verify errors.json, the README table and the TS map agree with the source."""
+    problems = []
+    expected = render(errors)
+    if not OUT.exists() or OUT.read_text() != expected:
+        problems.append("errors.json is stale; run: python3 scripts/errors_json.py")
+    pairs = sorted((e["code"], e["name"]) for e in errors)
+    if not README.exists():
+        problems.append("README.md is missing")
+    elif sorted(parse_readme(README.read_text())) != pairs:
+        problems.append(
+            "README.md error-code table disagrees with src/errors.rs; "
+            "run: python3 scripts/errors_json.py"
+        )
+    if not TS_OUT.exists():
+        problems.append(f"{TS_OUT.relative_to(ROOT)} is missing")
+    elif sorted(parse_ts(TS_OUT.read_text())) != pairs:
+        problems.append(
+            f"{TS_OUT.relative_to(ROOT)} disagrees with src/errors.rs; "
+            "run: python3 scripts/errors_json.py"
+        )
+    return problems
+
+
 def main(argv):
     try:
-        expected = render(parse(SRC.read_text()))
+        errors = parse(SRC.read_text())
     except ValueError as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
+    if "--lock" in argv:
+        expected = render_lock(errors)
+        if "--check" in argv:
+            if not LOCK.exists():
+                print("errors.lock.json is missing; run: python3 scripts/errors_json.py --lock", file=sys.stderr)
+                return 1
+            existing = json.loads(LOCK.read_text())
+            problems = check_lock(errors, existing)
+            if problems:
+                for problem in problems:
+                    print(f"error: {problem}", file=sys.stderr)
+                return 1
+            if LOCK.read_text() != expected:
+                print("errors.lock.json is stale; run: python3 scripts/errors_json.py --lock", file=sys.stderr)
+                return 1
+            return 0
+        existing = json.loads(LOCK.read_text()) if LOCK.exists() else {}
+        problems = check_lock(errors, existing)
+        if problems:
+            for problem in problems:
+                print(f"error: {problem}", file=sys.stderr)
+            return 1
+        LOCK.write_text(expected)
+        return 0
     if "--check" in argv:
-        if not OUT.exists() or OUT.read_text() != expected:
-            print("errors.json is stale; run: python3 scripts/errors_json.py", file=sys.stderr)
+        problems = check_sources(errors)
+        if problems:
+            for problem in problems:
+                print(f"error: {problem}", file=sys.stderr)
             return 1
         return 0
-    OUT.write_text(expected)
+    OUT.write_text(render(errors))
     return 0
 
 

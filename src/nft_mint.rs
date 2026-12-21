@@ -6,7 +6,9 @@ use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
 use crate::storage;
-use crate::template_registry::{require_schema_supported, require_template_allowed};
+use crate::template_registry::{
+    require_schema_supported, require_template_allowed, sync_user_template_usage,
+};
 use crate::types::PortfolioNFT;
 use crate::validation;
 
@@ -31,8 +33,8 @@ pub fn plan_mint_portfolio(
     // Must have claimed a Folder name before minting
     identity_map::get_identity(env, owner)?;
 
-    check_mint(env, owner, template_id, ipfs_cid)?;
-    apply_mint(env, owner, template_id, ipfs_cid);
+    let plan = check_mint(env, owner, template_id, ipfs_cid)?;
+    apply_mint_portfolio(env, &plan);
     Ok(())
 }
 
@@ -53,7 +55,15 @@ pub fn claim_and_mint(
     check_mint(env, owner, template_id, ipfs_cid)?;
 
     identity_map::apply_claim(env, owner, owner, folder_name, claim);
-    apply_mint(env, owner, template_id, ipfs_cid);
+    let plan = MintPortfolioPlan {
+        nft: PortfolioNFT {
+            owner: owner.clone(),
+            template_id,
+            ipfs_cid: ipfs_cid.clone(),
+            minted_at: env.ledger().timestamp(),
+        },
+    };
+    apply_mint_portfolio(env, &plan);
     Ok(())
 }
 
@@ -64,21 +74,17 @@ fn check_mint(
     owner: &Address,
     template_id: u32,
     ipfs_cid: &String,
-) -> Result<(), ContractError> {
+) -> Result<MintPortfolioPlan, ContractError> {
     // Prevent double-mint (single read, also refreshes the entry's TTL)
     if storage::load_portfolio(env, owner).is_some() {
         return Err(ContractError::PortfolioAlreadyMinted);
-    }
-    // Slot 0 is always available, so extra slots get one less than the cap.
-    let mut extra_slots = storage::get_extra_slots(env, owner);
-    if slot != 0 && extra_slots.len() >= MAX_PORTFOLIOS_PER_OWNER - 1 {
-        return Err(ContractError::PortfolioLimitReached);
     }
 
     validation::require_valid_template_id(template_id)?;
     validation::require_valid_ipfs_cid(ipfs_cid)?;
     storage::get_template(env, template_id).ok_or(ContractError::TemplateNotFound)?;
-    royalties::charge_on_switch(env, owner, template_id)?;
+    require_template_allowed(env, template_id)?;
+    require_schema_supported(env, template_id)?;
 
     Ok(MintPortfolioPlan {
         nft: PortfolioNFT {
@@ -92,24 +98,16 @@ fn check_mint(
 
 /// Write phase: applies a plan and emits its events.
 pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
+    let owner = &plan.nft.owner;
+    let template_id = plan.nft.template_id;
     storage::save_portfolio(env, &plan.nft);
-    // Keep the user's template selection consistent with the minted portfolio.
-    if storage::get_user_template(env, owner).is_none() {
-        let usage = storage::get_template_usage(env, template_id);
-        storage::set_template_usage(env, template_id, usage.saturating_add(1));
-    } else if let Some(old_id) = storage::get_user_template(env, owner) {
-        if old_id != template_id {
-            let old_usage = storage::get_template_usage(env, old_id);
-            storage::set_template_usage(env, old_id, old_usage.saturating_sub(1));
-            let new_usage = storage::get_template_usage(env, template_id);
-            storage::set_template_usage(env, template_id, new_usage.saturating_add(1));
-        }
-    }
-    storage::set_user_template(env, owner, template_id);
+    // Keep the user's template selection and usage counters consistent with
+    // the minted portfolio. Shared with `template_registry` so there is a
+    // single code path for usage accounting.
+    sync_user_template_usage(env, owner, template_id);
     // Mint isn't rate-limited, but it starts the owner's update interval.
     storage::set_last_update(env, owner, storage::get_min_update_interval(env));
-    events::portfolio_minted(env, owner, template_id, ipfs_cid);
-    Ok(())
+    events::portfolio_minted(env, owner, template_id, &plan.nft.ipfs_cid);
 }
 
 pub fn mint_portfolio(

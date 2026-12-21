@@ -31,6 +31,15 @@ export const ErrorCode = {
   UpdateTooSoon: 20,
   InvalidUpdateInterval: 21,
   InvalidBatchSize: 22,
+  AdminChangeNotFound: 23,
+  AdminChangeNotReady: 24,
+  CommitmentNotFound: 25,
+  NotGuardian: 26,
+  AddressBlocked: 27,
+  CannotBlockAdmin: 28,
+  InvalidLeaseConfig: 29,
+  LeasesDisabled: 30,
+  AdminChangeQueueFull: 31,
 } as const;
 
 const CONTRACT_ERROR = /Error\(Contract, #(\d+)\)/;

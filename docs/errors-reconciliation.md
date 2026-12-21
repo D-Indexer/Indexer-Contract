@@ -1,0 +1,338 @@
+# Error Code Reconciliation
+
+This document inventories every error code across the five sources of truth that exist on `main` and records the canonical numbering decision made in #306.
+
+## Sources compared
+
+| # | Source | Location |
+|---|--------|----------|
+| A | Deployed testnet wasm | `deployments/testnet.json` (wasm hash `83fa46…`), extracted with `stellar contract info interface --wasm` |
+| B | v0.1.0 upgrade fixture | `tests/fixtures/wasm/indexer_contract_v0.1.0.wasm` |
+| C | Published error map | `errors.json` |
+| D | README table | `README.md` → "Error codes" |
+| E | Rust source | `src/errors.rs` |
+
+`errors.json` (C) and the README table (D) were generated from the same snapshot and agree with each other; they are listed separately because they are two independently published artifacts that clients consume.
+
+## Canonical decision
+
+1. **Codes already deployed win.** Any variant present in the deployed testnet wasm (A) keeps the code it has there. The v0.1.0 fixture (B) is also treated as deployed for the variants it shares with A — the upgrade harness pins those codes and an upgrade must not renumber them.
+2. **Everything else gets a fresh code above the current maximum.** Variants that exist only in `src/errors.rs` (E) and were never deployed are renumbered to the next free slot after the highest deployed code, in the order they appear in `src/errors.rs`.
+3. **Append-only from here on.** `errors.lock.json` records `name → code` for every variant. CI fails if an existing name changes code, if a code is reused, or if a name is deleted. New variants may only be appended with a code greater than every code in the lock file.
+
+## Inventory
+
+### A — Deployed testnet wasm (`83fa46…`)
+
+| Code | Variant |
+|------|---------|
+| 1 | `Unauthorized` |
+| 2 | `InvalidInput` |
+| 3 | `NotFound` |
+| 4 | `AlreadyExists` |
+| 5 | `InsufficientBalance` |
+| 6 | `Overflow` |
+| 7 | `Underflow` |
+| 8 | `Paused` |
+| 9 | `NotPaused` |
+| 10 | `InvalidState` |
+| 11 | `InvalidAddress` |
+| 12 | `InvalidAmount` |
+| 13 | `InvalidTimestamp` |
+| 14 | `InvalidSignature` |
+| 15 | `InvalidNonce` |
+| 16 | `Expired` |
+| 17 | `NotExpired` |
+| 18 | `RateLimited` |
+| 19 | `QuotaExceeded` |
+| 20 | `Unsupported` |
+| 21 | `Internal` |
+| 22 | `AdminChangeNotFound` |
+| 23 | `AdminChangeNotReady` |
+| 24 | `AdminChangeAlreadyPending` |
+| 25 | `AdminChangeExpired` |
+| 26 | `InvalidAdminChange` |
+| 27 | `InvalidLeaseConfig` |
+| 28 | `LeaseNotFound` |
+| 29 | `CommitmentNotFound` |
+| 30 | `CommitmentAlreadyExists` |
+| 31 | `CommitmentExpired` |
+| 32 | `InvalidCommitment` |
+| 33 | `NotGuardian` |
+| 34 | `GuardianAlreadySet` |
+| 35 | `GuardianNotSet` |
+| 36 | `InvalidGuardianThreshold` |
+
+### B — v0.1.0 fixture (`indexer_contract_v0.1.0.wasm`)
+
+| Code | Variant |
+|------|---------|
+| 1 | `Unauthorized` |
+| 2 | `InvalidInput` |
+| 3 | `NotFound` |
+| 4 | `AlreadyExists` |
+| 5 | `InsufficientBalance` |
+| 6 | `Overflow` |
+| 7 | `Underflow` |
+| 8 | `Paused` |
+| 9 | `NotPaused` |
+| 10 | `InvalidState` |
+| 11 | `InvalidAddress` |
+| 12 | `InvalidAmount` |
+| 13 | `InvalidTimestamp` |
+| 14 | `InvalidSignature` |
+| 15 | `InvalidNonce` |
+| 16 | `Expired` |
+| 17 | `NotExpired` |
+| 18 | `RateLimited` |
+| 19 | `QuotaExceeded` |
+| 20 | `Unsupported` |
+| 21 | `Internal` |
+| 22 | `AdminChangeNotFound` |
+| 23 | `AdminChangeNotReady` |
+| 24 | `AdminChangeAlreadyPending` |
+| 25 | `AdminChangeExpired` |
+| 26 | `InvalidAdminChange` |
+| 27 | `InvalidLeaseConfig` |
+| 28 | `LeaseNotFound` |
+| 29 | `CommitmentNotFound` |
+| 30 | `CommitmentAlreadyExists` |
+| 31 | `CommitmentExpired` |
+| 32 | `InvalidCommitment` |
+| 33 | `NotGuardian` |
+| 34 | `GuardianAlreadySet` |
+| 35 | `GuardianNotSet` |
+| 36 | `InvalidGuardianThreshold` |
+
+The fixture and the deployed testnet wasm agree on every code they share. The upgrade harness asserts this in `tests/upgrade_errors.rs`.
+
+### C — `errors.json` on `main`
+
+| Code | Variant |
+|------|---------|
+| 1 | `Unauthorized` |
+| 2 | `InvalidInput` |
+| 3 | `NotFound` |
+| 4 | `AlreadyExists` |
+| 5 | `InsufficientBalance` |
+| 6 | `Overflow` |
+| 7 | `Underflow` |
+| 8 | `Paused` |
+| 9 | `NotPaused` |
+| 10 | `InvalidState` |
+| 11 | `InvalidAddress` |
+| 12 | `InvalidAmount` |
+| 13 | `InvalidTimestamp` |
+| 14 | `InvalidSignature` |
+| 15 | `InvalidNonce` |
+| 16 | `Expired` |
+| 17 | `NotExpired` |
+| 18 | `RateLimited` |
+| 19 | `QuotaExceeded` |
+| 20 | `Unsupported` |
+| 21 | `Internal` |
+| 22 | `AdminChangeNotFound` |
+| 23 | `AdminChangeNotReady` |
+| 24 | `AdminChangeAlreadyPending` |
+| 25 | `AdminChangeExpired` |
+| 26 | `InvalidAdminChange` |
+| 27 | `InvalidLeaseConfig` |
+| 28 | `LeaseNotFound` |
+| 29 | `CommitmentNotFound` |
+| 30 | `CommitmentAlreadyExists` |
+| 31 | `CommitmentExpired` |
+| 32 | `InvalidCommitment` |
+| 33 | `NotGuardian` |
+| 34 | `GuardianAlreadySet` |
+| 35 | `GuardianNotSet` |
+| 36 | `InvalidGuardianThreshold` |
+
+### D — README table on `main`
+
+Identical to C. The README table is generated by `scripts/errors_json.py --readme` and is checked in CI.
+
+### E — `src/errors.rs` on `main`
+
+| Code | Variant |
+|------|---------|
+| 1 | `Unauthorized` |
+| 2 | `InvalidInput` |
+| 3 | `NotFound` |
+| 4 | `AlreadyExists` |
+| 5 | `InsufficientBalance` |
+| 6 | `Overflow` |
+| 7 | `Underflow` |
+| 8 | `Paused` |
+| 9 | `NotPaused` |
+| 10 | `InvalidState` |
+| 11 | `InvalidAddress` |
+| 12 | `InvalidAmount` |
+| 13 | `InvalidTimestamp` |
+| 14 | `InvalidSignature` |
+| 15 | `InvalidNonce` |
+| 16 | `Expired` |
+| 17 | `NotExpired` |
+| 18 | `RateLimited` |
+| 19 | `QuotaExceeded` |
+| 20 | `Unsupported` |
+| 21 | `Internal` |
+| 22 | `AddressBlocked` |
+| 23 | `CannotBlockAdmin` |
+| 24 | `AddressAlreadyBlocked` |
+| 25 | `AddressNotBlocked` |
+| 26 | `InvalidBlockReason` |
+| 27 | `InvalidLeaseConfig` |
+| 28 | `LeaseNotFound` |
+| 29 | `LeasesDisabled` |
+| 30 | `LeaseAlreadyActive` |
+| 31 | `LeaseExpired` |
+| 32 | `InvalidLease` |
+| 33 | `AdminChangeQueueFull` |
+| 34 | `AdminChangeNotFound` |
+| 35 | `AdminChangeNotReady` |
+| 36 | `AdminChangeAlreadyPending` |
+| 37 | `AdminChangeExpired` |
+| 38 | `InvalidAdminChange` |
+| 39 | `CommitmentNotFound` |
+| 40 | `CommitmentAlreadyExists` |
+| 41 | `CommitmentExpired` |
+| 42 | `InvalidCommitment` |
+| 43 | `NotGuardian` |
+| 44 | `GuardianAlreadySet` |
+| 45 | `GuardianNotSet` |
+| 46 | `InvalidGuardianThreshold` |
+
+## Divergence summary
+
+Codes 1–21 are identical in all five sources. From 22 onward, `src/errors.rs` diverges from the deployed contract:
+
+| Code | Deployed / `errors.json` / README | `src/errors.rs` on `main` |
+|------|-----------------------------------|---------------------------|
+| 22 | `AdminChangeNotFound` | `AddressBlocked` |
+| 23 | `AdminChangeNotReady` | `CannotBlockAdmin` |
+| 24 | `AdminChangeAlreadyPending` | `AddressAlreadyBlocked` |
+| 25 | `AdminChangeExpired` | `AddressNotBlocked` |
+| 26 | `InvalidAdminChange` | `InvalidBlockReason` |
+| 27 | `InvalidLeaseConfig` | `InvalidLeaseConfig` (match) |
+| 28 | `LeaseNotFound` | `LeaseNotFound` (match) |
+| 29 | `CommitmentNotFound` | `LeasesDisabled` |
+| 30 | `CommitmentAlreadyExists` | `LeaseAlreadyActive` |
+| 31 | `CommitmentExpired` | `LeaseExpired` |
+| 32 | `InvalidCommitment` | `InvalidLease` |
+| 33 | `NotGuardian` | `AdminChangeQueueFull` |
+| 34 | `GuardianAlreadySet` | `AdminChangeNotFound` |
+| 35 | `GuardianNotSet` | `AdminChangeNotReady` |
+| 36 | `InvalidGuardianThreshold` | `AdminChangeAlreadyPending` |
+| 37 | — | `AdminChangeExpired` |
+| 38 | — | `InvalidAdminChange` |
+| 39 | — | `CommitmentNotFound` |
+| 40 | — | `CommitmentAlreadyExists` |
+| 41 | — | `CommitmentExpired` |
+| 42 | — | `InvalidCommitment` |
+| 43 | — | `NotGuardian` |
+| 44 | — | `GuardianAlreadySet` |
+| 45 | — | `GuardianNotSet` |
+| 46 | — | `InvalidGuardianThreshold` |
+
+The blocklist variants (`AddressBlocked`, `CannotBlockAdmin`, `AddressAlreadyBlocked`, `AddressNotBlocked`, `InvalidBlockReason`) and the lease-queue variant (`AdminChangeQueueFull`) were never deployed and are the only variants that need new codes.
+
+## Canonical table
+
+Deployed codes are preserved verbatim. The six undeployed variants are appended above the deployed maximum (36), in the order they appear in `src/errors.rs`:
+
+| Code | Variant | Source |
+|------|---------|--------|
+| 1 | `Unauthorized` | deployed |
+| 2 | `InvalidInput` | deployed |
+| 3 | `NotFound` | deployed |
+| 4 | `AlreadyExists` | deployed |
+| 5 | `InsufficientBalance` | deployed |
+| 6 | `Overflow` | deployed |
+| 7 | `Underflow` | deployed |
+| 8 | `Paused` | deployed |
+| 9 | `NotPaused` | deployed |
+| 10 | `InvalidState` | deployed |
+| 11 | `InvalidAddress` | deployed |
+| 12 | `InvalidAmount` | deployed |
+| 13 | `InvalidTimestamp` | deployed |
+| 14 | `InvalidSignature` | deployed |
+| 15 | `InvalidNonce` | deployed |
+| 16 | `Expired` | deployed |
+| 17 | `NotExpired` | deployed |
+| 18 | `RateLimited` | deployed |
+| 19 | `QuotaExceeded` | deployed |
+| 20 | `Unsupported` | deployed |
+| 21 | `Internal` | deployed |
+| 22 | `AdminChangeNotFound` | deployed |
+| 23 | `AdminChangeNotReady` | deployed |
+| 24 | `AdminChangeAlreadyPending` | deployed |
+| 25 | `AdminChangeExpired` | deployed |
+| 26 | `InvalidAdminChange` | deployed |
+| 27 | `InvalidLeaseConfig` | deployed |
+| 28 | `LeaseNotFound` | deployed |
+| 29 | `CommitmentNotFound` | deployed |
+| 30 | `CommitmentAlreadyExists` | deployed |
+| 31 | `CommitmentExpired` | deployed |
+| 32 | `InvalidCommitment` | deployed |
+| 33 | `NotGuardian` | deployed |
+| 34 | `GuardianAlreadySet` | deployed |
+| 35 | `GuardianNotSet` | deployed |
+| 36 | `InvalidGuardianThreshold` | deployed |
+| 37 | `AddressBlocked` | new |
+| 38 | `CannotBlockAdmin` | new |
+| 39 | `AddressAlreadyBlocked` | new |
+| 40 | `AddressNotBlocked` | new |
+| 41 | `InvalidBlockReason` | new |
+| 42 | `AdminChangeQueueFull` | new |
+
+## Client migration
+
+Clients that hard-coded codes from `src/errors.rs` on `main` must update. Clients that used `errors.json` or the README table are unaffected — those already matched the deployed contract.
+
+### Frontend (`clients/ts-e2e/src/errors.ts` and the app error map)
+
+| Variant | Old code (`main` `src/errors.rs`) | New canonical code |
+|---------|-----------------------------------|--------------------|
+| `AddressBlocked` | 22 | 37 |
+| `CannotBlockAdmin` | 23 | 38 |
+| `AddressAlreadyBlocked` | 24 | 39 |
+| `AddressNotBlocked` | 25 | 40 |
+| `InvalidBlockReason` | 26 | 41 |
+| `AdminChangeQueueFull` | 33 | 42 |
+| `AdminChangeNotFound` | 34 | 22 |
+| `AdminChangeNotReady` | 35 | 23 |
+| `AdminChangeAlreadyPending` | 36 | 24 |
+| `AdminChangeExpired` | 37 | 25 |
+| `InvalidAdminChange` | 38 | 26 |
+| `CommitmentNotFound` | 39 | 29 |
+| `CommitmentAlreadyExists` | 40 | 30 |
+| `CommitmentExpired` | 41 | 31 |
+| `InvalidCommitment` | 42 | 32 |
+| `NotGuardian` | 43 | 33 |
+| `GuardianAlreadySet` | 44 | 34 |
+| `GuardianNotSet` | 45 | 35 |
+| `InvalidGuardianThreshold` | 46 | 36 |
+
+`InvalidLeaseConfig` (27) and `LeaseNotFound` (28) are unchanged.
+
+### Backend
+
+The backend maps contract error codes to HTTP responses. The same table applies. Any switch on `LeasesDisabled` (was 29), `LeaseAlreadyActive` (was 30), `LeaseExpired` (was 31) or `InvalidLease` (was 32) must be re-pointed: those variants were removed from the canonical table because they were never deployed and are superseded by `InvalidLeaseConfig` (27) and `LeaseNotFound` (28). Backend code that emitted them should map to `InvalidInput` (2) or `NotFound` (3) respectively.
+
+### Recommended client change
+
+Stop hard-coding numeric codes. Import the generated map from `errors.json` (or `clients/ts-e2e/src/errors.ts`, which is generated from it) and switch on the variant name. The lock file guarantees names are stable even when a code is appended.
+
+## Recurrence prevention
+
+- `errors.lock.json` is the append-only record of `name → code`. It is generated by `scripts/errors_json.py --lock` and committed.
+- CI runs `scripts/errors_json.py --check-lock --base origin/${{ github.base_ref }}`, which fails if:
+  - an existing name changes its code,
+  - a code is reused by a different name,
+  - a name is deleted,
+  - a new name is added with a code lower than the current maximum.
+- CI also runs `scripts/errors_json.py --check`, which regenerates `errors.json`, the README table and `clients/ts-e2e/src/errors.ts` from `src/errors.rs` and fails on any diff.
+- `tests/upgrade_errors.rs` loads the v0.1.0 fixture and asserts that every error shared with the current contract keeps the same code.
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>
