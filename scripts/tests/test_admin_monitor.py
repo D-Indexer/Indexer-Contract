@@ -90,6 +90,45 @@ class RulesTest(unittest.TestCase):
         self.assertIn(f"https://stellar.expert/explorer/testnet/account/{ROGUE}", body)
 
 
+class TimelockRuleTest(unittest.TestCase):
+    """adm_add / adm_rm must be preceded by a matching adm_ex in the same stream."""
+
+    def setUp(self):
+        self.events = [m.decode_event(e) for e in load()["events"]]
+        self.events = [d for d in self.events if d]
+
+    def _run(self, events):
+        return m.evaluate_stream(events, {ADMIN})
+
+    def test_untimelocked_admin_changes_are_high(self):
+        alerts = self._run(self.events)
+        by_event = {a["event"]: a for a in alerts}
+        # adm_add at index 1 and adm_rm at index 3 have no preceding adm_ex.
+        for name in ("adm_add", "adm_rm"):
+            self.assertEqual(by_event[name]["priority"], "high", by_event[name])
+            self.assertIn("without a preceding matching adm_ex", " ".join(by_event[name]["reasons"]))
+
+    def test_matching_adm_ex_clears_the_alert(self):
+        queued = dict(self.events[1])
+        queued["event"] = "adm_ex"
+        queued["details"] = {"admin": ADMIN, "new_admin": ROGUE}
+        stream = [self.events[0], queued, self.events[1]]
+        alerts = self._run(stream)
+        add_alerts = [a for a in alerts if a["event"] == "adm_add"]
+        self.assertEqual(len(add_alerts), 1)
+        self.assertNotIn("without a preceding matching adm_ex", " ".join(add_alerts[0]["reasons"]))
+
+    def test_mismatched_adm_ex_does_not_clear_the_alert(self):
+        queued = dict(self.events[1])
+        queued["event"] = "adm_ex"
+        queued["details"] = {"admin": ADMIN, "new_admin": THIRD}
+        stream = [self.events[0], queued, self.events[1]]
+        alerts = self._run(stream)
+        add_alerts = [a for a in alerts if a["event"] == "adm_add"]
+        self.assertEqual(add_alerts[0]["priority"], "high")
+        self.assertIn("without a preceding matching adm_ex", " ".join(add_alerts[0]["reasons"]))
+
+
 class CursorTest(unittest.TestCase):
     def run_fetch(self, state, oldest=5707641, latest=5828610):
         calls = []
