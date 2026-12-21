@@ -197,6 +197,12 @@ pub enum ContractError {
     /// The reveal window has closed; the commitment can no longer be revealed.
     /// User message: The reveal window has closed.
     RevealWindowClosed = 64,
+    /// The recovery has supermajority guardian approval and cannot be cancelled by the owner key.
+    /// User message: This recovery has enough guardian approvals and cannot be cancelled.
+    RecoveryNotCancellable = 65,
+    /// The recovery escalation cooldown has not elapsed yet.
+    /// User message: The recovery cooldown has not elapsed yet. Please try again later.
+    RecoveryCooldownActive = 66,
 }
 
 #[cfg(test)]
@@ -270,6 +276,8 @@ mod tests {
         ("TokenNotFound", 62),
         ("TreasuryNotSet", 63),
         ("RevealWindowClosed", 64),
+        ("RecoveryNotCancellable", 65),
+        ("RecoveryCooldownActive", 66),
     ];
 
     #[test]
@@ -340,6 +348,8 @@ mod tests {
                 "TokenNotFound" => ContractError::TokenNotFound,
                 "TreasuryNotSet" => ContractError::TreasuryNotSet,
                 "RevealWindowClosed" => ContractError::RevealWindowClosed,
+                "RecoveryNotCancellable" => ContractError::RecoveryNotCancellable,
+                "RecoveryCooldownActive" => ContractError::RecoveryCooldownActive,
                 other => panic!("unknown variant in table: {other}"),
             };
             assert_eq!(variant as u32, *code, "code mismatch for {name}");

@@ -9,7 +9,7 @@
 
 use soroban_sdk::{Address, Env, Vec};
 
-use crate::access_control::require_owner;
+use crate::access_control::{require_not_blocked, require_owner};
 use crate::constants::{MAX_GUARDIANS, RECOVERY_DELAY};
 use crate::errors::ContractError;
 use crate::events;
@@ -81,6 +81,7 @@ pub fn initiate_recovery(
     new_owner: &Address,
 ) -> Result<(), ContractError> {
     require_guardian(env, guardian, owner)?;
+    require_not_blocked(env, &[guardian, new_owner])?;
     storage::get_owner_folder(env, owner).ok_or(ContractError::FolderNotFound)?;
     if storage::get_recovery(env, owner).is_some() {
         return Err(ContractError::RecoveryInProgress);
@@ -108,6 +109,7 @@ pub fn approve_recovery(
     owner: &Address,
 ) -> Result<(), ContractError> {
     require_guardian(env, guardian, owner)?;
+    require_not_blocked(env, &[guardian])?;
     let mut recovery = storage::get_recovery(env, owner).ok_or(ContractError::RecoveryNotFound)?;
     if recovery.approvals.contains(guardian) {
         return Err(ContractError::AlreadyApproved);
@@ -134,16 +136,39 @@ pub fn execute_recovery(env: &Env, owner: &Address) -> Result<Address, ContractE
     }
     // new_owner may have claimed a Folder since the recovery was initiated.
     require_free_target(env, owner, &recovery.new_owner)?;
+    // The target may have been blocked after the recovery was initiated.
+    require_not_blocked(env, &[&recovery.new_owner])?;
 
     storage::rekey_identity(env, &folder_name, owner, &recovery.new_owner);
     events::recovery_executed(env, owner, &recovery.new_owner, &folder_name);
     Ok(recovery.new_owner)
 }
 
+/// The owner key can veto a recovery, which defends against colluding
+/// guardians. A stolen owner key must not be able to veto forever, so once a
+/// supermajority of guardians has approved (see the recovery escalation ADR)
+/// the recovery is uncancellable by the owner key.
 pub fn cancel_recovery(env: &Env, owner: &Address) -> Result<(), ContractError> {
     require_owner(env, owner)?;
     let recovery = storage::get_recovery(env, owner).ok_or(ContractError::RecoveryNotFound)?;
+    if let Some(config) = storage::get_guardians(env, owner) {
+        if recovery.approvals.len() >= override_threshold(config.threshold, config.guardians.len()) {
+            return Err(ContractError::RecoveryUncancellable);
+        }
+    }
     storage::remove_recovery(env, owner);
     events::recovery_cancelled(env, owner, &recovery.new_owner);
     Ok(())
+}
+
+/// Number of guardian approvals that make a recovery immune to an owner-key
+/// cancellation: a strict supermajority of the guardian set, and never fewer
+/// than the configured threshold.
+fn override_threshold(threshold: u32, guardian_count: u32) -> u32 {
+    let supermajority = guardian_count / 2 + 1;
+    if supermajority > threshold {
+        supermajority
+    } else {
+        threshold
+    }
 }

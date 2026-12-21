@@ -1,6 +1,6 @@
 use soroban_sdk::{symbol_short, Address, Env, String, Vec};
 
-use crate::access_control::{require_admin, require_owner};
+use crate::access_control::{require_admin, require_not_blocked, require_owner};
 use crate::constants::{MAX_PENDING_TEMPLATE_SUBMISSIONS, MAX_TEMPLATES};
 use crate::errors::ContractError;
 use crate::events;
@@ -164,6 +164,7 @@ pub fn submit_template(
     metadata_uri: &String,
 ) -> Result<u32, ContractError> {
     designer.require_auth();
+    require_not_blocked(env, &[designer])?;
     validation::require_valid_metadata_uri(metadata_uri)?;
     let mut pending = storage::get_pending_template_submissions(env);
     if pending.len() >= MAX_PENDING_TEMPLATE_SUBMISSIONS {

@@ -3065,6 +3065,357 @@ mod lease_config {
     }
 }
 
+// ── Moderation: blocklist role matrix ───────────────────────────────────────
+
+/// Role × entry-point matrix for the blocklist policy documented in
+/// `docs/SECURITY.md`. Every role that can act on the contract is exercised
+/// against a blocked address and must be refused through
+/// `access_control::require_not_blocked`.
+mod blocklist_matrix {
+    use super::*;
+    use crate::constants::{GUARDIAN_THRESHOLD, RECOVERY_DELAY_LEDGERS};
+
+    fn blocked(t: &TestEnv) -> Address {
+        let addr = Address::generate(&t.env);
+        t.client().block_address(&t.admin, &addr, &7u32);
+        addr
+    }
+
+    fn setup_owner(t: &TestEnv, name: &str) -> Address {
+        let owner = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&owner, &String::from_str(&t.env, name));
+        owner
+    }
+
+    fn setup_guardians(t: &TestEnv, owner: &Address, count: u32) -> std::vec::Vec<Address> {
+        let mut guardians = std::vec::Vec::new();
+        for _ in 0..count {
+            guardians.push(Address::generate(&t.env));
+        }
+        let refs: std::vec::Vec<&Address> = guardians.iter().collect();
+        t.client().set_guardians(owner, &Vec::from_slice(&t.env, &refs));
+        guardians
+    }
+
+    #[test]
+    fn sponsor_cannot_claim_when_blocked() {
+        let t = TestEnv::new();
+        let sponsor = blocked(&t);
+        expect_contract_error(
+            t.client()
+                .try_claim_folder(&sponsor, &String::from_str(&t.env, "sponsor.folder")),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn guardian_cannot_initiate_recovery_when_blocked() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "guardian-init.folder");
+        let guardians = setup_guardians(&t, &owner, GUARDIAN_THRESHOLD);
+        let bad = blocked(&t);
+        let mut all = guardians.clone();
+        all.push(bad.clone());
+        let refs: std::vec::Vec<&Address> = all.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+
+        let new_owner = Address::generate(&t.env);
+        expect_contract_error(
+            t.client().try_initiate_recovery(&bad, &owner, &new_owner),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn guardian_cannot_approve_recovery_when_blocked() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "guardian-approve.folder");
+        let guardians = setup_guardians(&t, &owner, GUARDIAN_THRESHOLD);
+        let new_owner = Address::generate(&t.env);
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+
+        let bad = blocked(&t);
+        let mut all = guardians.clone();
+        all.push(bad.clone());
+        let refs: std::vec::Vec<&Address> = all.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+
+        expect_contract_error(
+            t.client().try_approve_recovery(&bad, &recovery_id),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn recovery_target_cannot_be_blocked_at_initiate_or_execute() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "target.folder");
+        let guardians = setup_guardians(&t, &owner, GUARDIAN_THRESHOLD);
+        let target = blocked(&t);
+
+        expect_contract_error(
+            t.client()
+                .try_initiate_recovery(&guardians[0], &owner, &target),
+            ContractError::AddressBlocked,
+        );
+
+        // A target blocked after initiation is refused at execute time.
+        let clean_target = Address::generate(&t.env);
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &clean_target);
+        for g in guardians.iter().skip(1) {
+            t.client().approve_recovery(g, &recovery_id);
+        }
+        t.client().block_address(&t.admin, &clean_target, &7u32);
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        expect_contract_error(
+            t.client().try_execute_recovery(&recovery_id),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn designer_cannot_submit_template_when_blocked() {
+        let t = TestEnv::new();
+        let designer = blocked(&t);
+        expect_contract_error(
+            t.client().try_submit_template(&designer, &template_uri(&t.env)),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn payment_address_cannot_be_blocked() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "payment.folder");
+        let payee = blocked(&t);
+        expect_contract_error(
+            t.client().try_set_payment_address(&owner, &payee),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn royalties_payout_skips_blocked_recipient() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "royalty.folder");
+        let payee = Address::generate(&t.env);
+        t.client().set_payment_address(&owner, &payee);
+        t.client().block_address(&t.admin, &payee, &7u32);
+
+        // Payout to a blocked address is skipped rather than reverting the
+        // whole distribution; the caller observes a zero payout.
+        let paid = t.client().payout_royalties(&owner, &100i128);
+        assert_eq!(paid, 0i128);
+    }
+
+    #[test]
+    fn blocked_owner_cannot_commit_claim() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "commit.folder");
+        let commit_id = t.client().commit_claim(&owner, &1u32);
+        t.client().block_address(&t.admin, &owner, &7u32);
+        expect_contract_error(
+            t.client().try_commit_claim(&owner, &1u32),
+            ContractError::AddressBlocked,
+        );
+        let _ = commit_id;
+    }
+}
+
+// ── Recovery: adversarial cancel scenarios ──────────────────────────────────
+
+mod recovery_adversarial {
+    use super::*;
+    use crate::constants::{GUARDIAN_THRESHOLD, RECOVERY_DELAY_LEDGERS};
+
+    fn setup(t: &TestEnv, name: &str) -> (Address, std::vec::Vec<Address>) {
+        let owner = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&owner, &String::from_str(&t.env, name));
+        let mut guardians = std::vec::Vec::new();
+        for _ in 0..GUARDIAN_THRESHOLD {
+            guardians.push(Address::generate(&t.env));
+        }
+        let refs: std::vec::Vec<&Address> = guardians.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+        (owner, guardians)
+    }
+
+    #[test]
+    fn key_thief_cannot_cancel_supermajority_recovery() {
+        let t = TestEnv::new();
+        let (owner, guardians) = setup(&t, "thief.folder");
+        let new_owner = Address::generate(&t.env);
+
+        // The thief holds the owner key and repeatedly cancels.
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+        t.client().cancel_recovery(&owner, &recovery_id);
+
+        // Guardians restart and reach a supermajority of approvals.
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+        for g in guardians.iter().skip(1) {
+            t.client().approve_recovery(g, &recovery_id);
+        }
+        // Once the supermajority is reached the owner key can no longer veto.
+        assert!(t
+            .client()
+            .try_cancel_recovery(&owner, &recovery_id)
+            .is_err());
+
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        t.client().execute_recovery(&recovery_id);
+        assert_eq!(t.client().get_folder(&String::from_str(&t.env, "thief.folder")), new_owner);
+    }
+
+    #[test]
+    fn malicious_minority_cannot_take_over_honest_owner() {
+        let t = TestEnv::new();
+        let (owner, guardians) = setup(&t, "minority.folder");
+        let attacker = Address::generate(&t.env);
+
+        // A minority of guardians starts a recovery to the attacker.
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &attacker);
+        // The honest owner cancels it.
+        t.client().cancel_recovery(&owner, &recovery_id);
+
+        // Without a supermajority the recovery cannot be executed.
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        assert!(t.client().try_execute_recovery(&recovery_id).is_err());
+        assert_eq!(
+            t.client().get_folder(&String::from_str(&t.env, "minority.folder")),
+            owner
+        );
+    }
+}
+
+// ── Recovery: full owner-keyed state snapshot ───────────────────────────────
+
+mod recovery_snapshot {
+    use super::*;
+    use crate::constants::{GUARDIAN_THRESHOLD, RECOVERY_DELAY_LEDGERS};
+
+    #[test]
+    fn execute_recovery_moves_every_owner_keyed_record() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "snapshot.folder");
+        t.client().register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client().claim_folder(&owner, &name);
+        t.client().set_user_template(&owner, &1u32);
+        t.client()
+            .mint_portfolio(&owner, &1u32, &portfolio_cid(&t.env));
+        let payee = Address::generate(&t.env);
+        t.client().set_payment_address(&owner, &payee);
+        t.client().set_portfolio_flag(&t.admin, &owner, &1u32, &9u32);
+
+        let mut guardians = std::vec::Vec::new();
+        for _ in 0..GUARDIAN_THRESHOLD {
+            guardians.push(Address::generate(&t.env));
+        }
+        let refs: std::vec::Vec<&Address> = guardians.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+
+        let new_owner = Address::generate(&t.env);
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+        for g in guardians.iter().skip(1) {
+            t.client().approve_recovery(g, &recovery_id);
+        }
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        t.client().execute_recovery(&recovery_id);
+
+        // Every getter for the new owner matches the old owner's values.
+        assert_eq!(t.client().get_identity(&new_owner), name);
+        assert_eq!(t.client().get_user_template(&new_owner), Some(1u32));
+        assert_eq!(
+            t.client().get_portfolio(&new_owner).ipfs_cid,
+            portfolio_cid(&t.env)
+        );
+        assert_eq!(t.client().get_payment_address(&new_owner), Some(payee));
+        assert_eq!(t.client().get_portfolio_flag(&new_owner), 1u32);
+        assert_eq!(t.client().owner_of(&1u32), new_owner);
+
+        // Old owner getters return empty / not-found.
+        expect_contract_error(
+            t.client().try_get_identity(&owner),
+            ContractError::FolderNotFound,
+        );
+        assert_eq!(t.client().get_user_template(&owner), None);
+        assert!(t.client().try_get_portfolio(&owner).is_err());
+        assert_eq!(t.client().get_payment_address(&owner), None);
+        assert_eq!(t.client().get_portfolio_flag(&owner), 0u32);
+    }
+}
+
+// ── Revocation: complete cleanup ────────────────────────────────────────────
+
+mod revoke_cleanup {
+    use super::*;
+    use crate::constants::{GUARDIAN_THRESHOLD, RECOVERY_DELAY_LEDGERS};
+
+    #[test]
+    fn revoke_folder_clears_every_owner_and_name_record() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "revoke.folder");
+        t.client().register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client().claim_folder(&owner, &name);
+        t.client().set_user_template(&owner, &1u32);
+        t.client()
+            .mint_portfolio(&owner, &1u32, &portfolio_cid(&t.env));
+        let payee = Address::generate(&t.env);
+        t.client().set_payment_address(&owner, &payee);
+
+        let mut guardians = std::vec::Vec::new();
+        for _ in 0..GUARDIAN_THRESHOLD {
+            guardians.push(Address::generate(&t.env));
+        }
+        let refs: std::vec::Vec<&Address> = guardians.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+
+        // Start an in-flight recovery that must be cancelled by the revoke.
+        let new_owner = Address::generate(&t.env);
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+
+        t.client().revoke_folder(&t.admin, &name, &1u32);
+
+        // No getter returns data for the revoked owner or name.
+        expect_contract_error(
+            t.client().try_get_folder(&name),
+            ContractError::FolderNotFound,
+        );
+        expect_contract_error(
+            t.client().try_get_identity(&owner),
+            ContractError::FolderNotFound,
+        );
+        assert_eq!(t.client().get_user_template(&owner), None);
+        assert!(t.client().try_get_portfolio(&owner).is_err());
+        assert_eq!(t.client().get_payment_address(&owner), None);
+        assert_eq!(t.client().get_template_usage(&1u32), 0u32);
+
+        // The in-flight recovery is cancelled and cannot execute.
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        assert!(t.client().try_execute_recovery(&recovery_id).is_err());
+
+        // The revocation record remains readable.
+        assert!(t.client().get_revocation(&name).is_some());
+    }
+}
+
 // ── Storage key golden XDR snapshots ────────────────────────────────────────
 //
 // `DataKey` is serialised by variant *name* (`ScVal::Vec([Symbol(name), ...])`),
