@@ -12,9 +12,11 @@ use soroban_sdk::testutils::Address as _;
 use soroban_sdk::xdr::ToXdr;
 
 use crate::constants::{
-    ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
-    MAX_ADMINS, MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS,
-    MIN_UPDATE_INTERVAL_LEDGERS, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    ADMIN_TIMELOCK_LEDGERS, ADMIN_TIMELOCK_SECONDS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT,
+    INSTANCE_LIFETIME_THRESHOLD, LEASE_DURATION_SECONDS, MAX_ADMINS, MAX_BATCH_REGISTER,
+    MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS, MIN_UPDATE_INTERVAL_LEDGERS,
+    MIN_UPDATE_INTERVAL_SECONDS, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    RECOVERY_DELAY_LEDGERS, RECOVERY_DELAY_SECONDS,
 };
 use crate::errors::ContractError;
 use crate::events::{
@@ -23,7 +25,7 @@ use crate::events::{
 };
 use crate::types::AdminOp;
 use crate::storage;
-use crate::types::{AdminOp, DataKey};
+use crate::types::{AdminOp, DataKey, PortfolioStatus};
 use crate::{FolderContract, FolderContractClient};
 
 struct TestEnv {
@@ -71,9 +73,10 @@ impl TestEnv {
             Ok(id) => id.unwrap(),
             Err(err) => return Err(err),
         };
-        self.env
-            .ledger()
-            .with_mut(|l| l.sequence_number += ADMIN_TIMELOCK_LEDGERS);
+        self.env.ledger().with_mut(|l| {
+            l.sequence_number += ADMIN_TIMELOCK_LEDGERS;
+            l.timestamp += ADMIN_TIMELOCK_SECONDS;
+        });
         match self.client().try_execute_admin_change(by, &op_id) {
             Ok(_) => Ok(()),
             Err(err) => Err(err),
@@ -116,6 +119,8 @@ impl TestEnv {
 /// Moves the ledger past the default portfolio update interval.
 fn skip_update_interval(env: &Env) {
     advance_ledgers(env, MIN_UPDATE_INTERVAL_LEDGERS);
+    env.ledger()
+        .with_mut(|l| l.timestamp += MIN_UPDATE_INTERVAL_SECONDS);
 }
 
 fn advance_ledgers(env: &Env, ledgers: u32) {
@@ -147,6 +152,9 @@ fn advance_past_timelock(t: &TestEnv) {
     t.env
         .ledger()
         .set_sequence_number(seq + ADMIN_TIMELOCK_LEDGERS);
+    t.env
+        .ledger()
+        .with_mut(|l| l.timestamp += ADMIN_TIMELOCK_SECONDS);
 }
 
 /// Queues an admin change, waits out the timelock and executes it.
@@ -1802,6 +1810,9 @@ fn test_admin_change_timelock() {
     t.env
         .ledger()
         .set_sequence_number(seq + ADMIN_TIMELOCK_LEDGERS - 1);
+    t.env
+        .ledger()
+        .with_mut(|l| l.timestamp += ADMIN_TIMELOCK_SECONDS - 1);
     let res = t.client().try_execute_admin_change(&t.admin, &op_id);
     expect_contract_error(res, ContractError::AdminChangeNotReady);
 
@@ -2925,6 +2936,300 @@ fn test_portfolio_flag_set_clear_and_persist_across_update() {
         ),
         ContractError::Unauthorized,
     );
+}
+
+// ── Portfolio status model ──────────────────────────────────────────────────
+
+#[test]
+fn test_portfolio_status_visible_by_default() {
+    let (t, user) = minted_env();
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Visible);
+    assert!(t.client().verify_portfolio(&user));
+}
+
+#[test]
+fn test_portfolio_status_flagged_still_verifies() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &1u32, &9u32);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Flagged);
+    // Flagged portfolios remain verifiable: the flag is advisory.
+    assert!(t.client().verify_portfolio(&user));
+}
+
+#[test]
+fn test_portfolio_status_hidden_fails_verification() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &2u32, &9u32);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Hidden);
+    assert!(!t.client().verify_portfolio(&user));
+    // The portfolio itself is still readable by its owner.
+    assert_eq!(t.client().get_portfolio(&user).owner, user);
+}
+
+#[test]
+fn test_portfolio_status_cleared_back_to_visible() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &2u32, &9u32);
+    assert!(!t.client().verify_portfolio(&user));
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &0u32, &10u32);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Visible);
+    assert!(t.client().verify_portfolio(&user));
+}
+
+#[test]
+fn test_portfolio_flag_requires_existing_portfolio() {
+    let t = TestEnv::new();
+    let owner = Address::generate(&t.env);
+    expect_contract_error(
+        t.client().try_set_portfolio_flag(&t.admin, &owner, &1u32, &9u32),
+        ContractError::PortfolioNotFound,
+    );
+}
+
+#[test]
+fn test_portfolio_flag_rejects_unknown_status() {
+    let (t, user) = minted_env();
+    expect_contract_error(
+        t.client().try_set_portfolio_flag(&t.admin, &user, &3u32, &9u32),
+        ContractError::InvalidPortfolioStatus,
+    );
+}
+
+#[test]
+fn test_portfolio_flag_cleared_on_burn() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &2u32, &9u32);
+    assert!(!t.client().verify_portfolio(&user));
+    t.client().burn_portfolio(&user);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Visible);
+    assert!(!t.client().verify_portfolio(&user));
+}
+
+#[test]
+fn test_portfolio_flag_cleared_on_revoke() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &2u32, &9u32);
+    t.client().revoke_portfolio(&t.admin, &user);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Visible);
+    assert!(!t.client().verify_portfolio(&user));
+}
+
+// ── Time base: wall-clock promises ──────────────────────────────────────────
+
+/// Advances the ledger by `ledgers` ledgers while keeping the close time
+/// fixed, then asserts that a wall-clock delay is unaffected by the drift.
+#[test]
+fn test_lease_expiry_is_wall_clock() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "lease.folder");
+    t.client().claim_folder(&user, &name);
+    t.client().lease_folder(&user, &name, &LEASE_DURATION_SECONDS);
+
+    // Many ledgers pass, but the wall clock has not moved: the lease holds.
+    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
+    assert_eq!(t.client().get_folder(&name), user);
+
+    // The wall clock passes the lease duration: the lease expires.
+    t.env.ledger().with_mut(|l| {
+        l.timestamp += LEASE_DURATION_SECONDS + 1;
+    });
+    assert!(t.client().try_get_folder(&name).is_err());
+}
+
+#[test]
+fn test_recovery_delay_is_wall_clock() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "recover.folder");
+    t.client().claim_folder(&user, &name);
+    t.client().start_recovery(&user, &name);
+
+    // Ledger count alone does not satisfy the recovery delay.
+    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
+    expect_contract_error(
+        t.client().try_execute_recovery(&user, &name),
+        ContractError::RecoveryNotReady,
+    );
+
+    // Wall-clock time does.
+    t.env.ledger().with_mut(|l| {
+        l.timestamp += RECOVERY_DELAY_SECONDS + 1;
+    });
+    t.client().execute_recovery(&user, &name);
+    assert_eq!(t.client().get_folder(&name), user);
+}
+
+#[test]
+fn test_admin_timelock_is_wall_clock() {
+    let t = TestEnv::new();
+    let new_admin = Address::generate(&t.env);
+    let op_id = t
+        .client()
+        .queue_admin_change(&t.admin, &AdminOp::Add, &new_admin);
+
+    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
+    expect_contract_error(
+        t.client().try_execute_admin_change(&t.admin, &op_id),
+        ContractError::AdminChangeNotReady,
+    );
+
+    t.env.ledger().with_mut(|l| {
+        l.timestamp += ADMIN_TIMELOCK_SECONDS + 1;
+    });
+    t.client().execute_admin_change(&t.admin, &op_id);
+    assert_eq!(t.client().get_admins().len(), 2);
+}
+
+#[test]
+fn test_update_rate_limit_is_wall_clock() {
+    let (t, user) = minted_env();
+    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
+    expect_contract_error(
+        t.client()
+            .try_update_portfolio(&user, &String::from_str(&t.env, VALID_CIDV0)),
+        ContractError::UpdateTooFrequent,
+    );
+    t.env.ledger().with_mut(|l| {
+        l.timestamp += MIN_UPDATE_INTERVAL_SECONDS;
+    });
+    t.client()
+        .update_portfolio(&user, &String::from_str(&t.env, VALID_CIDV0));
+}
+
+// ── Upgrade: pending items created before the time-base migration ───────────
+
+#[test]
+fn test_pending_recovery_created_before_migration_executes() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "legacy-recovery.folder");
+    t.client().claim_folder(&user, &name);
+
+    // Simulate a recovery queued by the old ledger-count implementation: the
+    // stored ready ledger is converted to a timestamp on read.
+    let queued_at_ledger = t.env.ledger().sequence();
+    t.persistent_set(
+        &DataKey::Recovery(user.clone()),
+        &crate::types::PendingRecovery {
+            owner: user.clone(),
+            folder_name: name.clone(),
+            ready_at_ledger: queued_at_ledger + RECOVERY_DELAY_LEDGERS,
+            ready_at_timestamp: 0,
+        },
+    );
+
+    t.env.ledger().with_mut(|l| {
+        l.sequence_number += RECOVERY_DELAY_LEDGERS + 1;
+    });
+    t.client().execute_recovery(&user, &name);
+    assert_eq!(t.client().get_folder(&name), user);
+}
+
+#[test]
+fn test_pending_admin_change_created_before_migration_executes() {
+    let t = TestEnv::new();
+    let new_admin = Address::generate(&t.env);
+
+    // Simulate an admin change queued by the old ledger-count implementation.
+    let queued_at_ledger = t.env.ledger().sequence();
+    t.persistent_set(
+        &DataKey::PendingAdminChange(0),
+        &crate::types::PendingAdminChange {
+            op: AdminOp::Add,
+            target: new_admin.clone(),
+            ready_at_ledger: queued_at_ledger + ADMIN_TIMELOCK_LEDGERS,
+            ready_at_timestamp: 0,
+        },
+    );
+
+    t.env.ledger().with_mut(|l| {
+        l.sequence_number += ADMIN_TIMELOCK_LEDGERS + 1;
+    });
+    t.client().execute_admin_change(&t.admin, &0u32);
+    assert_eq!(t.client().get_admins().len(), 2);
+}
+
+// ── Sponsored claim deadline ────────────────────────────────────────────────
+
+#[test]
+fn test_sponsored_claim_before_deadline_succeeds() {
+    let t = TestEnv::new();
+    let sponsor = Address::generate(&t.env);
+    let owner = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "sponsored.folder");
+    let deadline = t.env.ledger().sequence() + 100;
+
+    t.client()
+        .sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline);
+    assert_eq!(t.client().get_folder(&name), owner);
+}
+
+#[test]
+fn test_sponsored_claim_after_deadline_rejected() {
+    let t = TestEnv::new();
+    let sponsor = Address::generate(&t.env);
+    let owner = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "late-sponsored.folder");
+    let deadline = t.env.ledger().sequence() + 10;
+
+    t.env.ledger().with_mut(|l| l.sequence_number += 11);
+    expect_contract_error(
+        t.client()
+            .try_sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline),
+        ContractError::SponsorshipDeadlinePassed,
+    );
+    assert!(t.client().try_get_folder(&name).is_err());
+}
+
+#[test]
+fn test_sponsored_claim_with_custom_signature_expiration_ledger() {
+    let t = TestEnv::new();
+    let sponsor = Address::generate(&t.env);
+    let owner = relay_owner(&t);
+    let name = String::from_str(&t.env, "sponsored-auth.folder");
+    let deadline = t.env.ledger().sequence() + 50;
+
+    authorize_owner(
+        &t,
+        &owner,
+        "sponsored_claim",
+        (sponsor.clone(), owner.clone(), name.clone(), 0i128, deadline).into_val(&t.env),
+        deadline,
+    );
+    t.client()
+        .sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline);
+    assert_eq!(t.client().get_folder(&name), owner);
+}
+
+#[test]
+fn test_sponsored_claim_expired_signature_expiration_ledger_rejected() {
+    let t = TestEnv::new();
+    let sponsor = Address::generate(&t.env);
+    let owner = relay_owner(&t);
+    let name = String::from_str(&t.env, "sponsored-expired.folder");
+    let deadline = t.env.ledger().sequence() + 50;
+
+    authorize_owner(
+        &t,
+        &owner,
+        "sponsored_claim",
+        (sponsor.clone(), owner.clone(), name.clone(), 0i128, deadline).into_val(&t.env),
+        10,
+    );
+    t.env.ledger().set_sequence_number(11);
+
+    let res = t
+        .client()
+        .try_sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline);
+    assert!(res.is_err(), "expired auth entry must not authorize");
+    assert!(t.client().try_get_folder(&name).is_err());
 }
 
 #[test]

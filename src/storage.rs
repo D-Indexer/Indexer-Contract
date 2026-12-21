@@ -7,8 +7,8 @@ use crate::constants::{
 use crate::errors::ContractError;
 use crate::constants::{ADMIN_LOG_SIZE, MAX_CID_HISTORY};
 use crate::types::{
-    AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT, PriceTiers,
-    Template, TemplateSubmission,
+    AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT,
+    PortfolioStatus, PriceTiers, Template, TemplateSubmission,
 };
 use crate::types::{
     AdminLogEntry, AdminSubject, CidEntry, Guardians, PaymentAddress, Recovery, Revocation,
@@ -226,6 +226,28 @@ pub fn next_admin_change_id(env: &Env) -> u32 {
         .instance()
         .set(&DataKey::NextAdminChangeId, &(id + 1));
     id
+}
+
+/// Pending admin changes created before the time-base migration, keyed by
+/// their original ledger-sequence `execute_after`. Read once by `migrate` to
+/// convert them to timestamps; empty once migrated.
+pub fn get_legacy_pending_admin_changes(env: &Env) -> Vec<(u32, AdminChange)> {
+    env.storage()
+        .instance()
+        .get(&DataKey::LegacyPendingAdminChanges)
+        .unwrap_or(Vec::new(env))
+}
+
+pub fn save_legacy_pending_admin_changes(env: &Env, pending: &Vec<(u32, AdminChange)>) {
+    env.storage()
+        .instance()
+        .set(&DataKey::LegacyPendingAdminChanges, pending);
+}
+
+pub fn clear_legacy_pending_admin_changes(env: &Env) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::LegacyPendingAdminChanges);
 }
 
 // ── Admin Log ─────────────────────────────────────────────────────────────────
@@ -636,21 +658,92 @@ pub fn unblock_address(env: &Env, address: &Address) {
         .remove(&DataKey::BlockedAddress(address.clone()));
 }
 
-// ── Portfolio flags ────────────────────────────────────────────────────────
+// ── Portfolio status ───────────────────────────────────────────────────────
 
-pub fn get_portfolio_flag(env: &Env, owner: &Address) -> u32 {
+/// Reads the portfolio status for `owner`, defaulting to `Visible` when no
+/// status has been stored. Legacy `u32` flags written before the typed enum
+/// existed are still readable: `0` maps to `Visible`, `1` to `Hidden` and `2`
+/// to `Flagged`. The first read lazily rewrites the legacy value in the new
+/// typed layout.
+pub fn get_portfolio_status(env: &Env, owner: &Address) -> PortfolioStatus {
     let key = DataKey::PortfolioFlag(owner.clone());
-    env.storage().persistent().get(&key).unwrap_or(0)
+    if let Some(status) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, PortfolioStatus>(&key)
+    {
+        return status;
+    }
+    if let Some(legacy) = env.storage().persistent().get::<DataKey, u32>(&key) {
+        let status = PortfolioStatus::from_legacy(legacy);
+        env.storage().persistent().set(&key, &status);
+        extend_persistent(env, &key);
+        return status;
+    }
+    PortfolioStatus::Visible
 }
 
-pub fn set_portfolio_flag(env: &Env, owner: &Address, flag: u32) {
+/// Stores `status` for `owner`. `Visible` is the default and is stored by
+/// removing the key, so the common case costs no persistent entry.
+pub fn set_portfolio_status(env: &Env, owner: &Address, status: PortfolioStatus) {
     let key = DataKey::PortfolioFlag(owner.clone());
-    if flag == 0 {
+    if status == PortfolioStatus::Visible {
         env.storage().persistent().remove(&key);
     } else {
-        env.storage().persistent().set(&key, &flag);
+        env.storage().persistent().set(&key, &status);
         extend_persistent(env, &key);
     }
+}
+
+/// Clears any status for `owner`, returning it to `Visible`. Used when a
+/// portfolio is burned or revoked so a stale flag cannot outlive it.
+pub fn clear_portfolio_status(env: &Env, owner: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::PortfolioFlag(owner.clone()));
+}
+
+/// Sets the status for `owner`, requiring that a portfolio exists. Returns
+/// `PortfolioNotFound` otherwise so moderation cannot target arbitrary
+/// addresses.
+pub fn set_portfolio_status_checked(
+    env: &Env,
+    owner: &Address,
+    status: PortfolioStatus,
+) -> Result<(), ContractError> {
+    if !env
+        .storage()
+        .persistent()
+        .has(&DataKey::Portfolio(owner.clone()))
+    {
+        return Err(ContractError::PortfolioNotFound);
+    }
+    set_portfolio_status(env, owner, status);
+    Ok(())
+}
+
+// ── Pending recovery time migration ────────────────────────────────────────
+
+/// Pending recoveries created before the time-base migration, keyed by their
+/// original ledger-sequence `execute_after`. Read once by `migrate` to convert
+/// them to timestamps; empty once migrated.
+pub fn get_legacy_pending_recoveries(env: &Env) -> Vec<(u32, Address)> {
+    env.storage()
+        .instance()
+        .get(&DataKey::LegacyPendingRecoveries)
+        .unwrap_or(Vec::new(env))
+}
+
+pub fn save_legacy_pending_recoveries(env: &Env, pending: &Vec<(u32, Address)>) {
+    env.storage()
+        .instance()
+        .set(&DataKey::LegacyPendingRecoveries, pending);
+}
+
+pub fn clear_legacy_pending_recoveries(env: &Env) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::LegacyPendingRecoveries);
 }
 
 // ── Template submissions ──────────────────────────────────────────────────

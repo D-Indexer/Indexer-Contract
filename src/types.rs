@@ -127,7 +127,40 @@ pub struct ResolveResult {
 pub struct AdminChange {
     pub op: AdminOp,
     pub target: Address,
+    /// Ledger sequence at which the change becomes executable. Kept for
+    /// changes queued before the timestamp migration.
     pub eta_ledger: u32,
+    /// Wall-clock timestamp (seconds) at which the change becomes executable.
+    /// Zero for legacy entries, which are interpreted through `eta_ledger`.
+    pub eta_ts: u64,
+}
+
+/// Moderation state of an owner's portfolio.
+///
+/// - `Visible`: the portfolio is active and passes verification.
+/// - `Flagged`: the portfolio is active and passes verification, but is
+///   marked for review; the flag is surfaced through `get_portfolio_status`.
+/// - `Hidden`: the portfolio is withheld from public reads and fails
+///   `verify_portfolio`.
+#[contracttype]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortfolioStatus {
+    Visible,
+    Flagged,
+    Hidden,
+}
+
+/// Owner-signed intent for a sponsored claim. The owner authorises the
+/// folder name, the maximum fee the sponsor may charge and the ledger after
+/// which the intent is no longer valid.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SponsoredClaimIntent {
+    pub sponsor: Address,
+    pub owner: Address,
+    pub folder_name: String,
+    pub max_fee: i128,
+    pub deadline_ledger: u32,
 }
 
 /// A timelocked change to the withdrawal destination allowlist.
@@ -224,8 +257,10 @@ pub enum DataKey {
     NextAdminChangeId,
     // address blocklist
     BlockedAddress(Address),
-    // portfolio moderation
+    // portfolio moderation: owner -> PortfolioStatus
     PortfolioFlag(Address),
+    // legacy portfolio moderation: owner -> raw u32 flag, read-only migration path
+    PortfolioFlagLegacy(Address),
     // template submission queue
     TemplateSubmission(u32),
     PendingTemplateSubmissions,

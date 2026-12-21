@@ -1,18 +1,11 @@
-/// Approximate number of ledgers per day at ~5 seconds per ledger.
-pub const DAY_IN_LEDGERS: u32 = 17_280;
-
-/// Persistent entries are extended to ~120 days. This stays below the
-/// testnet/mainnet `max_entry_ttl` (~180 days, 3_110_400 ledgers), so the
-/// host never has to clamp the request.
-pub const PERSISTENT_BUMP_AMOUNT: u32 = 120 * DAY_IN_LEDGERS;
-/// Persistent entries are only re-extended once their remaining TTL drops
-/// below ~90 days, i.e. at most once every ~30 days per entry.
-pub const PERSISTENT_LIFETIME_THRESHOLD: u32 = 90 * DAY_IN_LEDGERS;
-
-/// Contract instance (and code) TTL policy, applied on every state-changing call.
-pub const INSTANCE_BUMP_AMOUNT: u32 = 120 * DAY_IN_LEDGERS;
-/// Instance TTL threshold below which the instance is re-extended.
-pub const INSTANCE_LIFETIME_THRESHOLD: u32 = 90 * DAY_IN_LEDGERS;
+// Time-related constants (ledger counts, wall-clock seconds and their
+// conversions) live in `crate::time` so that the two bases cannot be mixed.
+// Re-exported here for backwards compatibility with existing imports.
+pub use crate::time::{
+    ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT,
+    INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
+    PERSISTENT_LIFETIME_THRESHOLD,
+};
 
 /// Required Folder name suffix.
 pub const FOLDER_SUFFIX: &[u8] = b".folder";
@@ -97,9 +90,6 @@ pub const MAX_PRICE_TIERS: u32 = 32;
 
 /// Maximum number of pending template submissions.
 pub const MAX_PENDING_TEMPLATE_SUBMISSIONS: u32 = 50;
-
-/// Ledger delay before a queued admin change can execute.
-pub const ADMIN_TIMELOCK_LEDGERS: u32 = 172_800;
 
 /// Ledger delay before a queued contract upgrade can execute. Longer than
 /// `ADMIN_TIMELOCK_LEDGERS` (3 days) so users and integrators have time to

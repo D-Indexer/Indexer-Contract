@@ -58,7 +58,7 @@ Compatibility rules:
 | `commit` | `CommitmentRecorded` | `owner: Address` | `commit_claim` |
 | `blk_add` | `AddressBlocked` | `admin: Address`, `address: Address`, `reason_code: u32` | `block_address` |
 | `blk_rm` | `AddressUnblocked` | `admin: Address`, `address: Address` | `unblock_address` |
-| `port_flag` | `PortfolioFlagSet` | `admin: Address`, `owner: Address`, `flag: u32`, `reason_code: u32` | `set_portfolio_flag` |
+| `port_flag` | `PortfolioFlagSet` | `admin: Address`, `owner: Address`, `status: PortfolioStatus`, `reason_code: u32` | `set_portfolio_flag` |
 | `tmpl_sub` | `TemplateSubmitted` | `submission_id: u32`, `designer: Address`, `metadata_uri: String` | `submit_template` |
 | `tmpl_appr` | `TemplateSubmissionApproved` | `admin: Address`, `submission_id: u32`, `template_id: u32` | `approve_submission` |
 | `tmpl_rej` | `TemplateSubmissionRejected` | `admin: Address`, `submission_id: u32`, `reason_code: u32` | `reject_submission` |
@@ -202,6 +202,16 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
   appended field above. Test snapshots now record protocol 29 and spell the event type key
   `type` instead of `type_` (snapshot JSON only). Run `make sdk-compat` for the full report.
 
+### Changes in the portfolio moderation update (#335)
+
+- **Changed:** `port_flag` now carries `status: PortfolioStatus` (a typed enum) instead of
+  `flag: u32`. The data vec keeps the same length and field order; decoders must map the variant
+  name instead of an integer. Legacy `u32` values in storage stay readable (`0` → `Visible`,
+  `1` → `Hidden`, `2` → `Flagged`).
+- **Semantics:** `set_portfolio_flag` now requires an existing portfolio and clears the status on
+  burn or revoke. `get_portfolio` exposes the status, `get_portfolio_status` reads it directly,
+  and `verify_portfolio` returns `false` for `Hidden`. Flag changes are appended to the admin log.
+
 ### Changes in `feat/testnet-deploy`
 
 - **New:** `init`, `adm_add`, `adm_rm`. Before this, admin changes emitted nothing.
@@ -242,6 +252,7 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `tmpl_price` | Cache template `template_id → price, token` |
 | `port_mint` | Insert the portfolio (`owner`, `template_id`, `ipfs_cid`), set the owner's template and seed the CID history with `ipfs_cid` |
 | `port_upd` | Update the portfolio's `ipfs_cid`, append it to the CID history and use `previous_cid` to detect gaps (see below) |
+| `port_flag` | Set the portfolio's moderation status (`Visible` / `Flagged` / `Hidden`) and retain the row for audit |
 | `roy_claim` | Decrement the designer's accrued royalty balance for `token` by `amount`; reconcile with `get_royalty_balance(designer, token)` |
 | `wd_dest` | Add (`allowed = true`) or remove (`allowed = false`) `destination` from the token's withdrawal allowlist |
 | `withdraw` | Record the treasury outflow; it can never exceed `balance - Liabilities(token)` |
@@ -273,15 +284,29 @@ be compromised) and surface it to the owner and guardians.
 
 ### Portfolio moderation flags
 
-`PortfolioFlag(owner)` is the authoritative on-chain moderation signal:
+`PortfolioStatus(owner)` is the authoritative on-chain moderation signal. It is a typed
+`#[contracttype]` enum, serialized in event data as its variant name (`"Visible"`, `"Flagged"`,
+`"Hidden"`):
 
-- `0` means no flag. The key is removed.
-- `1` means hidden. Frontends should hide the portfolio content and do not delete its record.
-- `2` means under review. Frontends should keep it visible only when their review policy allows
+- `Visible` — no moderation action. The key is removed from storage, so an absent key also means
+  `Visible`.
+- `Flagged` — under review. Frontends should keep it visible only when their review policy allows
   it, and backends should retain the portfolio row for audit and recovery.
+- `Hidden` — hidden. Frontends should hide the portfolio content and do not delete its record.
 
-The backend should consume `port_flag` by setting `get_portfolio_flag(owner)` semantics:
-`(admin, owner, flag, reason_code)`. An owner `update_portfolio` must not clear an existing flag.
+`set_portfolio_flag` requires an existing portfolio for `owner`; flagging an owner without a
+portfolio fails. The status is cleared (back to `Visible`) when the portfolio is burned or the
+owner's folder is revoked. An owner `update_portfolio` must not clear an existing status.
+
+The backend should consume `port_flag` by setting `get_portfolio_status(owner)` semantics:
+`(admin, owner, status, reason_code)`. `get_portfolio` also returns the current status, and
+`verify_portfolio` returns `false` for `Hidden` (see the verification docs).
+
+Legacy `u32` values written before the enum migration remain readable: `0` → `Visible`,
+`1` → `Hidden`, `2` → `Flagged`. New writes always use the enum.
+
+Flag changes are also recorded in the admin log, so `get_admin_log` reflects every
+`set_portfolio_flag` call.
 
 Ledger sequence, close time and tx hash come from the RPC `getEvents` envelope, so they aren't
 duplicated in event data. Use `ledger_closed_at` as the mint or update time. `minted_at` is also
