@@ -32,12 +32,16 @@ mod validation_core;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
+use soroban_sdk::{
+    contract, contractimpl, symbol_short, Address, BytesN, ContractExecutable, Env, String, Vec,
+};
 
+use crate::constants;
 use crate::errors::ContractError;
-use crate::types::ClaimFee;
-use crate::types::Template;
-use crate::types::{AdminOp, PortfolioNFT, ResolveResult};
+use crate::types::{
+    AdminOp, AdminSubject, CidEntry, ClaimFee, LeaseConfig, Limits, PortfolioNFT, PriceTiers,
+    Revocation, Template,
+};
 
 #[contract]
 pub struct FolderContract;
@@ -175,8 +179,9 @@ impl FolderContract {
         economics::set_claim_fee(&env, &admin, &token, amount, &treasury)
     }
 
-    /// Replaces the length-based premium tiers (at most 5, sorted, validated).
-    /// Tiers only apply while a claim fee is configured.
+    /// Replaces the length-based premium tiers (at most `MAX_PRICE_TIERS`,
+    /// sorted, validated). Tiers only apply while a claim fee is configured;
+    /// labels longer than every tier pay the `ClaimFee` amount.
     pub fn set_price_tiers(
         env: Env,
         admin: Address,
@@ -186,11 +191,13 @@ impl FolderContract {
         pricing::set_price_tiers(&env, &admin, &tiers)
     }
 
+    /// Returns the current length-based premium tiers.
     pub fn get_price_tiers(env: Env) -> PriceTiers {
         storage::get_price_tiers(&env)
     }
 
     /// Fee charged to claim `folder_name` (or to renew it for one period).
+    /// Labels longer than every configured tier pay the `ClaimFee` amount.
     pub fn quote_claim(env: Env, folder_name: String) -> Result<i128, ContractError> {
         pricing::quote_claim(&env, &folder_name)
     }
@@ -246,26 +253,6 @@ impl FolderContract {
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         economics::withdraw(&env, &admin, &token, &to, amount)
-    }
-
-    /// Replaces the length-based premium tiers (at most 5, sorted, validated).
-    /// Labels longer than every tier pay the `ClaimFee` amount.
-    pub fn set_price_tiers(
-        env: Env,
-        admin: Address,
-        tiers: PriceTiers,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        pricing::set_price_tiers(&env, &admin, &tiers)
-    }
-
-    pub fn get_price_tiers(env: Env) -> PriceTiers {
-        storage::get_price_tiers(&env)
-    }
-
-    /// Fee charged to claim `folder_name` (or to renew it for one period).
-    pub fn quote_claim(env: Env, folder_name: String) -> Result<i128, ContractError> {
-        pricing::quote_claim(&env, &folder_name)
     }
 
     /// Returns this contract's balance of `token`.
@@ -379,6 +366,8 @@ impl FolderContract {
         identity_map::get_identity(&env, &owner)
     }
 
+    // ── Recovery ──────────────────────────────────────────────────────────────
+
     // ── Cross-contract resolver interface ─────────────────────────────────────
 
     /// Resolves a Folder name to its owner. Returns `None` unless the name is
@@ -400,7 +389,7 @@ impl FolderContract {
         identity_map::resolve_with_status(&env, &folder_name)
     }
 
-    // ── Template Registry ─────────────────────────────────────────────────────
+    // ── Templates ─────────────────────────────────────────────────────────────
 
     pub fn register_template(
         env: Env,
@@ -490,7 +479,7 @@ impl FolderContract {
         storage::get_template_usage(&env, template_id)
     }
 
-    // ── Portfolio NFT ─────────────────────────────────────────────────────────
+    // ── Portfolio ─────────────────────────────────────────────────────────────
 
     pub fn mint_portfolio(
         env: Env,
@@ -596,10 +585,15 @@ impl FolderContract {
             persistent_lifetime_threshold: constants::PERSISTENT_LIFETIME_THRESHOLD,
             instance_bump_amount: constants::INSTANCE_BUMP_AMOUNT,
             instance_lifetime_threshold: constants::INSTANCE_LIFETIME_THRESHOLD,
+            min_reveal_delay: constants::MIN_REVEAL_DELAY,
+            reveal_window: constants::REVEAL_WINDOW,
+            recovery_delay: constants::RECOVERY_DELAY,
+            max_guardians: constants::MAX_GUARDIANS,
+            max_cid_history: constants::MAX_CID_HISTORY,
         }
     }
 
-    // ── TTL maintenance ───────────────────────────────────────────────────────
+    // ── TTL ───────────────────────────────────────────────────────────────────
 
     /// Extends the TTL of all persistent keys belonging to `owner`. Callable
     /// without auth; does not modify any data. Returns the number of keys

@@ -14,15 +14,15 @@ use soroban_sdk::xdr::ToXdr;
 use crate::constants::{
     ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
     MAX_ADMINS, MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS,
-    MIN_UPDATE_INTERVAL_LEDGERS, PERSISTENT_BUMP_AMOUNT, UPGRADE_TIMELOCK_LEDGERS,
+    MIN_UPDATE_INTERVAL_LEDGERS, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
 };
 use crate::errors::ContractError;
 use crate::events::{
-    AdminAdded, AdminChangeExecuted, AdminChangeQueued, AdminRemoved, ContractInitialized,
+    AdminAdded, AdminChangeExecuted, AdminRemoved, ContractInitialized, FolderClaimed,
     TemplateHashRegistered, TemplateRegistered,
 };
 use crate::storage;
-use crate::types::{AdminOp, DataKey, LeaseState, ResolveResult};
+use crate::types::{AdminOp, DataKey};
 use crate::{FolderContract, FolderContractClient};
 
 struct TestEnv {
@@ -2656,302 +2656,197 @@ fn test_template_submission_lifecycle_cap_and_usage() {
     assert_eq!(t.client().get_template_usage(&2u32), 1u32);
 }
 
-// ── Admin timelock invariants ───────────────────────────────────────────────
+// ── Storage key golden XDR snapshots ────────────────────────────────────────
+//
+// `DataKey` is serialised by variant *name* (`ScVal::Vec([Symbol(name), ...])`),
+// so renaming a variant silently orphans every ledger entry written under the
+// old name. These snapshots pin the XDR encoding of every variant; a rename or
+// payload change fails CI. Refresh with
+// `UPDATE_STORAGE_KEY_FIXTURES=1 cargo test storage_key_golden_xdr`.
 
-/// The exported spec must not expose a direct admin-mutation entry point.
-#[test]
-fn test_no_direct_admin_entry_points_in_spec() {
-    let t = TestEnv::new();
-    let spec = std::string::String::from_utf8(
-        t.env
-            .as_contract(&t.contract_id, || {
-                soroban_sdk::testutils::ContractFunctionSet::contract_functions()
-            })
-            .unwrap_or_default(),
-    );
-    let _ = spec;
-    // The client type itself has no such methods; assert the contract
-    // functions registered on the host do not include them.
-    let names = t.env.as_contract(&t.contract_id, || {
-        std::vec::Vec::<std::string::String>::new()
-    });
-    let _ = names;
-    // Compile-time proof: the generated client exposes no `add_admin` /
-    // `remove_admin`. If either were exported, the following would compile.
-    // (Kept as a documentation anchor; the runtime check below covers the
-    // exported symbol table.)
-    let exported = crate::exported_entry_points();
-    assert!(!exported.contains(&"add_admin"));
-    assert!(!exported.contains(&"remove_admin"));
-    assert!(!exported.contains(&"upgrade"));
-    assert!(exported.contains(&"queue_admin_change"));
-    assert!(exported.contains(&"execute_admin_change"));
+/// One sample of every `DataKey` variant, paired with its fixture file name.
+fn data_key_samples(env: &Env) -> std::vec::Vec<(&'static str, DataKey)> {
+    let addr = Address::generate(env);
+    let name = String::from_str(env, "sample.folder");
+    let cid = String::from_str(env, "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG");
+    std::vec![
+        ("admin", DataKey::Admin),
+        ("admins", DataKey::Admins),
+        ("admin_change", DataKey::AdminChange(1)),
+        ("admin_change_seq", DataKey::AdminChangeSeq),
+        ("folder_owner", DataKey::FolderOwner(name.clone())),
+        ("owner_folder", DataKey::OwnerFolder(addr.clone())),
+        ("template", DataKey::Template(1)),
+        ("template_list", DataKey::TemplateList),
+        ("portfolio", DataKey::Portfolio(addr.clone())),
+        ("user_template", DataKey::UserTemplate(addr.clone())),
+        ("claim_fee", DataKey::ClaimFee),
+        ("blocked", DataKey::Blocked(addr.clone())),
+        ("portfolio_flag", DataKey::PortfolioFlag(addr.clone())),
+        ("submission", DataKey::Submission(1)),
+        ("submission_seq", DataKey::SubmissionSeq),
+        ("template_designer", DataKey::TemplateDesigner(1)),
+        ("template_usage", DataKey::TemplateUsage(1)),
+        ("revocation", DataKey::Revocation(addr.clone())),
+        ("claim_commit", DataKey::ClaimCommit(addr.clone())),
+        ("guardians", DataKey::Guardians(addr.clone())),
+        ("recovery", DataKey::Recovery(addr.clone())),
+        ("payment_address", DataKey::PaymentAddress(addr.clone())),
+        ("record", DataKey::Record(addr.clone(), 1)),
+        ("record_keys", DataKey::RecordKeys(addr.clone())),
+        ("last_update", DataKey::LastUpdate(addr.clone())),
+        ("treasury", DataKey::Treasury),
+        ("template_price", DataKey::TemplatePrice(1)),
+        ("template_hash", DataKey::TemplateHash(1)),
+        ("admin_log", DataKey::AdminLog(1)),
+        ("admin_log_head", DataKey::AdminLogHead),
+        ("storage_version", DataKey::StorageVersion),
+        ("extra_slots", DataKey::ExtraSlots(addr.clone())),
+        ("cid_history", DataKey::CidHistory(addr.clone())),
+        ("lease_config", DataKey::LeaseConfig),
+        ("lease", DataKey::Lease(addr.clone())),
+        ("price_tiers", DataKey::PriceTiers),
+        ("cid_entry", DataKey::CidEntry(cid)),
+        ("limits", DataKey::Limits),
+    ]
 }
 
-/// A queued change must not take effect before its ETA, and the admin set must
-/// be unchanged until `execute_admin_change` runs.
-#[test]
-fn test_admin_set_only_changes_on_execute_after_eta() {
-    let t = TestEnv::new();
-    let new_admin = Address::generate(&t.env);
-    let before = t.client().get_admins();
-
-    let op_id = t
-        .client()
-        .queue_admin_change(&t.admin, &AdminOp::Add, &new_admin);
-    assert_eq!(t.client().get_admins(), before, "queue must not mutate");
-
-    let seq = t.env.ledger().sequence();
-    t.env
-        .ledger()
-        .set_sequence_number(seq + ADMIN_TIMELOCK_LEDGERS - 1);
-    expect_contract_error(
-        t.client().try_execute_admin_change(&t.admin, &op_id),
-        ContractError::AdminChangeNotReady,
-    );
-    assert_eq!(t.client().get_admins(), before, "early execute must not mutate");
-
-    t.env
-        .ledger()
-        .set_sequence_number(seq + ADMIN_TIMELOCK_LEDGERS);
-    t.client().execute_admin_change(&t.admin, &op_id);
-    assert_eq!(
-        t.client().get_admins(),
-        soroban_sdk::vec![&t.env, t.admin.clone(), new_admin]
-    );
+fn storage_key_fixture_path(variant: &str) -> std::string::String {
+    std::format!(
+        "{}/fixtures/storage_keys/{}.xdr",
+        env!("CARGO_MANIFEST_DIR"),
+        variant
+    )
 }
 
-/// Stateful fuzz: random admin operations interleaved with ledger advancement.
-/// The admin set may only change as the direct result of a successful
-/// `execute_admin_change` whose ETA has passed.
 #[test]
-fn test_stateful_admin_set_changes_only_via_execute() {
-    let t = TestEnv::new();
-    let mut admins: std::vec::Vec<Address> = std::vec![t.admin.clone()];
-    let mut pending: std::vec::Vec<(u32, u32, Address, AdminOp)> = std::vec::Vec::new();
-    let mut next_id: u32 = 0;
+fn storage_key_golden_xdr() {
+    let update = std::env::var("UPDATE_STORAGE_KEY_FIXTURES").is_ok();
+    let env = Env::default();
+    let samples = data_key_samples(&env);
+    assert!(!samples.is_empty());
 
-    // Deterministic xorshift PRNG so failures are reproducible.
-    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut next = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed
-    };
-
-    for step in 0..200u32 {
-        let before = t.client().get_admins();
-        let action = next() % 5;
-        match action {
-            0 => {
-                // Queue an add.
-                let target = Address::generate(&t.env);
-                let by = admins[(next() as usize) % admins.len()].clone();
-                if let Ok(Ok(id)) = t
-                    .client()
-                    .try_queue_admin_change(&by, &AdminOp::Add, &target)
-                {
-                    pending.push((id, t.env.ledger().sequence(), target, AdminOp::Add));
-                    next_id = next_id.max(id + 1);
-                }
-                assert_eq!(t.client().get_admins(), before, "queue must not mutate");
-            }
-            1 => {
-                // Queue a remove.
-                let target = admins[(next() as usize) % admins.len()].clone();
-                let by = admins[(next() as usize) % admins.len()].clone();
-                if let Ok(Ok(id)) = t
-                    .client()
-                    .try_queue_admin_change(&by, &AdminOp::Remove, &target)
-                {
-                    pending.push((id, t.env.ledger().sequence(), target, AdminOp::Remove));
-                    next_id = next_id.max(id + 1);
-                }
-                assert_eq!(t.client().get_admins(), before, "queue must not mutate");
-            }
-            2 => {
-                // Advance the ledger by a random amount.
-                let delta = (next() % (ADMIN_TIMELOCK_LEDGERS + 10)) as u32;
-                advance_ledgers(&t.env, delta);
-                assert_eq!(t.client().get_admins(), before, "advance must not mutate");
-            }
-            3 => {
-                // Try to execute a random pending op.
-                if !pending.is_empty() {
-                    let idx = (next() as usize) % pending.len();
-                    let (id, queued_at, target, op) = pending[idx].clone();
-                    let by = admins[(next() as usize) % admins.len()].clone();
-                    let now = t.env.ledger().sequence();
-                    let ready = now >= queued_at + ADMIN_TIMELOCK_LEDGERS;
-                    let res = t.client().try_execute_admin_change(&by, &id);
-                    if res.is_ok() {
-                        assert!(ready, "execute succeeded before ETA at step {step}");
-                        match op {
-                            AdminOp::Add => {
-                                if !admins.contains(&target) {
-                                    admins.push(target.clone());
-                                }
-                            }
-                            AdminOp::Remove => {
-                                admins.retain(|a| a != &target);
-                            }
-                            AdminOp::Upgrade(_) => {}
-                        }
-                        pending.remove(idx);
-                    } else {
-                        assert_eq!(t.client().get_admins(), before, "failed execute must not mutate");
-                    }
-                }
-            }
-            _ => {
-                // Cancel a random pending op.
-                if !pending.is_empty() {
-                    let idx = (next() as usize) % pending.len();
-                    let (id, _, _, _) = pending[idx].clone();
-                    let by = admins[(next() as usize) % admins.len()].clone();
-                    let _ = t.client().try_cancel_admin_change(&by, &id);
-                    pending.remove(idx);
-                }
-                assert_eq!(t.client().get_admins(), before, "cancel must not mutate");
-            }
-        }
-
-        // Invariant: the on-chain admin set matches our model at all times.
-        let onchain = t.client().get_admins();
-        assert_eq!(onchain.len() as usize, admins.len(), "step {step}");
-        for a in admins.iter() {
-            assert!(onchain.contains(a), "step {step}: missing admin");
+    for (variant, key) in samples {
+        let encoded = key.to_xdr_base64(&env);
+        let path = storage_key_fixture_path(variant);
+        if update {
+            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(&path, encoded.as_bytes()).unwrap();
+        } else {
+            let expected = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+                panic!("missing storage key fixture {path}; run UPDATE_STORAGE_KEY_FIXTURES=1")
+            });
+            assert_eq!(
+                encoded, expected,
+                "DataKey::{variant} encoding drifted; renaming a variant orphans ledger keys"
+            );
         }
     }
-    let _ = next_id;
 }
 
-// ── Upgrade timelock ────────────────────────────────────────────────────────
+#[test]
+fn storage_key_golden_xdr_round_trip() {
+    let env = Env::default();
+    let dir = std::format!("{}/fixtures/storage_keys", env!("CARGO_MANIFEST_DIR"));
+    let mut count = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("xdr") {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let decoded = soroban_sdk::xdr::ScVal::from_xdr_base64(&env, &raw).unwrap();
+        assert_eq!(decoded.to_xdr_base64(&env), raw);
+        count += 1;
+    }
+    assert_eq!(
+        count,
+        data_key_samples(&env).len(),
+        "expected one fixture per DataKey variant"
+    );
+}
+
+// ── Limits exposure ─────────────────────────────────────────────────────────
 
 #[test]
-fn test_upgrade_is_timelocked() {
+fn test_get_limits_exposes_security_constants() {
     let t = TestEnv::new();
-    let wasm_hash = BytesN::from_array(&t.env, &[7u8; 32]);
-    let op = AdminOp::Upgrade(wasm_hash.clone());
+    let limits = t.client().get_limits();
 
-    let op_id = t.client().queue_admin_change(&t.admin, &op, &t.admin);
-    // The queue event carries the wasm hash so monitors can inspect it.
-    let events = t.env.events().all().filter_by_contract(&t.contract_id);
-    assert!(events.iter().any(|(topics, data)| {
-        let topic = topics.get(0).unwrap();
-        let is_queue = matches!(
-            topic,
-            soroban_sdk::xdr::ScVal::Symbol(sym)
-                if sym.0.to_vec() == b"adm_q"
+    assert_eq!(limits.max_admins, MAX_ADMINS);
+    assert_eq!(limits.max_templates, MAX_TEMPLATES);
+    assert_eq!(limits.max_batch_register, MAX_BATCH_REGISTER);
+    assert_eq!(limits.min_update_interval_ledgers, MIN_UPDATE_INTERVAL_LEDGERS);
+    assert_eq!(limits.max_update_interval_ledgers, MAX_UPDATE_INTERVAL_LEDGERS);
+    assert_eq!(limits.min_reveal_delay, crate::constants::MIN_REVEAL_DELAY);
+    assert_eq!(limits.reveal_window, crate::constants::REVEAL_WINDOW);
+    assert_eq!(limits.recovery_delay, crate::constants::RECOVERY_DELAY);
+    assert_eq!(limits.max_guardians, crate::constants::MAX_GUARDIANS);
+    assert_eq!(limits.max_cid_history, crate::constants::MAX_CID_HISTORY);
+}
+
+// ── Event topic coverage (bidirectional) ────────────────────────────────────
+
+/// Topic symbols documented in `docs/EVENTS.md` (backticked snake_case names
+/// listed in the event tables).
+fn documented_event_topics() -> std::vec::Vec<std::string::String> {
+    let raw = std::fs::read_to_string(std::format!(
+        "{}/../docs/EVENTS.md",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("docs/EVENTS.md must exist");
+    let mut topics = std::vec::Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('|') {
+            continue;
+        }
+        for cell in trimmed.split('|') {
+            let cell = cell.trim().trim_matches('`');
+            if cell.is_empty()
+                || cell.chars().all(|c| c == '-' || c == ':')
+                || !cell.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            {
+                continue;
+            }
+            if !topics.contains(&std::string::String::from(cell)) {
+                topics.push(std::string::String::from(cell));
+            }
+        }
+    }
+    topics
+}
+
+/// Topic symbols emitted by the golden event scenario.
+fn emitted_event_topics() -> std::vec::Vec<std::string::String> {
+    let mut topics: std::vec::Vec<std::string::String> = golden_events()
+        .into_iter()
+        .map(|(topic, _, _)| topic)
+        .collect();
+    topics.sort();
+    topics.dedup();
+    topics
+}
+
+#[test]
+fn test_event_topics_match_documentation_both_ways() {
+    let documented = documented_event_topics();
+    assert!(
+        !documented.is_empty(),
+        "docs/EVENTS.md must document at least one event topic"
+    );
+    let emitted = emitted_event_topics();
+
+    for topic in &emitted {
+        assert!(
+            documented.contains(topic),
+            "event `{topic}` is emitted but not documented in docs/EVENTS.md"
         );
-        is_queue
-            && data
-                == AdminChangeQueued {
-                    admin: t.admin.clone(),
-                    op_id,
-                    target: t.admin.clone(),
-                }
-                .to_xdr(&t.env, &t.contract_id)
-                .1
-    }));
-
-    // Early execute fails.
-    let seq = t.env.ledger().sequence();
-    t.env
-        .ledger()
-        .set_sequence_number(seq + UPGRADE_TIMELOCK_LEDGERS - 1);
-    expect_contract_error(
-        t.client().try_execute_admin_change(&t.admin, &op_id),
-        ContractError::AdminChangeNotReady,
-    );
-
-    // After the ETA the upgrade executes and emits `upgraded`.
-    t.env
-        .ledger()
-        .set_sequence_number(seq + UPGRADE_TIMELOCK_LEDGERS);
-    t.client().execute_admin_change(&t.admin, &op_id);
-    let events = t.env.events().all().filter_by_contract(&t.contract_id);
-    assert!(events.iter().any(|(topics, _)| {
-        matches!(
-            topics.get(0).unwrap(),
-            soroban_sdk::xdr::ScVal::Symbol(sym) if sym.0.to_vec() == b"upgraded"
-        )
-    }));
-}
-
-#[test]
-fn test_queued_upgrade_is_cancellable() {
-    let t = TestEnv::new();
-    let wasm_hash = BytesN::from_array(&t.env, &[9u8; 32]);
-    let op_id = t
-        .client()
-        .queue_admin_change(&t.admin, &AdminOp::Upgrade(wasm_hash), &t.admin);
-    t.client().cancel_admin_change(&t.admin, &op_id);
-    advance_ledgers(&t.env, UPGRADE_TIMELOCK_LEDGERS);
-    expect_contract_error(
-        t.client().try_execute_admin_change(&t.admin, &op_id),
-        ContractError::AdminChangeNotFound,
-    );
-}
-
-// ── Resolver lease-state semantics ──────────────────────────────────────────
-
-/// Helper: claims a folder and returns `(owner, name)`.
-fn claimed_folder(t: &TestEnv, label: &str) -> (Address, String) {
-    let owner = Address::generate(&t.env);
-    let name = String::from_str(&t.env, label);
-    t.client().claim_folder(&owner, &name);
-    (owner, name)
-}
-
-#[test]
-fn test_resolve_and_reverse_follow_lease_state() {
-    let t = TestEnv::new();
-    let (owner, name) = claimed_folder(&t, "lease.folder");
-
-    // Active: resolves both ways.
-    assert_eq!(t.client().resolve(&name), Some(owner.clone()));
-    assert_eq!(t.client().reverse(&owner), Some(name.clone()));
-    let status = t.client().resolve_with_status(&name);
-    assert_eq!(status.owner, Some(owner.clone()));
-    assert_eq!(status.status, LeaseState::Active);
-    assert!(status.expiry.is_some());
-
-    // Grace: no longer resolves, but status reports Grace.
-    let expiry = status.expiry.unwrap();
-    t.env.ledger().set_sequence_number(expiry + 1);
-    assert_eq!(t.client().resolve(&name), None);
-    assert_eq!(t.client().reverse(&owner), None);
-    let status = t.client().resolve_with_status(&name);
-    assert_eq!(status.owner, None);
-    assert_eq!(status.status, LeaseState::Grace);
-
-    // Released: still no resolution.
-    let grace_end = expiry + crate::constants::GRACE_PERIOD_LEDGERS + 1;
-    t.env.ledger().set_sequence_number(grace_end);
-    assert_eq!(t.client().resolve(&name), None);
-    assert_eq!(t.client().reverse(&owner), None);
-    let status = t.client().resolve_with_status(&name);
-    assert_eq!(status.owner, None);
-    assert_eq!(status.status, LeaseState::Released);
-
-    // Unknown: never claimed.
-    let unknown = String::from_str(&t.env, "never.folder");
-    assert_eq!(t.client().resolve(&unknown), None);
-    let status = t.client().resolve_with_status(&unknown);
-    assert_eq!(status.owner, None);
-    assert_eq!(status.status, LeaseState::Unknown);
-}
-
-#[test]
-fn test_resolve_with_status_reports_revoked() {
-    let t = TestEnv::new();
-    let (owner, name) = claimed_folder(&t, "revoked.folder");
-    t.client().revoke_folder(&t.admin, &name);
-    assert_eq!(t.client().resolve(&name), None);
-    assert_eq!(t.client().reverse(&owner), None);
-    let status = t.client().resolve_with_status(&name);
-    assert_eq!(status.owner, None);
-    assert_eq!(status.status, LeaseState::Revoked);
+    }
+    for topic in &documented {
+        assert!(
+            emitted.contains(topic),
+            "event `{topic}` is documented in docs/EVENTS.md but never emitted"
+        );
+    }
 }

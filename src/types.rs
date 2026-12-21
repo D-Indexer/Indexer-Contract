@@ -157,4 +157,50 @@ pub enum DataKey {
     TemplateDesigner(u32),
     // template usage
     TemplateUsage(u32),
+    // revocation: owner -> revocation record
+    Revocation(Address),
+    // claim commit: folder hash -> pending claim commitment
+    ClaimCommit(BytesN<32>),
+    // guardians: owner -> guardian list
+    Guardians(Address),
+    // recovery: owner -> pending recovery state
+    Recovery(Address),
+    // payment address: owner -> payment address
+    PaymentAddress(Address),
+    // records: owner -> record data
+    Record(Address),
+    // records: owner -> record key list
+    RecordKeys(Address),
+    // last update: owner -> last update ledger
+    LastUpdate(Address),
+    // treasury address
+    Treasury,
+    // template price: template_id -> price
+    TemplatePrice(u32),
+    // template hash: template_id -> metadata hash
+    TemplateHash(u32),
+    // admin log: entry index -> log entry
+    AdminLog(u32),
+    // admin log: head index
+    AdminLogHead,
+    // storage schema version
+    StorageVersion,
+    // extra slots: owner -> extra slot data
+    ExtraSlots(Address),
+}
+
+/// Protocol limits exposed to clients via `get_limits`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub max_revoke_reason: u32,
+    pub min_reveal_delay: u32,
+    pub reveal_window: u32,
+    pub max_guardians: u32,
+    pub recovery_delay: u32,
+    pub max_bps: u32,
+    pub max_records: u32,
+    pub max_update_interval_ledgers: u32,
+    pub max_cid_history: u32,
+    pub admin_log_size: u32,
 }
