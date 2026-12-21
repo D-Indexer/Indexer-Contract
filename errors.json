@@ -220,5 +220,125 @@
     "name": "AlreadyApproved",
     "description": "The guardian already approved this recovery.",
     "user_message": "You have already approved this recovery."
+  },
+  {
+    "code": 38,
+    "name": "AdminQuorumTooLow",
+    "description": "The requested admin quorum is below the minimum allowed.",
+    "user_message": "The admin quorum setting is too low."
+  },
+  {
+    "code": 39,
+    "name": "CidBadPrefix",
+    "description": "The IPFS CID does not start with the expected prefix.",
+    "user_message": "The portfolio content ID is not valid."
+  },
+  {
+    "code": 40,
+    "name": "FolderNameBadChars",
+    "description": "The Folder name contains characters outside a-z, 0-9 and hyphens.",
+    "user_message": "Folder names may only use a-z, 0-9 and hyphens."
+  },
+  {
+    "code": 41,
+    "name": "FolderNameBadHyphen",
+    "description": "The Folder name has a leading, trailing or doubled hyphen.",
+    "user_message": "Folder names cannot start or end with a hyphen or contain two hyphens in a row."
+  },
+  {
+    "code": 42,
+    "name": "FolderNameTooLong",
+    "description": "The Folder name exceeds the maximum length.",
+    "user_message": "That Folder name is too long."
+  },
+  {
+    "code": 43,
+    "name": "FolderNameTooShort",
+    "description": "The Folder name is shorter than the minimum length.",
+    "user_message": "That Folder name is too short."
+  },
+  {
+    "code": 44,
+    "name": "FolderRevoked",
+    "description": "The Folder has been revoked.",
+    "user_message": "This Folder has been revoked."
+  },
+  {
+    "code": 45,
+    "name": "InvalidBatchSize",
+    "description": "The batch size is zero or above the maximum allowed.",
+    "user_message": "The batch size is not valid."
+  },
+  {
+    "code": 46,
+    "name": "InvalidConfig",
+    "description": "The contract configuration values are invalid.",
+    "user_message": "The configuration is not valid."
+  },
+  {
+    "code": 47,
+    "name": "InvalidPrice",
+    "description": "The price is negative or otherwise out of range.",
+    "user_message": "The price is not valid."
+  },
+  {
+    "code": 48,
+    "name": "InvalidReasonCode",
+    "description": "The reason code is not a recognised value.",
+    "user_message": "The reason code is not valid."
+  },
+  {
+    "code": 49,
+    "name": "InvalidRecordKey",
+    "description": "The record key is empty or malformed.",
+    "user_message": "The record key is not valid."
+  },
+  {
+    "code": 50,
+    "name": "InvalidRecordValue",
+    "description": "The record value is empty or malformed.",
+    "user_message": "The record value is not valid."
+  },
+  {
+    "code": 51,
+    "name": "InvalidRoyaltyShare",
+    "description": "The royalty share is outside the allowed range.",
+    "user_message": "The royalty share is not valid."
+  },
+  {
+    "code": 52,
+    "name": "PortfolioLimitReached",
+    "description": "The maximum number of portfolios has been reached.",
+    "user_message": "No more portfolios can be minted."
+  },
+  {
+    "code": 53,
+    "name": "RecordLimitReached",
+    "description": "The maximum number of records has been reached.",
+    "user_message": "No more records can be added."
+  },
+  {
+    "code": 54,
+    "name": "RecordNotFound",
+    "description": "No record exists for the given key.",
+    "user_message": "We could not find that record."
+  },
+  {
+    "code": 55,
+    "name": "RevealWindowClosed",
+    "description": "The reveal came after the reveal window had closed.",
+    "user_message": "Your reservation has expired. Please reserve the name again."
+  },
+  {
+    "code": 56,
+    "name": "TokenNotFound",
+    "description": "No token exists for the given ID.",
+    "user_message": "We could not find that token."
+  },
+  {
+    "code": 57,
+    "name": "TreasuryNotSet",
+    "description": "The treasury address has not been configured.",
+    "user_message": "The treasury has not been set up yet."
   }
 ]

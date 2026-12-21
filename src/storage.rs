@@ -5,6 +5,7 @@ use crate::constants::{
     PERSISTENT_LIFETIME_THRESHOLD,
 };
 use crate::errors::ContractError;
+use crate::constants::{ADMIN_LOG_SIZE, MAX_CID_HISTORY};
 use crate::types::{
     AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT, PriceTiers,
     Template, TemplateSubmission,
@@ -311,11 +312,16 @@ pub fn get_folder_owner(env: &Env, folder_name: &String) -> Option<Address> {
     legacy
 }
 
+/// Writes both directions of the folder/owner mapping: the hashed forward key
+/// (`FolderOwnerHash`) and the reverse `OwnerFolder` key. The legacy
+/// `FolderOwner(String)` entry is removed so a stale copy can never shadow the
+/// hashed one on read.
 pub fn set_folder_owner(env: &Env, folder_name: &String, owner: &Address) {
     let folder_key = folder_owner_key(env, folder_name);
     let owner_key = DataKey::OwnerFolder(owner.clone());
     env.storage().persistent().set(&folder_key, owner);
     env.storage().persistent().set(&owner_key, folder_name);
+    env.storage().persistent().remove(&DataKey::FolderOwner(folder_name.clone()));
     env.storage().persistent().extend_ttl(
         &folder_key,
         PERSISTENT_LIFETIME_THRESHOLD,
@@ -328,11 +334,25 @@ pub fn set_folder_owner(env: &Env, folder_name: &String, owner: &Address) {
     );
 }
 
+/// Alias kept for callers that refer to the mapping by its reverse direction.
+/// Writes both directions, exactly like `set_folder_owner`.
+pub fn set_owner_folder(env: &Env, owner: &Address, folder_name: &String) {
+    set_folder_owner(env, folder_name, owner);
+}
+
 /// Read-only getter: does not extend the TTL (see `get_folder_owner`).
 pub fn get_owner_folder(env: &Env, owner: &Address) -> Option<String> {
     env.storage()
         .persistent()
         .get(&DataKey::OwnerFolder(owner.clone()))
+}
+
+/// Returns the owner of `folder_name` only if the reverse mapping agrees with
+/// the forward one. Used by tests and audits to detect half-written mappings.
+pub fn folder_mappings_consistent(env: &Env, folder_name: &String, owner: &Address) -> bool {
+    let forward = get_folder_owner(env, folder_name);
+    let reverse = get_owner_folder(env, owner);
+    forward.as_ref() == Some(owner) && reverse.as_ref() == Some(folder_name)
 }
 
 // ── Template Registry ─────────────────────────────────────────────────────────
@@ -362,18 +382,9 @@ pub fn save_template_with_list(env: &Env, template: &Template, mut list: Vec<u32
 
     if !list.contains(id) {
         list.push_back(id);
-        env.storage()
-            .persistent()
-            .set(&page_key, &list.slice(start..end));
-        extend_persistent(env, &page_key);
-        start = end;
+        env.storage().persistent().set(&DataKey::TemplateList, &list);
+        extend_persistent(env, &DataKey::TemplateList);
     }
-    env.storage()
-        .persistent()
-        .set(&DataKey::TemplateCount, &count);
-    extend_persistent(env, &DataKey::TemplateCount);
-    env.storage().persistent().remove(&DataKey::TemplateList);
-    count
 }
 
 /// Number of registered templates, read from the counter or, before
@@ -437,6 +448,9 @@ pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
         if extend_if_present(env, &owner_key) {
             count += 1;
         }
+        if extend_if_present(env, &folder_owner_key(env, &folder_name)) {
+            count += 1;
+        }
         if extend_if_present(env, &DataKey::FolderOwner(folder_name)) {
             count += 1;
         }
@@ -446,6 +460,12 @@ pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
         count += 1;
     }
     if extend_if_present(env, &DataKey::Portfolio(owner.clone())) {
+        count += 1;
+    }
+    if extend_if_present(env, &DataKey::PortfolioHistory(owner.clone())) {
+        count += 1;
+    }
+    if extend_if_present(env, &DataKey::LastUpdate(owner.clone())) {
         count += 1;
     }
 
@@ -460,6 +480,9 @@ pub fn extend_template_ttl(env: &Env, template_id: u32) -> u32 {
         count += 1;
     }
     if extend_if_present(env, &DataKey::TemplateList) {
+        count += 1;
+    }
+    if extend_if_present(env, &DataKey::TemplateUsage(template_id)) {
         count += 1;
     }
     count
@@ -558,6 +581,14 @@ pub fn assign_token_id(env: &Env, owner: &Address) -> u64 {
     extend_persistent(env, &token_key);
     extend_persistent(env, &owner_key);
     token_id
+}
+
+/// Returns the next token ID that would be assigned, without consuming it.
+pub fn peek_next_token_id(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::NextTokenId)
+        .unwrap_or(1)
 }
 
 pub fn get_owner_token(env: &Env, owner: &Address) -> Option<u64> {
@@ -694,6 +725,13 @@ pub fn get_template_usage(env: &Env, template_id: u32) -> u32 {
         .unwrap_or(0)
 }
 
+/// Increments the usage counter of `template_id` and returns the new value.
+pub fn bump_template_usage(env: &Env, template_id: u32) -> u32 {
+    let usage = get_template_usage(env, template_id) + 1;
+    set_template_usage(env, template_id, usage);
+    usage
+}
+
 pub fn set_template_usage(env: &Env, template_id: u32, usage: u32) {
     let key = DataKey::TemplateUsage(template_id);
     if usage == 0 {
@@ -781,13 +819,22 @@ pub fn set_folder_lease(env: &Env, folder_name: &String, lease: &FolderLease) {
     extend_persistent(env, &key);
 }
 
+/// Removes both directions of the folder/owner mapping (hashed forward key and
+/// reverse `OwnerFolder` key), the legacy forward key, and the lease expiry.
+/// The reverse entry is only removed when it still points at `folder_name`, so
+/// a stale owner argument cannot clobber another owner's mapping.
 pub fn remove_folder(env: &Env, folder_name: &String, owner: &Address) {
     env.storage()
         .persistent()
-        .remove(&DataKey::FolderOwner(folder_name.clone()));
+        .remove(&folder_owner_key(env, folder_name));
     env.storage()
         .persistent()
-        .remove(&DataKey::OwnerFolder(owner.clone()));
+        .remove(&DataKey::FolderOwner(folder_name.clone()));
+    let owner_key = DataKey::OwnerFolder(owner.clone());
+    let current: Option<String> = env.storage().persistent().get(&owner_key);
+    if current.as_ref() == Some(folder_name) {
+        env.storage().persistent().remove(&owner_key);
+    }
     env.storage()
         .persistent()
         .remove(&DataKey::FolderExpiry(folder_name.clone()));

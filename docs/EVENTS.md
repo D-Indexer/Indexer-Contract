@@ -33,7 +33,7 @@ Compatibility rules:
 | `adm_ex` | `AdminChangeExecuted` | `admin: Address`, `op_id: u32`, `target: Address` | `execute_admin_change` |
 | `adm_cx` | `AdminChangeCancelled` | `admin: Address`, `op_id: u32`, `target: Address` | `cancel_admin_change` |
 | `upgraded` | `ContractUpgraded` | `admin: Address`, `old_version: u32`, `new_wasm_hash: BytesN<32>` | `execute_admin_change` (`Upgrade`) |
-| `folder_cl` | `FolderClaimed` | `owner: Address`, `folder_name: String`, `fee_paid: i128` | `claim_folder` |
+| `folder_cl` | `FolderClaimed` | `owner: Address`, `folder_name: String`, `fee_paid: i128` | `claim_folder`, `reveal_claim`, `sponsored_claim`, `claim_and_mint` |
 | `claim_spon` | `ClaimSponsored` | `owner: Address`, `sponsor: Address`, `folder_name: String` | `claim_folder` (sponsored) |
 | `folder_rn` | `FolderRenewed` | `owner: Address`, `folder_name: String`, `expires_at: u64` | `renew_folder` |
 | `folder_rev` | `FolderRevoked` | `admin: Address`, `owner: Address`, `folder_name: String` | `revoke_folder` |
@@ -126,6 +126,31 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 - `claim_and_mint` emits the same two events as `claim_folder` followed by `mint_portfolio`, in
   that order and in the same transaction: `folder_cl`, then `port_mint`. Indexers need no new
   handling; apply them in event order.
+- Both paths share one validation phase and one write phase, so `folder_cl.fee_paid` is always
+  the amount actually transferred by the fee token (0 when no fee is configured), and no token
+  transfer happens if any validation fails.
+
+### Fee reporting (`folder_cl.fee_paid`)
+
+- `fee_paid` is the amount returned by the fee receipt, i.e. the exact amount transferred from the
+  payer to the configured treasury. It is never a separately computed quote.
+- When no `ClaimFee` is configured, or the quoted amount is zero, no transfer is made and
+  `fee_paid` is `0`.
+- For `sponsored_claim`, the sponsor is the payer and `fee_paid` is the amount charged to the
+  sponsor.
+- If the treasury is the contract itself, the transfer is a self-transfer and `fee_paid` still
+  reports the amount moved.
+
+### Portfolio CID history and update rate limiting
+
+- Every successful mint appends the minted CID to the owner's on-chain CID history, and every
+  successful update appends the new CID. `get_portfolio_history(owner)` returns the entries in
+  order, capped at the most recent 10.
+- `update_portfolio` enforces a minimum interval between updates. An update inside the interval
+  fails with `UpdateTooSoon` and emits no `port_upd`; indexers should not expect an event for a
+  rejected update.
+- `port_upd.previous_cid` is the CID stored immediately before the write, so a rejected update
+  never advances the chain of CIDs.
 
 ### Changes in #314 (event contract audit)
 
@@ -173,7 +198,7 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `adm_ex` | Mark the pending change as executed |
 | `adm_cx` | Mark the pending change as cancelled |
 | `upgraded` | Record the new contract version (`old_version` → `new_wasm_hash`) |
-| `folder_cl` | Upsert identity `owner ↔ folder_name` (a re-claim of an expired name replaces the previous owner) |
+| `folder_cl` | Upsert identity `owner ↔ folder_name` (a re-claim of an expired name replaces the previous owner); record `fee_paid` as the amount actually transferred |
 | `claim_spon` | Record the sponsor of the claim |
 | `folder_rn` | Update the Folder's lease expiry |
 | `folder_rev` | Mark the Folder name as revoked and drop the `owner ↔ folder_name` identity |
@@ -183,8 +208,8 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `tmpl_hash` | Cache `template_id → content_sha256`; hash the fetched metadata response bytes with SHA-256 and compare the lowercase hex digest with this value (or `get_template_hash`) before accepting the metadata |
 | `tmpl_set` | Set the owner's template and the portfolio's `template_id` if one is minted |
 | `tmpl_price` | Cache template `template_id → price, token` |
-| `port_mint` | Insert the portfolio (`owner`, `template_id`, `ipfs_cid`) and set the owner's template |
-| `port_upd` | Update the portfolio's `ipfs_cid`; use `previous_cid` to detect gaps (see below) |
+| `port_mint` | Insert the portfolio (`owner`, `template_id`, `ipfs_cid`), set the owner's template and seed the CID history with `ipfs_cid` |
+| `port_upd` | Update the portfolio's `ipfs_cid`, append it to the CID history and use `previous_cid` to detect gaps (see below) |
 | `fee_set` | Cache the claim fee (`token`, `amount`, `treasury`) and the effective `mode`; show "fee disabled" when `mode == 0` |
 | `lease_set` | Cache the lease `period_secs` and `grace_secs` used to compute expiry |
 | `tiers_set` | Replace the cached price tier table |
@@ -229,6 +254,8 @@ Use it to detect missed events:
   `previous_cid == ipfs_cid`; treat that as a no-op, not a gap.
 - Events are ordered per ledger; if several `port_upd` events for one owner land in the same
   ledger, apply them in event order and check each `previous_cid` against the running value.
+- Updates rejected by the minimum-interval check (`UpdateTooSoon`) emit no `port_upd`, so a gap
+  in the CID chain always means a missed event, never a rate-limited update.
 
 ## Example (testnet)
 
@@ -245,6 +272,17 @@ in [`deployments/testnet.json`](../deployments/testnet.json):
 
 The CLI shows `params` with field names decoded from the contract spec. On the wire, the data is
 the positional vec described above.
+
+## Error semantics relevant to indexing
+
+- `ContractError` variants are append-only: existing numeric codes never change, and new variants
+  are added at the end of the enum. `errors.json` is generated from `src/errors.rs` by
+  `make errors-json`; do not edit it by hand.
+- A failed call emits no events. In particular, a claim that fails the fee transfer leaves no
+  `folder_cl` and no mapping behind, and a mint or update that fails validation emits no
+  `port_mint` / `port_upd` and performs no token transfer.
+- An expired reveal window is reported with a dedicated error rather than `CommitmentNotFound`,
+  so indexers and frontends can distinguish "too late" from "unknown commitment".
 
 ## Known limitations
 
