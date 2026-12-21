@@ -81,6 +81,12 @@ pub const UPGRADE_TIMELOCK_LEDGERS: u32 = 3 * DAY_IN_LEDGERS;
 /// Maximum number of pending admin changes.
 pub const MAX_PENDING_ADMIN_CHANGES: u32 = 16;
 
+/// Number of guardian approvals beyond the configured recovery threshold that
+/// makes a recovery "supermajority" and therefore immune to `cancel_recovery`
+/// by the owner key. A supermajority recovery can only be cancelled by the
+/// guardians themselves (see `docs/adr/` for the escalation design).
+pub const RECOVERY_OVERRIDE_EXTRA_APPROVALS: u32 = 1;
+
 /// Minimum lease period, in days, that `set_lease_config` accepts. Prevents an
 /// admin from configuring leases so short that names expire almost immediately.
 pub const MIN_LEASE_PERIOD_DAYS: u32 = 30;

@@ -192,16 +192,39 @@ Notes:
   recovery to a `new_owner` with `initiate_recovery`, which counts as that guardian's approval.
   Other guardians call `approve_recovery`. Once `threshold` approvals are in and `RECOVERY_DELAY`
   (~3 days) has passed, anyone can call `execute_recovery`; it needs no signature because the
-  owner has lost their key. Execution moves `FolderOwner`, `OwnerFolder`, `Portfolio` (with
-  `owner` updated), `UserTemplate` and the guardian set to `new_owner`, and removes every key
-  of the old owner.
+  owner has lost their key. Execution moves every owner-keyed record to `new_owner` — the Folder
+  name mappings (`FolderOwner`, `OwnerFolder`), `Portfolio` (with `owner` updated), `UserTemplate`,
+  the guardian set, the portfolio token ID (`OwnerToken`/`TokenOwner`, so `owner_of(token_id)`
+  returns `new_owner`), `PortfolioHistory`, `LastUpdate`, `PortfolioFlag`, the per-Folder text
+  records and the payment address — and removes every key of the old owner. The list of
+  owner-keyed storage keys lives in one registry in `src/storage.rs`, and a wildcard-free `match`
+  makes adding a new owner-keyed key without registering it a compile error.
   - **Defence against malicious guardians:** until execution, the current owner can
     `cancel_recovery`. Approvals do not carry over to a later recovery. While a recovery is
     pending, `set_guardians` is refused, so the guardians cannot be swapped mid-recovery.
-  - `new_owner` must not hold a Folder or a portfolio. This is checked when the recovery starts and
-    again when it executes.
+  - **Defence against a stolen owner key:** a thief holding the owner key could otherwise cancel
+    every recovery forever. Once `>= RECOVERY_OVERRIDE_THRESHOLD` guardians (all of them, or
+    `threshold + 1` when the set is larger than the threshold) have approved, the recovery becomes
+    **uncancellable**: `cancel_recovery` fails with `RecoveryUncancellable` (39). A minority of
+    malicious guardians cannot reach that supermajority, so an honest owner keeps the veto. See
+    [docs/adr/0001-recovery-cancel-escalation.md](docs/adr/0001-recovery-cancel-escalation.md)
+    for the threat table and the rejected alternatives.
+  - `new_owner` must not hold a Folder or a portfolio, and must not be blocked. This is checked
+    when the recovery starts, when it executes, and for every guardian on `initiate_recovery` and
+    `approve_recovery`.
   - Only one recovery per owner can be pending. Recovery state is persistent and is deleted on
     execute or cancel.
+- **Blocklist policy.** `block_address` is enforced through one helper,
+  `access_control::require_not_blocked(env, &[&Address])`, which fails with `AddressBlocked` (38).
+  A blocked address is refused as a claimer, sponsor, recovery target, guardian, designer
+  (`submit_template`), payment address (`set_payment_address`) and template selector; royalties
+  owed to a blocked designer are skipped rather than paid out. The full role-by-role table and
+  rationale is in [docs/SECURITY.md](docs/SECURITY.md).
+- **Revocation.** `revoke_folder` (admin-only) removes the name mappings and every owner-keyed
+  record listed above, decrements the owner's `TemplateUsage` counter, burns the portfolio token
+  ID (`port_burn`, `NextTokenId` is not reused), cancels any in-flight recovery with `rec_cancel`,
+  and emits one `folder_rv` event listing what was removed. After a revoke, no getter returns data
+  for the revoked owner or name except `get_revocation`.
 - **Admin changes and upgrades are timelocked.** There are no direct `add_admin`, `remove_admin`
   or `upgrade` entry points. The admin set changes only through `queue_admin_change` followed by
   `execute_admin_change` once `ADMIN_TIMELOCK_LEDGERS` (~24h) have passed, or `cancel_admin_change`
@@ -370,8 +393,9 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    limited window of recent ledgers.
 2. **Route.** `topics[0]` is a `Symbol` naming the event: `init`, `adm_add`, `adm_rm`,
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
-   `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`, `rec_appr`,
-   `rec_exec`, `rec_cancel`. This list is kept in sync with [docs/EVENTS.md](docs/EVENTS.md) by a test that
+   `tmpl_set`, `port_mint`, `port_upd`, `port_burn`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`,
+   `rec_appr`, `rec_exec`, `rec_cancel`, `folder_rv`, `pay_set`, `rec_set`. This list is kept in
+   sync with [docs/EVENTS.md](docs/EVENTS.md) by a test that
    fails on any emitted-but-undocumented or documented-but-unemitted topic.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
    `port_mint` is `[owner, template_id, ipfs_cid]`). Decode by position and ignore any trailing
@@ -438,8 +462,9 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 - [docs/EVENTS.md](docs/EVENTS.md): event schema (the backend depends on it)
 - [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
-- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, known risks
+- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
 - [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md): which delays are wall-clock and which are ledger-count
+- [docs/adr/0001-recovery-cancel-escalation.md](docs/adr/0001-recovery-cancel-escalation.md): recovery cancel escalation design
 - [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md): sponsored claim deadlines and wallet requirements
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): deploying and redeploying
 - [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md): pre-release gates
