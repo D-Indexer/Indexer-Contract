@@ -18,11 +18,9 @@ mod errors;
 mod events;
 mod identity_map;
 mod nft_mint;
-// Premium pricing and lease logic (#246, #248) lost its public entry points
-// in a merge; the modules are kept compiling until they are re-wired.
-#[allow(dead_code)]
 mod pricing;
 mod recovery;
+mod royalties;
 mod storage;
 mod template_registry;
 mod types;
@@ -39,6 +37,9 @@ use crate::types::AdminOp;
 use crate::types::ClaimFee;
 use crate::types::Template;
 use crate::types::{AdminOp, PortfolioNFT};
+use crate::types::{
+    AdminLogEntry, GuardianConfig, PaymentAddress, RecoveryRequest, TemplatePrice, TextRecord,
+};
 
 #[contract]
 pub struct FolderContract;
@@ -176,6 +177,12 @@ impl FolderContract {
         storage::get_portfolio_flag(&env, &owner)
     }
 
+    /// Returns the most recent admin actions, oldest first, capped at
+    /// `MAX_ADMIN_LOG_ENTRIES`.
+    pub fn get_admin_log(env: Env) -> Vec<AdminLogEntry> {
+        storage::get_admin_log(&env)
+    }
+
     // ── Economics ─────────────────────────────────────────────────────────────
 
     /// Sets the Folder claim fee. An `amount` of 0 disables the fee.
@@ -286,6 +293,44 @@ impl FolderContract {
     /// Returns this contract's balance of `token`.
     pub fn treasury_balance(env: Env, token: Address) -> i128 {
         economics::treasury_balance(&env, &token)
+    }
+
+    // ── Royalties ─────────────────────────────────────────────────────────────
+
+    /// Sets the address that receives template royalties. Admin only.
+    pub fn set_treasury(
+        env: Env,
+        admin: Address,
+        treasury: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        royalties::set_treasury(&env, &admin, &treasury)
+    }
+
+    /// Sets the royalty price for `template_id`. Admin only.
+    pub fn set_template_price(
+        env: Env,
+        admin: Address,
+        template_id: u32,
+        price: i128,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        royalties::set_template_price(&env, &admin, template_id, price)
+    }
+
+    /// Removes the royalty price for `template_id`. Admin only.
+    pub fn remove_template_price(
+        env: Env,
+        admin: Address,
+        template_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        royalties::remove_template_price(&env, &admin, template_id)
+    }
+
+    /// Returns the configured royalty price for `template_id`, if any.
+    pub fn get_template_price(env: Env, template_id: u32) -> Option<TemplatePrice> {
+        royalties::get_template_price(&env, template_id)
     }
 
     /// Replaces the contract code with `new_wasm_hash`. Admin only. Storage is
@@ -407,6 +452,118 @@ impl FolderContract {
 
     pub fn get_identity(env: Env, owner: Address) -> Result<String, ContractError> {
         identity_map::get_identity(&env, &owner)
+    }
+
+    // ── Text records ──────────────────────────────────────────────────────────
+
+    /// Sets a text record for `owner`'s Folder. Owner only.
+    pub fn set_record(
+        env: Env,
+        owner: Address,
+        key: String,
+        value: String,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::set_record(&env, &owner, &key, &value)
+    }
+
+    /// Removes a text record from `owner`'s Folder. Owner only.
+    pub fn remove_record(
+        env: Env,
+        owner: Address,
+        key: String,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::remove_record(&env, &owner, &key)
+    }
+
+    /// Returns the text record stored under `key` for `owner`, if any.
+    pub fn get_record(env: Env, owner: Address, key: String) -> Option<TextRecord> {
+        identity_map::get_record(&env, &owner, &key)
+    }
+
+    // ── Payment address ───────────────────────────────────────────────────────
+
+    /// Sets the payment address for `owner`'s Folder. Owner only.
+    pub fn set_payment_address(
+        env: Env,
+        owner: Address,
+        payment: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::set_payment_address(&env, &owner, &payment)
+    }
+
+    /// Clears the payment address for `owner`'s Folder. Owner only.
+    pub fn clear_payment_address(env: Env, owner: Address) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::clear_payment_address(&env, &owner)
+    }
+
+    /// Resolves the payment address for `folder_name`, falling back to the
+    /// Folder owner when no payment address is set.
+    pub fn resolve_payment(env: Env, folder_name: String) -> Option<PaymentAddress> {
+        identity_map::resolve_payment(&env, &folder_name)
+    }
+
+    // ── Recovery ──────────────────────────────────────────────────────────────
+
+    /// Sets the guardian list for `owner`'s Folder. Owner only.
+    pub fn set_guardians(
+        env: Env,
+        owner: Address,
+        guardians: Vec<Address>,
+        threshold: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::set_guardians(&env, &owner, &guardians, threshold)
+    }
+
+    /// Returns the guardian configuration for `owner`, if any.
+    pub fn get_guardians(env: Env, owner: Address) -> Option<GuardianConfig> {
+        recovery::get_guardians(&env, &owner)
+    }
+
+    /// Starts a recovery request for `owner`'s Folder. Caller must be a guardian.
+    pub fn initiate_recovery(
+        env: Env,
+        guardian: Address,
+        owner: Address,
+        new_owner: Address,
+    ) -> Result<u32, ContractError> {
+        require_initialized(&env)?;
+        recovery::initiate_recovery(&env, &guardian, &owner, &new_owner)
+    }
+
+    /// Approves an open recovery request. Caller must be a guardian.
+    pub fn approve_recovery(
+        env: Env,
+        guardian: Address,
+        request_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::approve_recovery(&env, &guardian, request_id)
+    }
+
+    /// Executes an approved recovery request once the timelock has elapsed.
+    pub fn execute_recovery(env: Env, request_id: u32) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::execute_recovery(&env, request_id)
+    }
+
+    /// Cancels an open recovery request. Owner or guardian only.
+    pub fn cancel_recovery(
+        env: Env,
+        caller: Address,
+        request_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        recovery::cancel_recovery(&env, &caller, request_id)
+    }
+
+    /// Returns the recovery request with `request_id`, if any.
+    pub fn get_recovery_request(env: Env, request_id: u32) -> Option<RecoveryRequest> {
+        recovery::get_recovery_request(&env, request_id)
     }
 
     // ── Cross-contract resolver interface ─────────────────────────────────────

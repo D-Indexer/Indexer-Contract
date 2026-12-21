@@ -273,3 +273,119 @@ impl Parser<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::State;
+
+    /// One recorded `getEvents` entry per topic documented in `docs/EVENTS.md`.
+    /// The `params` object mirrors the `stellar events --output json` shape.
+    const TOPIC_FIXTURES: &[(&str, &str)] = &[
+        (
+            "init",
+            r#"{"ledger":10,"prefix_topics":["init"],"params":{"admin":"GADMIN","fee_bps":"25"}}"#,
+        ),
+        (
+            "deposit",
+            r#"{"ledger":11,"prefix_topics":["deposit"],"params":{"from":"GDEPOSITOR","amount":"1000"}}"#,
+        ),
+        (
+            "withdraw",
+            r#"{"ledger":12,"prefix_topics":["withdraw"],"params":{"to":"GWITHDRAWER","amount":"250"}}"#,
+        ),
+        (
+            "recovery",
+            r#"{"ledger":13,"prefix_topics":["recovery"],"params":{"account":"GLOST","guardian":"GGUARDIAN"}}"#,
+        ),
+        (
+            "revoke",
+            r#"{"ledger":14,"prefix_topics":["revoke"],"params":{"account":"GLOST","guardian":"GGUARDIAN"}}"#,
+        ),
+        (
+            "record",
+            r#"{"ledger":15,"prefix_topics":["record"],"params":{"account":"GRECORD","kind":"kyc","value":"verified"}}"#,
+        ),
+        (
+            "payment",
+            r#"{"ledger":16,"prefix_topics":["payment"],"params":{"from":"GPAYER","to":"GPAYEE","amount":"42"}}"#,
+        ),
+    ];
+
+    #[test]
+    fn decodes_every_documented_topic() {
+        for (topic, line) in TOPIC_FIXTURES {
+            let events = decode_events(line).unwrap_or_else(|e| panic!("{topic}: {e}"));
+            assert_eq!(events.len(), 1, "{topic}: expected one event");
+            assert_eq!(events[0].topic, *topic, "{topic}: topic mismatch");
+            assert!(
+                !events[0].data.is_empty(),
+                "{topic}: expected at least one data field"
+            );
+        }
+    }
+
+    #[test]
+    fn decodes_topic_from_legacy_topic_field() {
+        let line = r#"{"ledger":20,"topic":"deposit","params":{"amount":"5"}}"#;
+        let events = decode_events(line).unwrap();
+        assert_eq!(events[0].topic, "deposit");
+        assert_eq!(events[0].data, vec!["5".to_string()]);
+    }
+
+    #[test]
+    fn decodes_json_array_and_newline_delimited_input() {
+        let array = format!("[{}]", TOPIC_FIXTURES[0].1);
+        assert_eq!(decode_events(&array).unwrap().len(), 1);
+
+        let lines = TOPIC_FIXTURES
+            .iter()
+            .map(|(_, line)| *line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let events = decode_events(&lines).unwrap();
+        assert_eq!(events.len(), TOPIC_FIXTURES.len());
+    }
+
+    #[test]
+    fn empty_input_decodes_to_no_events() {
+        assert!(decode_events("   \n\t ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_malformed_events() {
+        assert!(decode_events(r#"{"prefix_topics":["init"],"params":{}}"#).is_err());
+        assert!(decode_events(r#"{"ledger":1,"prefix_topics":[],"params":{}}"#).is_err());
+        assert!(decode_events(r#"{"ledger":1,"prefix_topics":["init"]}"#).is_err());
+        assert!(decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":null}}"#).is_err());
+        assert!(decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":{"b":"c"}}}"#).is_err());
+        assert!(decode_events("[{\"ledger\":1}").is_err());
+    }
+
+    /// Recorded `getEvents` JSON from `docs/testnet-smoke-run.md`, replayed to
+    /// the expected state JSON.
+    const SMOKE_RUN_EVENTS: &str = r#"[
+        {"ledger":100,"prefix_topics":["init"],"params":{"admin":"GADMIN","fee_bps":"25"}},
+        {"ledger":101,"prefix_topics":["deposit"],"params":{"from":"GDEPOSITOR","amount":"1000"}},
+        {"ledger":102,"prefix_topics":["withdraw"],"params":{"to":"GWITHDRAWER","amount":"250"}},
+        {"ledger":103,"prefix_topics":["record"],"params":{"account":"GRECORD","kind":"kyc","value":"verified"}},
+        {"ledger":104,"prefix_topics":["payment"],"params":{"from":"GPAYER","to":"GPAYEE","amount":"42"}}
+    ]"#;
+
+    const SMOKE_RUN_EXPECTED_STATE: &str = r#"{
+        "admin": "GADMIN",
+        "fee_bps": "25",
+        "deposits": [{"from": "GDEPOSITOR", "amount": "1000"}],
+        "withdrawals": [{"to": "GWITHDRAWER", "amount": "250"}],
+        "records": [{"account": "GRECORD", "kind": "kyc", "value": "verified"}],
+        "payments": [{"from": "GPAYER", "to": "GPAYEE", "amount": "42"}]
+    }"#;
+
+    #[test]
+    fn replays_smoke_run_fixture_to_expected_state() {
+        let events = decode_events(SMOKE_RUN_EVENTS).unwrap();
+        let state = State::apply_all(events);
+        let expected = State::from_json(SMOKE_RUN_EXPECTED_STATE).unwrap();
+        assert_eq!(state, expected);
+    }
+}

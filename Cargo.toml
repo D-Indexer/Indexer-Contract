@@ -1,6 +1,17 @@
 [workspace]
-members = ["crates/folder-validation", "crates/folder-validation-js"]
+members = [
+    ".",
+    "crates/folder-validation",
+    "crates/folder-validation-js",
+    "spike/folder-registry",
+    "spike/folder-templates",
+    "spike/folder-portfolio",
+    "tools/replay",
+]
 resolver = "2"
+
+[workspace.dependencies]
+soroban-sdk = { version = "=29.0.1", features = ["alloc"] }
 
 [package]
 name = "indexer-contract"
@@ -12,17 +23,10 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-soroban-sdk = { version = "=29.0.1", features = ["alloc"] }
+soroban-sdk = { workspace = true }
 
 [dev-dependencies]
-soroban-sdk = { version = "=29.0.1", features = ["testutils"] }
-
-[workspace]
-# Spike (#249): the monolith split into three cross-calling contracts.
-members = [".", "spike/folder-registry", "spike/folder-templates", "spike/folder-portfolio"]
-
-[workspace.dependencies]
-soroban-sdk = { version = "=25.3.1", features = ["alloc"] }
+soroban-sdk = { workspace = true, features = ["testutils"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

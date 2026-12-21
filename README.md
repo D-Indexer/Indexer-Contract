@@ -139,7 +139,12 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `set_price_tiers` | `admin: Address, tiers: PriceTiers` | `admin` (must be an admin) | — | 2, 7, `InvalidPriceTiers` (26) |
 | `set_lease_config` | `admin: Address, period_days: u32, grace_days: u32` | `admin` (must be an admin) | — | 2, 7 |
 | `withdraw` | `admin: Address, token: Address, to: Address, amount: i128` | `admin` (must be an admin) | `withdraw` | 2, 7, 20, `InsufficientBalance` (21) |
+| `set_treasury` | `admin: Address, treasury: Address` | `admin` (must be an admin) | — | 2, 7 |
+| `set_template_price` | `admin: Address, template_id: u32, price: i128` | `admin` (must be an admin) | — | 2, 7, 17, 20, 6 |
+| `remove_template_price` | `admin: Address, template_id: u32` | `admin` (must be an admin) | — | 2, 7, 17, 6 |
 | `register_template` | `admin: Address, template_id: u32, metadata_uri: String` | `admin` (must be an admin) | `tmpl_reg` | 2, 7, `InvalidTemplateID` (17), `InvalidMetadataURI` (14), `TemplateAlreadyExists` (15), `TemplateLimitReached` (18) |
+| `set_text_record` | `owner: Address, key: String, value: String` | `owner` | — | 2, 4, `InvalidRecordKey` (38), `InvalidRecordValue` (39) |
+| `set_payment_address` | `owner: Address, payment_address: Address` | `owner` | — | 2, 4 |
 | `set_guardians` | `owner: Address, guardians: Vec<Address>, threshold: u32` | `owner` | — | 2, 4, `RecoveryInProgress` (34), `InvalidGuardians` (32) |
 | `initiate_recovery` | `guardian: Address, owner: Address, new_owner: Address` | `guardian` | `rec_init` | 2, `NotGuardian` (33), 4, 34, `FolderAlreadyClaimed` (16) |
 | `approve_recovery` | `guardian: Address, owner: Address` | `guardian` | `rec_appr` | 2, 33, `RecoveryNotFound` (35), `AlreadyApproved` (37) |
@@ -202,6 +207,14 @@ Notes:
   contract's own address to collect fees into the contract-held treasury.
 - `withdraw` moves contract-held tokens; each call is capped at `MAX_WITHDRAW_PER_CALL`
   (`src/constants.rs`) and amounts must be positive and not above the balance.
+- **Paid templates.** `set_treasury` sets the address that receives the designer/treasury split,
+  and `set_template_price` / `remove_template_price` set or clear the price of a registered
+  template (`get_template_price` reads it back). A price must be positive; `remove_template_price`
+  makes the template free again.
+- **Text records and payment address.** `set_text_record` stores a key/value pair per owner
+  (keys and values are length- and shape-checked, see [docs/VALIDATION.md](docs/VALIDATION.md)),
+  and `set_payment_address` stores the address the owner wants payments sent to. Both are
+  owner-only and require a claimed Folder name.
 
 ### Reads
 
@@ -217,6 +230,10 @@ Notes:
 | `list_templates_page` | `start: u32, limit: u32` | Up to 25 `Template` records, indexed in registration order | — |
 | `get_claim_fee` | — | `Option<ClaimFee { token, amount, treasury }>` | — |
 | `get_price_tiers` | — | `PriceTiers { by_len: Vec<(u32, i128)> }` | — |
+| `get_treasury` | — | `Option<Address>` | — |
+| `get_template_price` | `template_id: u32` | `Option<i128>` | 17 |
+| `get_text_record` | `owner: Address, key: String` | `Option<String>` | 4 |
+| `get_payment_address` | `owner: Address` | `Option<Address>` | 4 |
 | `claim_commitment` | `owner: Address, folder_name: String, salt: BytesN<32>` | `BytesN<32>` commitment for `commit_claim` | — |
 | `quote_claim` | `folder_name: String` | `i128` fee for one claim or lease period | `InvalidFolderName` (9) |
 | `get_lease_config` | — | `Option<LeaseConfig { period_secs, grace_secs }>` | — |
@@ -257,7 +274,8 @@ Codes are stable. New errors are appended and never renumbered.
 | 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
 | 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
-| 37 | `AlreadyApproved` | | |
+| 37 | `AlreadyApproved` | 38 | `InvalidRecordKey` |
+| 39 | `InvalidRecordValue` | | |
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
@@ -296,6 +314,7 @@ that changes `src/events.rs` must update it.
 | `src/lib.rs` | Public contract interface; delegates to the modules below |
 | `src/identity_map.rs`, `template_registry.rs`, `nft_mint.rs` | Folder names, templates, portfolios |
 | `src/royalties.rs` | Paid templates: price config and designer/treasury split |
+| `src/recovery.rs` | Guardian-based account recovery |
 | `src/access_control.rs` | Admin and owner auth checks |
 | `src/storage.rs`, `src/constants.rs` | All ledger I/O, TTL policy, limits |
 | `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |

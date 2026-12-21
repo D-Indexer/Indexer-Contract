@@ -8,6 +8,7 @@ that diffs only reflect real interface changes. Standard library only.
 Usage:
   scripts/interface_snapshot.py generate --wasm <path> --out interface.snapshot.json
   scripts/interface_snapshot.py diff --base <old.json> --head <new.json> [--breaking-ok]
+  scripts/interface_snapshot.py check-readme --snapshot <snapshot.json> --readme README.md
 
 `diff` classifies every change as additive or breaking and exits non-zero when a
 breaking change is found and `--breaking-ok` is not passed.
@@ -240,6 +241,52 @@ def cmd_generate(args) -> int:
     return 0
 
 
+def _readme_function_names(readme_text: str) -> list:
+    """Extract function names from markdown tables in the README.
+
+    A row is treated as a function row when its first cell is a backticked
+    identifier that looks like a contract entry point (snake_case, no spaces).
+    """
+    names = []
+    for line in readme_text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if not cells:
+            continue
+        first = cells[0]
+        if len(first) < 3 or not (first.startswith("`") and first.endswith("`")):
+            continue
+        candidate = first[1:-1].strip()
+        if not candidate or "(" in candidate or " " in candidate:
+            continue
+        if not all(ch.isalnum() or ch == "_" for ch in candidate):
+            continue
+        if candidate.isdigit():
+            continue
+        names.append(candidate)
+    return names
+
+
+def cmd_check_readme(args) -> int:
+    snapshot = json.loads(pathlib.Path(args.snapshot).read_text())
+    readme_text = pathlib.Path(args.readme).read_text()
+    exported = {fn["name"] for fn in snapshot.get("functions") or []}
+    documented = _readme_function_names(readme_text)
+    missing = sorted({name for name in documented if name not in exported})
+    if missing:
+        for name in missing:
+            print(f"documented in README but not exported: {name}", file=sys.stderr)
+        print(
+            f"\n{len(missing)} README function(s) are missing from the exported interface.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"all {len(set(documented))} documented README functions are exported")
+    return 0
+
+
 def cmd_diff(args) -> int:
     base = json.loads(pathlib.Path(args.base).read_text())
     head = json.loads(pathlib.Path(args.head).read_text())
@@ -282,6 +329,14 @@ def main(argv=None) -> int:
     dif.add_argument("--head", required=True)
     dif.add_argument("--breaking-ok", action="store_true")
     dif.set_defaults(func=cmd_diff)
+
+    chk = sub.add_parser(
+        "check-readme",
+        help="verify every function documented in the README is exported",
+    )
+    chk.add_argument("--snapshot", required=True)
+    chk.add_argument("--readme", default="README.md")
+    chk.set_defaults(func=cmd_check_readme)
 
     args = parser.parse_args(argv)
     return args.func(args)

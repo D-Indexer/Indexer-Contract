@@ -1,7 +1,7 @@
-use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, String};
+use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
 
 use crate::access_control::{require_admin, require_owner};
-use crate::constants::{MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW};
+use crate::constants::{MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW};
 use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
@@ -153,6 +153,7 @@ pub(crate) fn check_claim(
     if storage::get_revocation(env, folder_name).is_some() {
         return Err(ContractError::FolderRevoked);
     }
+    let mut release_current = None;
     if let Some(current) = storage::get_owner_folder(env, owner) {
         match lease_state(env, &current) {
             LeaseState::Released => release_current = Some(current),
@@ -219,7 +220,6 @@ pub(crate) fn apply_claim(
 
 /// Extends the owner's lease by `periods` lease periods, counted from the
 /// current expiry. Allowed before expiry and during the grace period.
-#[allow(dead_code)] // entry point dropped in a merge, see lib.rs
 pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, ContractError> {
     require_owner(env, owner)?;
     if storage::is_blocked(env, owner) {
@@ -269,7 +269,6 @@ pub fn get_identity(env: &Env, owner: &Address) -> Result<String, ContractError>
     }
 }
 
-#[allow(dead_code)] // entry point dropped in a merge, see lib.rs
 pub fn get_folder_expiry(env: &Env, folder_name: &String) -> Option<u64> {
     storage::get_folder_expiry(env, folder_name)
 }
@@ -330,6 +329,11 @@ pub fn clear_payment_address(env: &Env, owner: &Address) -> Result<(), ContractE
     Ok(())
 }
 
+/// Returns the payment address stored for `folder_name`, if any.
+pub fn get_payment_address(env: &Env, folder_name: &String) -> Option<Address> {
+    storage::get_payment_address(env, folder_name)
+}
+
 /// Returns the Folder's payment address, falling back to its owner.
 pub fn resolve_payment(env: &Env, folder_name: &String) -> Result<Address, ContractError> {
     let owner = get_folder(env, folder_name)?;
@@ -376,6 +380,12 @@ pub fn remove_record(env: &Env, owner: &Address, key: &Symbol) -> Result<(), Con
 pub fn get_record(env: &Env, folder_name: &String, key: &Symbol) -> Result<String, ContractError> {
     get_folder(env, folder_name)?;
     storage::get_record(env, folder_name, key).ok_or(ContractError::RecordNotFound)
+}
+
+/// Lists the keys of every text record set on `folder_name`.
+pub fn get_record_keys(env: &Env, folder_name: &String) -> Result<Vec<Symbol>, ContractError> {
+    get_folder(env, folder_name)?;
+    Ok(storage::get_record_keys(env, folder_name))
 }
 
 pub fn get_records(env: &Env, folder_name: &String) -> Result<Map<Symbol, String>, ContractError> {

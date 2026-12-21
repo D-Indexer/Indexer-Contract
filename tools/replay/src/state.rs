@@ -19,6 +19,14 @@ pub struct State {
     pub templates: BTreeMap<u32, (String, String)>,
     pub user_template: BTreeMap<String, u32>,
     pub portfolios: BTreeMap<String, (u32, String)>,
+    /// Pending recovery requests, keyed by the account that requested them.
+    pub recoveries: BTreeMap<String, String>,
+    /// Revoked template ids, keyed by id with the revoking account as value.
+    pub revoked_templates: BTreeMap<u32, String>,
+    /// Records written per owner, keyed by owner with the record payload.
+    pub records: BTreeMap<String, String>,
+    /// Payments observed, keyed by payer with the last paid amount.
+    pub payments: BTreeMap<String, String>,
 }
 
 impl State {
@@ -87,6 +95,30 @@ impl State {
                     Some(portfolio) => portfolio.1 = cid,
                     None => return Err(format!("port_upd for unminted owner {}", owner)),
                 }
+            }
+            "rec_init" => {
+                let owner = field(0)?.to_string();
+                let target = field(1)?.to_string();
+                self.recoveries.insert(owner, target);
+            }
+            "rec_done" => {
+                let owner = field(0)?.to_string();
+                self.recoveries.remove(&owner);
+            }
+            "tmpl_rev" => {
+                let id = parse_u32(field(0)?)?;
+                let revoker = field(1)?.to_string();
+                self.revoked_templates.insert(id, revoker);
+            }
+            "rec_set" => {
+                let owner = field(0)?.to_string();
+                let payload = field(1)?.to_string();
+                self.records.insert(owner, payload);
+            }
+            "pay" => {
+                let payer = field(0)?.to_string();
+                let amount = field(1)?.to_string();
+                self.payments.insert(payer, amount);
             }
             other => return Err(format!("unknown event topic {}", other)),
         }
@@ -161,6 +193,15 @@ pub fn diff(rebuilt: &State, live: &State) -> Vec<Diff> {
         .map(|(k, (id, cid))| (k.clone(), format!("{}|{}", id, cid)))
         .collect();
     diff_map(&mut diffs, "portfolio", &portfolios_rebuilt, &portfolios_live);
+    diff_map(&mut diffs, "recovery", &rebuilt.recoveries, &live.recoveries);
+    diff_map(
+        &mut diffs,
+        "revoked_template",
+        &rebuilt.revoked_templates,
+        &live.revoked_templates,
+    );
+    diff_map(&mut diffs, "record", &rebuilt.records, &live.records);
+    diff_map(&mut diffs, "payment", &rebuilt.payments, &live.payments);
     diffs
 }
 
@@ -183,5 +224,75 @@ fn diff_map<K: Ord + std::fmt::Display, V: PartialEq + std::fmt::Display>(
                 live: l.map(|v| v.to_string()),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(ledger: u32, topic: &str, data: &[&str]) -> Event {
+        Event {
+            ledger,
+            topic: topic.to_string(),
+            data: data.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn decodes_every_documented_topic() {
+        let events = vec![
+            ev(1, "init", &["GADMIN"]),
+            ev(2, "adm_add", &["GADMIN", "GADMIN2"]),
+            ev(3, "adm_rm", &["GADMIN", "GADMIN2"]),
+            ev(4, "folder_cl", &["GOWNER", "folder-1"]),
+            ev(5, "tmpl_reg", &["7", "ipfs://tmpl", "GOWNER"]),
+            ev(6, "tmpl_set", &["GOWNER", "7"]),
+            ev(7, "port_mint", &["GOWNER", "7", "cid-1"]),
+            ev(8, "port_upd", &["GOWNER", "cid-2"]),
+            ev(9, "rec_init", &["GOWNER", "GNEW"]),
+            ev(10, "rec_done", &["GOWNER"]),
+            ev(11, "tmpl_rev", &["7", "GADMIN"]),
+            ev(12, "rec_set", &["GOWNER", "payload"]),
+            ev(13, "pay", &["GOWNER", "100"]),
+        ];
+        let state = State::replay(&events).expect("all documented topics decode");
+        assert_eq!(state.admins, vec!["GADMIN".to_string()]);
+        assert_eq!(state.folder_owner.get("folder-1").map(String::as_str), Some("GOWNER"));
+        assert_eq!(state.owner_folder.get("GOWNER").map(String::as_str), Some("folder-1"));
+        assert_eq!(state.templates.get(&7), Some(&("ipfs://tmpl".to_string(), "GOWNER".to_string())));
+        assert_eq!(state.user_template.get("GOWNER"), Some(&7));
+        assert_eq!(state.portfolios.get("GOWNER"), Some(&(7, "cid-2".to_string())));
+        assert!(state.recoveries.is_empty());
+        assert_eq!(state.revoked_templates.get(&7).map(String::as_str), Some("GADMIN"));
+        assert_eq!(state.records.get("GOWNER").map(String::as_str), Some("payload"));
+        assert_eq!(state.payments.get("GOWNER").map(String::as_str), Some("100"));
+    }
+
+    #[test]
+    fn recovery_is_pending_until_done() {
+        let pending = State::replay(&[ev(1, "rec_init", &["GOWNER", "GNEW"])]).unwrap();
+        assert_eq!(pending.recoveries.get("GOWNER").map(String::as_str), Some("GNEW"));
+        let done = State::replay(&[
+            ev(1, "rec_init", &["GOWNER", "GNEW"]),
+            ev(2, "rec_done", &["GOWNER"]),
+        ])
+        .unwrap();
+        assert!(done.recoveries.is_empty());
+    }
+
+    #[test]
+    fn unknown_topic_is_rejected() {
+        let err = State::replay(&[ev(1, "nope", &[])]).unwrap_err();
+        assert!(err.contains("unknown event topic"));
+    }
+
+    #[test]
+    fn diff_reports_new_state_maps() {
+        let mut rebuilt = State::new();
+        rebuilt.records.insert("GOWNER".to_string(), "payload".to_string());
+        let live = State::new();
+        let diffs = diff(&rebuilt, &live);
+        assert!(diffs.iter().any(|d| d.key == "record:GOWNER"));
     }
 }
