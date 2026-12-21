@@ -132,7 +132,7 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `upgrade` | `admin: Address, new_wasm_hash: BytesN<32>` | `admin` (must be an admin) | `upgraded` | 2, 7 |
 | `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3); fee token transfer failure aborts the call |
 | `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2 |
-| `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `CommitmentMismatch` (30), then as `claim_folder` |
+| `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `RevealWindowClosed` (38), `CommitmentMismatch` (30), then as `claim_folder` |
 | `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder` |
 | `renew_folder` | `owner: Address, periods: u32` | `owner` (pays the fee) | `folder_rn` | 2, `LeasesDisabled` (28), `InvalidRenewal` (27), 4 |
 | `set_claim_fee` | `admin: Address, token: Address, amount: i128, treasury: Address` | `admin` (must be an admin) | `fee_set` | 2, 7, `InvalidAmount` (20) |
@@ -146,15 +146,22 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `execute_recovery` | `owner: Address` | none (anyone) | `rec_exec` | 2, 35, `RecoveryNotReady` (36), 4, 16 |
 | `cancel_recovery` | `owner: Address` | `owner` | `rec_cancel` | 2, 35 |
 | `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
-| `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6 |
+| `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` (also covers any royalty transfer) | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6, `PortfolioLimitReached` (39), `RecordLimitReached` (40), `InvalidRoyaltyShare` (41) |
 | `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
 
 Notes:
 
 - `mint_portfolio` requires a claimed Folder name and also sets the owner's selected template.
 - `claim_and_mint` is the one-transaction onboarding path: it runs every check of `claim_folder`
-  and `mint_portfolio` before writing anything, so a failure leaves no partial state.
+  and `mint_portfolio` before writing anything, so a failure leaves no partial state. Both paths
+  share the same check and apply code, so they cannot diverge.
 - `set_user_template` also updates `template_id` on an existing portfolio.
+- **Mint and update are two-phase.** Every validation, including the royalty quote and the
+  min-update-interval check, runs before any write or token transfer. A failed validation never
+  moves tokens. On success the mint assigns the token ID, appends the CID to the portfolio history
+  and emits `port_mint`; each update appends one history entry (capped at the last 10 CIDs) and
+  emits `port_upd`. `update_portfolio` returns `UpdateTooSoon` (20) inside the configured
+  `get_min_update_interval` window.
 - **Front-running and commit-reveal.** `claim_folder` puts the name in the pending transaction,
   so an observer can submit the same claim with a higher fee and take it. For names worth
   protecting, use the two-phase claim:
@@ -197,9 +204,21 @@ Notes:
 - The fee for a name is `quote_claim(name)`: the first `set_price_tiers` tier whose
   `max_label_len` covers the label, otherwise the `set_claim_fee` amount. `sponsored_claim` charges
   the sponsor; `renew_folder` charges the owner one fee per period.
+- **Pricing is a quote plus a receipt.** `quote_claim` returns a `FeeQuote { token, treasury,
+  amount }` snapshot; `pricing::collect_fee(env, payer, &quote)` performs the transfer and returns
+  the amount actually charged. When `amount == 0` no transfer happens and the receipt is zero. A
+  fee that is not configured is never quoted as non-zero, so the quote and the transfer always
+  agree. Callers put the receipt amount in the event (`folder_cl`, `folder_rn`, `claim_spon`) and
+  never keep their own copy of the number.
 - `set_claim_fee` makes `claim_folder` transfer `amount` of the SAC `token` from the owner to
   `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`; 0 disables the fee. Set `treasury` to the
-  contract's own address to collect fees into the contract-held treasury.
+  contract's own address to collect fees into the contract-held treasury; the transfer is then a
+  self-transfer and the balance is unchanged.
+- **Claim planning.** `check_claim` computes every fallible value (fee quote, lease expiry,
+  release-on-expiry clean-up) and returns a `ClaimPlan`; `apply_claim` is infallible and only
+  writes: it transfers `plan.fee`, writes the forward and reverse mappings together, writes
+  `plan.expiry` when present, and emits `folder_cl` with `plan.fee`. A failed fee transfer leaves
+  no mapping behind.
 - `withdraw` moves contract-held tokens; each call is capped at `MAX_WITHDRAW_PER_CALL`
   (`src/constants.rs`) and amounts must be positive and not above the balance.
 
@@ -257,7 +276,18 @@ Codes are stable. New errors are appended and never renumbered.
 | 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
 | 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
-| 37 | `AlreadyApproved` | | |
+| 37 | `AlreadyApproved` | 38 | `RevealWindowClosed` |
+| 39 | `PortfolioLimitReached` | 40 | `RecordLimitReached` |
+| 41 | `InvalidRoyaltyShare` | 42 | `AdminQuorumTooLow` |
+| 43 | `CidBadPrefix` | 44 | `FolderNameBadChars` |
+| 45 | `FolderNameBadHyphen` | 46 | `FolderNameTooLong` |
+| 47 | `FolderNameTooShort` | 48 | `FolderRevoked` |
+| 49 | `InvalidBatchSize` | 50 | `InvalidConfig` |
+| 51 | `InvalidGuardians` | 52 | `InvalidPrice` |
+| 53 | `InvalidReasonCode` | 54 | `InvalidRecordKey` |
+| 55 | `InvalidRecordValue` | 56 | `RecordNotFound` |
+| 57 | `RecoveryInProgress` | 58 | `TokenNotFound` |
+| 59 | `TreasuryNotSet` | | |
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
@@ -301,7 +331,7 @@ that changes `src/events.rs` must update it.
 | `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |
 | `src/events.rs`, `src/errors.rs`, `src/types.rs` | Events, error codes, stored types |
 | `src/test.rs`, `test_snapshots/` | Unit tests and tracked auth snapshots |
-| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py` |
+| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `errors_json.py` |
 | `templates/` | Template metadata JSON and its CID manifest |
 | `deployments/` | Deployment records per network |
 

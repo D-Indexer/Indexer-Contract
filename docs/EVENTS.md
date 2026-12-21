@@ -33,12 +33,12 @@ Compatibility rules:
 | `adm_ex` | `AdminChangeExecuted` | `admin: Address`, `op_id: u32`, `target: Address` | `execute_admin_change` |
 | `adm_cx` | `AdminChangeCancelled` | `admin: Address`, `op_id: u32`, `target: Address` | `cancel_admin_change` |
 | `upgraded` | `ContractUpgraded` | `admin: Address`, `new_wasm_hash: BytesN<32>` | `upgrade` |
-| `folder_cl` | `FolderClaimed` | `owner: Address`, `folder_name: String`, `fee_paid: i128` | `claim_folder` |
+| `folder_cl` | `FolderClaimed` | `owner: Address`, `folder_name: String`, `fee_paid: i128` | `claim_folder`, `reveal_claim`, `sponsored_claim`, `claim_and_mint` |
 | `tmpl_reg` | `TemplateRegistered` | `template_id: u32`, `metadata_uri: String`, `creator: Address` | `register_template`, `register_template_with_hash` |
 | `tmpl_hash` | `TemplateHashRegistered` | `template_id: u32`, `content_sha256: BytesN<32>` | `register_template_with_hash` |
 | `tmpl_set` | `TemplateAssigned` | `owner: Address`, `template_id: u32` | `set_user_template` |
 | `port_mint` | `PortfolioMinted` | `owner: Address`, `template_id: u32`, `ipfs_cid: String` | `mint_portfolio`, `claim_and_mint` |
-| `port_upd` | `PortfolioUpdated` | `owner: Address`, `ipfs_cid: String` | `update_portfolio` |
+| `port_upd` | `PortfolioUpdated` | `owner: Address`, `ipfs_cid: String`, `previous_cid: String` | `update_portfolio` |
 | `fee_set` | `ClaimFeeSet` | `admin: Address`, `token: Address`, `amount: i128`, `treasury: Address` | `set_claim_fee` |
 | `withdraw` | `Withdrawn` | `admin: Address`, `token: Address`, `to: Address`, `amount: i128` | `withdraw` |
 | `blk_add` | `AddressBlocked` | `admin: Address`, `address: Address`, `reason_code: u32` | `block_address` |
@@ -53,6 +53,31 @@ Compatibility rules:
 - `claim_and_mint` emits the same two events as `claim_folder` followed by `mint_portfolio`, in
   that order and in the same transaction: `folder_cl`, then `port_mint`. Indexers need no new
   handling; apply them in event order.
+- Both paths share one validation phase and one write phase, so `folder_cl.fee_paid` is always
+  the amount actually transferred by the fee token (0 when no fee is configured), and no token
+  transfer happens if any validation fails.
+
+### Fee reporting (`folder_cl.fee_paid`)
+
+- `fee_paid` is the amount returned by the fee receipt, i.e. the exact amount transferred from the
+  payer to the configured treasury. It is never a separately computed quote.
+- When no `ClaimFee` is configured, or the quoted amount is zero, no transfer is made and
+  `fee_paid` is `0`.
+- For `sponsored_claim`, the sponsor is the payer and `fee_paid` is the amount charged to the
+  sponsor.
+- If the treasury is the contract itself, the transfer is a self-transfer and `fee_paid` still
+  reports the amount moved.
+
+### Portfolio CID history and update rate limiting
+
+- Every successful mint appends the minted CID to the owner's on-chain CID history, and every
+  successful update appends the new CID. `get_portfolio_history(owner)` returns the entries in
+  order, capped at the most recent 10.
+- `update_portfolio` enforces a minimum interval between updates. An update inside the interval
+  fails with `UpdateTooSoon` and emits no `port_upd`; indexers should not expect an event for a
+  rejected update.
+- `port_upd.previous_cid` is the CID stored immediately before the write, so a rejected update
+  never advances the chain of CIDs.
 
 ### Changes in the economics / soroban-sdk 29 update
 
@@ -83,7 +108,7 @@ Compatibility rules:
 |---|---|
 | `init` | Seed the admin set with `admin` |
 | `adm_add` / `adm_rm` | Add / remove the admin from the admin set |
-| `folder_cl` | Upsert identity `owner ↔ folder_name` (a re-claim of an expired name replaces the previous owner) |
+| `folder_cl` | Upsert identity `owner ↔ folder_name` (a re-claim of an expired name replaces the previous owner); record `fee_paid` as the amount actually transferred |
 | `claim_spon` | Record the sponsor of the claim |
 | `folder_rn` | Update the Folder's lease expiry |
 | `rec_init` / `rec_appr` / `rec_cancel` | Track the pending recovery (for owner and guardian notifications) |
@@ -91,8 +116,8 @@ Compatibility rules:
 | `tmpl_reg` | Cache template `template_id → metadata_uri, creator` and fetch the metadata from IPFS |
 | `tmpl_hash` | Cache `template_id → content_sha256`; hash the fetched metadata response bytes with SHA-256 and compare the lowercase hex digest with this value (or `get_template_hash`) before accepting the metadata |
 | `tmpl_set` | Set the owner's template and the portfolio's `template_id` if one is minted |
-| `port_mint` | Insert the portfolio (`owner`, `template_id`, `ipfs_cid`) and set the owner's template |
-| `port_upd` | Update the portfolio's `ipfs_cid`; use `previous_cid` to detect gaps (see below) |
+| `port_mint` | Insert the portfolio (`owner`, `template_id`, `ipfs_cid`), set the owner's template and seed the CID history with `ipfs_cid` |
+| `port_upd` | Update the portfolio's `ipfs_cid`, append it to the CID history and use `previous_cid` to detect gaps (see below) |
 
 ### Portfolio moderation flags
 
@@ -129,6 +154,8 @@ Use it to detect missed events:
   `previous_cid == ipfs_cid`; treat that as a no-op, not a gap.
 - Events are ordered per ledger; if several `port_upd` events for one owner land in the same
   ledger, apply them in event order and check each `previous_cid` against the running value.
+- Updates rejected by the minimum-interval check (`UpdateTooSoon`) emit no `port_upd`, so a gap
+  in the CID chain always means a missed event, never a rate-limited update.
 
 ## Example (testnet)
 
@@ -145,6 +172,17 @@ in [`deployments/testnet.json`](../deployments/testnet.json):
 
 The CLI shows `params` with field names decoded from the contract spec. On the wire, the data is
 the positional vec described above.
+
+## Error semantics relevant to indexing
+
+- `ContractError` variants are append-only: existing numeric codes never change, and new variants
+  are added at the end of the enum. `errors.json` is generated from `src/errors.rs` by
+  `make errors-json`; do not edit it by hand.
+- A failed call emits no events. In particular, a claim that fails the fee transfer leaves no
+  `folder_cl` and no mapping behind, and a mint or update that fails validation emits no
+  `port_mint` / `port_upd` and performs no token transfer.
+- An expired reveal window is reported with a dedicated error rather than `CommitmentNotFound`,
+  so indexers and frontends can distinguish "too late" from "unknown commitment".
 
 ## Known limitations
 
