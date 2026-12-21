@@ -34,11 +34,19 @@ Compatibility rules:
 | `adm_cx` | `AdminChangeCancelled` | `admin: Address`, `op_id: u32`, `target: Address` | `cancel_admin_change` |
 | `upgraded` | `ContractUpgraded` | `admin: Address`, `new_wasm_hash: BytesN<32>` | `upgrade` |
 | `folder_cl` | `FolderClaimed` | `owner: Address`, `folder_name: String`, `fee_paid: i128` | `claim_folder` |
+| `claim_spon` | `ClaimSponsored` | `owner: Address`, `sponsor: Address`, `folder_name: String` | `claim_folder` (sponsored) |
+| `folder_rn` | `FolderRenewed` | `owner: Address`, `folder_name: String`, `expires_at: u64` | `renew_folder` |
+| `folder_rev` | `FolderRevoked` | `admin: Address`, `owner: Address`, `folder_name: String` | `revoke_folder` |
+| `rec_init` | `RecoveryInitiated` | `owner: Address`, `guardian: Address`, `new_owner: Address`, `eta_ledger: u32` | `initiate_recovery` |
+| `rec_appr` | `RecoveryApproved` | `guardian: Address`, `owner: Address`, `new_owner: Address` | `approve_recovery` |
+| `rec_cancel` | `RecoveryCancelled` | `owner: Address`, `new_owner: Address` | `cancel_recovery` |
+| `rec_exec` | `RecoveryExecuted` | `owner: Address`, `new_owner: Address` | `execute_recovery` |
 | `tmpl_reg` | `TemplateRegistered` | `template_id: u32`, `metadata_uri: String`, `creator: Address` | `register_template`, `register_template_with_hash` |
 | `tmpl_hash` | `TemplateHashRegistered` | `template_id: u32`, `content_sha256: BytesN<32>` | `register_template_with_hash` |
 | `tmpl_set` | `TemplateAssigned` | `owner: Address`, `template_id: u32` | `set_user_template` |
+| `tmpl_price` | `TemplatePriceSet` | `admin: Address`, `template_id: u32`, `price: i128`, `token: Address` | `set_template_price` |
 | `port_mint` | `PortfolioMinted` | `owner: Address`, `template_id: u32`, `ipfs_cid: String` | `mint_portfolio`, `claim_and_mint` |
-| `port_upd` | `PortfolioUpdated` | `owner: Address`, `ipfs_cid: String` | `update_portfolio` |
+| `port_upd` | `PortfolioUpdated` | `owner: Address`, `ipfs_cid: String`, `previous_cid: String` | `update_portfolio` |
 | `fee_set` | `ClaimFeeSet` | `admin: Address`, `token: Address`, `amount: i128`, `treasury: Address` | `set_claim_fee` |
 | `withdraw` | `Withdrawn` | `admin: Address`, `token: Address`, `to: Address`, `amount: i128` | `withdraw` |
 | `roy_claim` | `RoyaltiesClaimed` | `designer: Address`, `token: Address`, `amount: i128` | `claim_royalties` |
@@ -49,6 +57,8 @@ Compatibility rules:
 | `tmpl_sub` | `TemplateSubmitted` | `submission_id: u32`, `designer: Address`, `metadata_uri: String` | `submit_template` |
 | `tmpl_appr` | `TemplateSubmissionApproved` | `admin: Address`, `submission_id: u32`, `template_id: u32` | `approve_submission` |
 | `tmpl_rej` | `TemplateSubmissionRejected` | `admin: Address`, `submission_id: u32`, `reason_code: u32` | `reject_submission` |
+| `migrated` | `Migrated` | `admin: Address`, `from_version: u32`, `to_version: u32` | `migrate` |
+| `tok_backfill` | `TokenIdBackfilled` | `admin: Address`, `owner: Address`, `token_id: u32` | `backfill_token_id` |
 
 ### `claim_and_mint` (#157)
 
@@ -77,6 +87,19 @@ Compatibility rules:
 - **Indexer:** on `roy_claim`, subtract `amount` from the designer's accrued royalty balance for
   `token` (or re-read `get_royalty_balance(designer, token)`). On `wd_dest`, update the
   withdrawal allowlist cache.
+
+### Changes in #314 (event contract audit)
+
+- **Deduplicated:** `contract_upgraded` was defined twice in `src/events.rs`. The surviving
+  definition is the documented one: topic `upgraded`, data `admin: Address`,
+  `new_wasm_hash: BytesN<32>`. The duplicate definition was removed; no topic or field order
+  changed.
+- **Restored / documented:** `claim_spon`, `folder_rn`, `folder_rev`, `rec_init`, `rec_appr`,
+  `rec_cancel`, `rec_exec`, `tmpl_price`, `migrated`, `tok_backfill` are now emitted by their
+  modules and listed in the table above with their field order.
+- **Appended:** `previous_cid` as the third field of `port_upd` (see gap detection below).
+- **Test:** the test suite asserts that the set of topics emitted by tests equals the set in
+  this table and in README step 2, in both directions.
 
 ### Changes in the economics / soroban-sdk 29 update
 
@@ -110,16 +133,20 @@ Compatibility rules:
 | `folder_cl` | Upsert identity `owner ↔ folder_name` (a re-claim of an expired name replaces the previous owner) |
 | `claim_spon` | Record the sponsor of the claim |
 | `folder_rn` | Update the Folder's lease expiry |
+| `folder_rev` | Mark the Folder name as revoked and drop the `owner ↔ folder_name` identity |
 | `rec_init` / `rec_appr` / `rec_cancel` | Track the pending recovery (for owner and guardian notifications) |
 | `rec_exec` | Re-key the identity: move the Folder name, portfolio and template selection from `owner` to `new_owner` and drop every record of `owner` |
 | `tmpl_reg` | Cache template `template_id → metadata_uri, creator` and fetch the metadata from IPFS |
 | `tmpl_hash` | Cache `template_id → content_sha256`; hash the fetched metadata response bytes with SHA-256 and compare the lowercase hex digest with this value (or `get_template_hash`) before accepting the metadata |
 | `tmpl_set` | Set the owner's template and the portfolio's `template_id` if one is minted |
+| `tmpl_price` | Cache template `template_id → price, token` |
 | `port_mint` | Insert the portfolio (`owner`, `template_id`, `ipfs_cid`) and set the owner's template |
 | `port_upd` | Update the portfolio's `ipfs_cid`; use `previous_cid` to detect gaps (see below) |
 | `roy_claim` | Decrement the designer's accrued royalty balance for `token` by `amount`; reconcile with `get_royalty_balance(designer, token)` |
 | `wd_dest` | Add (`allowed = true`) or remove (`allowed = false`) `destination` from the token's withdrawal allowlist |
 | `withdraw` | Record the treasury outflow; it can never exceed `balance - Liabilities(token)` |
+| `migrated` | Record the contract state version (`from_version → to_version`) |
+| `tok_backfill` | Set the owner's `token_id` to the backfilled value |
 
 ### Portfolio moderation flags
 
@@ -192,5 +219,7 @@ the current accrued balance.
 ## Known limitations
 
 - Events carry no schema version field ([#137](https://github.com/D-Indexer/Indexer-Contract/issues/137)).
+- The topic list in this file and in README step 2 is checked by a test; adding an event
+  requires updating both.
 - `owner` is in data rather than topics, so RPC topic filters can't select one owner's events.
   Filter by contract ID and route on `topics[0]` instead.

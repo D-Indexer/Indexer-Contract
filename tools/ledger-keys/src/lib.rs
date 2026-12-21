@@ -18,6 +18,20 @@ pub enum Entry {
     TemplatePrice(u32),
     UserTemplate(std::string::String),
     Portfolio(std::string::String),
+    Revocation(std::string::String),
+    ClaimCommit(std::string::String),
+    Guardians(std::string::String),
+    Recovery(std::string::String),
+    PaymentAddress(std::string::String),
+    Record(std::string::String),
+    RecordKeys(std::string::String),
+    LastUpdate(std::string::String),
+    Treasury,
+    TemplateHash(u32),
+    AdminLog,
+    AdminLogHead,
+    StorageVersion,
+    ExtraSlots(std::string::String),
 }
 
 pub const USAGE: &str = "usage: ledger-keys <contract-id> <entry> [arg]
@@ -29,8 +43,22 @@ entries:
   template <id>            Template(id)
   template-list            TemplateList
   template-price <id>      TemplatePrice(id)
+  template-hash <id>       TemplateHash(id)
   user-template <address>  UserTemplate(address)
-  portfolio <address>      Portfolio(address)";
+  portfolio <address>      Portfolio(address)
+  revocation <address>     Revocation(address)
+  claim-commit <address>   ClaimCommit(address)
+  guardians <address>      Guardians(address)
+  recovery <address>       Recovery(address)
+  payment-address <address> PaymentAddress(address)
+  record <address>         Record(address)
+  record-keys <address>    RecordKeys(address)
+  last-update <address>    LastUpdate(address)
+  treasury                 Treasury
+  admin-log                AdminLog
+  admin-log-head           AdminLogHead
+  storage-version          StorageVersion
+  extra-slots <address>    ExtraSlots(address)";
 
 impl Entry {
     pub fn parse(kind: &str, arg: Option<&str>) -> Result<Entry, std::string::String> {
@@ -44,14 +72,28 @@ impl Entry {
                 .map_err(|e| format!("invalid template id: {e}"))
         };
         Ok(match kind {
-            "instance" | "admin-list" | "initialized" | "treasury" => Entry::Instance,
+            "instance" | "admin-list" | "initialized" => Entry::Instance,
             "folder-owner" => Entry::FolderOwner(text()?),
             "owner-folder" => Entry::OwnerFolder(text()?),
             "template" => Entry::Template(id()?),
             "template-list" => Entry::TemplateList,
             "template-price" => Entry::TemplatePrice(id()?),
+            "template-hash" => Entry::TemplateHash(id()?),
             "user-template" => Entry::UserTemplate(text()?),
             "portfolio" => Entry::Portfolio(text()?),
+            "revocation" => Entry::Revocation(text()?),
+            "claim-commit" => Entry::ClaimCommit(text()?),
+            "guardians" => Entry::Guardians(text()?),
+            "recovery" => Entry::Recovery(text()?),
+            "payment-address" => Entry::PaymentAddress(text()?),
+            "record" => Entry::Record(text()?),
+            "record-keys" => Entry::RecordKeys(text()?),
+            "last-update" => Entry::LastUpdate(text()?),
+            "treasury" => Entry::Treasury,
+            "admin-log" => Entry::AdminLog,
+            "admin-log-head" => Entry::AdminLogHead,
+            "storage-version" => Entry::StorageVersion,
+            "extra-slots" => Entry::ExtraSlots(text()?),
             _ => return Err(format!("unknown entry `{kind}`")),
         })
     }
@@ -65,8 +107,22 @@ impl Entry {
             Entry::Template(id) => DataKey::Template(*id),
             Entry::TemplateList => DataKey::TemplateList,
             Entry::TemplatePrice(id) => DataKey::TemplatePrice(*id),
+            Entry::TemplateHash(id) => DataKey::TemplateHash(*id),
             Entry::UserTemplate(a) => DataKey::UserTemplate(addr(a)),
             Entry::Portfolio(a) => DataKey::Portfolio(addr(a)),
+            Entry::Revocation(a) => DataKey::Revocation(addr(a)),
+            Entry::ClaimCommit(a) => DataKey::ClaimCommit(addr(a)),
+            Entry::Guardians(a) => DataKey::Guardians(addr(a)),
+            Entry::Recovery(a) => DataKey::Recovery(addr(a)),
+            Entry::PaymentAddress(a) => DataKey::PaymentAddress(addr(a)),
+            Entry::Record(a) => DataKey::Record(addr(a)),
+            Entry::RecordKeys(a) => DataKey::RecordKeys(addr(a)),
+            Entry::LastUpdate(a) => DataKey::LastUpdate(addr(a)),
+            Entry::Treasury => DataKey::Treasury,
+            Entry::AdminLog => DataKey::AdminLog,
+            Entry::AdminLogHead => DataKey::AdminLogHead,
+            Entry::StorageVersion => DataKey::StorageVersion,
+            Entry::ExtraSlots(a) => DataKey::ExtraSlots(addr(a)),
         })
     }
 }

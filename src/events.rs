@@ -1,4 +1,4 @@
-use soroban_sdk::{contractevent, Address, BytesN, Env, String};
+use soroban_sdk::{contractevent, Address, BytesN, Env, String, Symbol};
 
 use crate::types::Config;
 
@@ -136,6 +136,7 @@ pub struct ContractUpgraded {
     pub new_wasm_hash: BytesN<32>,
 }
 
+/// Emits `upgraded` with fields `(admin, new_wasm_hash)`.
 pub fn contract_upgraded(env: &Env, admin: &Address, new_wasm_hash: &BytesN<32>) {
     ContractUpgraded {
         admin: admin.clone(),
@@ -265,6 +266,17 @@ pub fn withdrawn(env: &Env, admin: &Address, token: &Address, to: &Address, amou
         amount,
     }
     .publish(env);
+}
+
+/// Emits `folder_cl` with fields `(owner, folder_name, fee_paid)` and the
+/// owner-filtered `folder_cl` variant with `owner` as `topics[1]`.
+pub fn folder_claimed(env: &Env, owner: &Address, folder_name: &String, fee_paid: i128) {
+    FolderClaimed {
+        owner: owner.clone(),
+        folder_name: folder_name.clone(),
+        fee_paid,
+    }
+    .publish(env);
     FolderClaimedByOwner {
         owner: owner.clone(),
         folder_name: folder_name.clone(),
@@ -272,20 +284,27 @@ pub fn withdrawn(env: &Env, admin: &Address, token: &Address, to: &Address, amou
     .publish(env);
 }
 
+/// Emits `port_mint` with fields `(owner, template_id, ipfs_cid, slot, seq)`
+/// and the owner-filtered `port_mint` variant.
 pub fn portfolio_minted(
     env: &Env,
     owner: &Address,
     template_id: u32,
     ipfs_cid: &String,
-    token_id: u64,
+    slot: u32,
 ) {
-    PortfolioMinted {
-        owner: owner.clone(),
-        template_id,
-        ipfs_cid: ipfs_cid.clone(),
-        token_id,
-    }
-    .publish(env);
+    let seq = storage::next_event_seq(env);
+    publish(
+        env,
+        seq,
+        PortfolioMinted {
+            owner: owner.clone(),
+            template_id,
+            ipfs_cid: ipfs_cid.clone(),
+            slot,
+            seq,
+        },
+    );
     PortfolioMintedByOwner {
         owner: owner.clone(),
         template_id,
@@ -330,12 +349,19 @@ pub fn template_hash_registered(env: &Env, template_id: u32, content_sha256: &By
     .publish(env);
 }
 
+/// Emits `tmpl_set` with fields `(owner, template_id, seq)` and the
+/// owner-filtered `tmpl_set` variant.
 pub fn template_assigned(env: &Env, owner: &Address, template_id: u32) {
-    TemplateAssigned {
-        owner: owner.clone(),
-        template_id,
-    }
-    .publish(env);
+    let seq = storage::next_event_seq(env);
+    publish(
+        env,
+        seq,
+        TemplateAssigned {
+            owner: owner.clone(),
+            template_id,
+            seq,
+        },
+    );
     TemplateAssignedByOwner {
         owner: owner.clone(),
         template_id,
@@ -495,20 +521,6 @@ pub fn template_submission_rejected(
     .publish(env);
 }
 
-#[contractevent(topics = ["upgrade"], data_format = "vec")]
-pub struct ContractUpgraded {
-    pub admin: Address,
-    pub wasm_hash: BytesN<32>,
-}
-
-pub fn contract_upgraded(env: &Env, admin: &Address, wasm_hash: &BytesN<32>) {
-    ContractUpgraded {
-        admin: admin.clone(),
-        wasm_hash: wasm_hash.clone(),
-    }
-    .publish(env);
-}
-
 #[contractevent(topics = ["pay_set"], data_format = "vec")]
 pub struct PaymentAddressSet {
     pub owner: Address,
@@ -586,6 +598,21 @@ pub fn royalties_claimed(env: &Env, designer: &Address, token: &Address, amount:
         designer: designer.clone(),
         token: token.clone(),
         amount,
+    }
+    .publish(env);
+}
+
+#[contractevent(topics = ["folder_rv"], data_format = "vec")]
+pub struct FolderRevoked {
+    pub owner: Address,
+    pub folder_name: String,
+}
+
+/// Emits `folder_rv` with fields `(owner, folder_name)`.
+pub fn folder_revoked(env: &Env, owner: &Address, folder_name: &String) {
+    FolderRevoked {
+        owner: owner.clone(),
+        folder_name: folder_name.clone(),
     }
     .publish(env);
 }
@@ -674,6 +701,124 @@ pub fn withdraw_cancelled(env: &Env, admin: &Address, token: &Address, to: &Addr
         token: token.clone(),
         to: to.clone(),
         amount,
+    }
+    .publish(env);
+}
+
+#[contractevent(topics = ["rec_init"], data_format = "vec")]
+pub struct RecoveryInitialized {
+    pub owner: Address,
+    pub guardians: u32,
+    pub threshold: u32,
+}
+
+#[contractevent(topics = ["rec_guard"], data_format = "vec")]
+pub struct RecoveryGuardianAdded {
+    pub owner: Address,
+    pub guardian: Address,
+}
+
+#[contractevent(topics = ["rec_rm"], data_format = "vec")]
+pub struct RecoveryGuardianRemoved {
+    pub owner: Address,
+    pub guardian: Address,
+}
+
+#[contractevent(topics = ["rec_exec"], data_format = "vec")]
+pub struct RecoveryExecuted {
+    pub owner: Address,
+    pub new_owner: Address,
+}
+
+/// Emits `rec_init` with fields `(owner, guardians, threshold)`.
+pub fn recovery_initialized(env: &Env, owner: &Address, guardians: u32, threshold: u32) {
+    RecoveryInitialized {
+        owner: owner.clone(),
+        guardians,
+        threshold,
+    }
+    .publish(env);
+}
+
+/// Emits `rec_guard` with fields `(owner, guardian)`.
+pub fn recovery_guardian_added(env: &Env, owner: &Address, guardian: &Address) {
+    RecoveryGuardianAdded {
+        owner: owner.clone(),
+        guardian: guardian.clone(),
+    }
+    .publish(env);
+}
+
+/// Emits `rec_rm` with fields `(owner, guardian)`.
+pub fn recovery_guardian_removed(env: &Env, owner: &Address, guardian: &Address) {
+    RecoveryGuardianRemoved {
+        owner: owner.clone(),
+        guardian: guardian.clone(),
+    }
+    .publish(env);
+}
+
+/// Emits `rec_exec` with fields `(owner, new_owner)`.
+pub fn recovery_executed(env: &Env, owner: &Address, new_owner: &Address) {
+    RecoveryExecuted {
+        owner: owner.clone(),
+        new_owner: new_owner.clone(),
+    }
+    .publish(env);
+}
+
+#[contractevent(topics = ["migrated"], data_format = "vec")]
+pub struct Migrated {
+    pub owner: Address,
+    pub from_version: u32,
+    pub to_version: u32,
+}
+
+/// Emits `migrated` with fields `(owner, from_version, to_version)`.
+pub fn migrated(env: &Env, owner: &Address, from_version: u32, to_version: u32) {
+    Migrated {
+        owner: owner.clone(),
+        from_version,
+        to_version,
+    }
+    .publish(env);
+}
+
+#[contractevent(topics = ["tok_back"], data_format = "vec")]
+pub struct TokenIdBackfilled {
+    pub owner: Address,
+    pub token_id: u64,
+}
+
+/// Emits `tok_back` with fields `(owner, token_id)`.
+pub fn token_id_backfilled(env: &Env, owner: &Address, token_id: u64) {
+    TokenIdBackfilled {
+        owner: owner.clone(),
+        token_id,
+    }
+    .publish(env);
+}
+
+#[contractevent(topics = ["tmpl_price"], data_format = "vec")]
+pub struct TemplatePriceSet {
+    pub admin: Address,
+    pub template_id: u32,
+    pub price: i128,
+    pub token: Address,
+}
+
+/// Emits `tmpl_price` with fields `(admin, template_id, price, token)`.
+pub fn template_price_set(
+    env: &Env,
+    admin: &Address,
+    template_id: u32,
+    price: &TemplatePrice,
+) {
+    TemplatePriceSet {
+        admin: admin.clone(),
+        template_id,
+        price: price.amount,
+        token: price.token.clone(),
     }
     .publish(env);
 }
