@@ -385,6 +385,14 @@ Notes:
 
 Codes are stable. New errors are appended and never renumbered.
 
+The table below is the canonical numbering. It is generated from `src/errors.rs` and pinned by
+[`errors.lock.json`](errors.lock.json), an append-only name → code map: CI fails if an existing
+name changes its code, a code is reused, or an entry is deleted. Codes already deployed on testnet
+keep their numbers; every other variant was assigned a fresh code above the previous maximum.
+The full comparison of the five historical sources (deployed testnet wasm, the v0.1.0 upgrade
+fixture, `errors.json`, this README and `src/errors.rs`) is in
+[`docs/errors-reconciliation.md`](docs/errors-reconciliation.md).
+
 <!-- BEGIN GENERATED:errors -->
 | Code | Error | Code | Error |
 |---|---|---|---|
@@ -413,7 +421,11 @@ Codes are stable. New errors are appended and never renumbered.
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
-attached to each GitHub release.
+attached to each GitHub release. The TypeScript error map in
+[`clients/ts-e2e/src/errors.ts`](clients/ts-e2e/src/errors.ts) is generated from the same source
+and checked in CI, so the README, `errors.json`, the TS map and `src/errors.rs` always agree.
+Clients that hard-coded the pre-reconciliation numbers should follow the migration note in
+[`docs/errors-reconciliation.md`](docs/errors-reconciliation.md).
 
 ## How the backend indexer consumes events
 
@@ -493,6 +505,7 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 ## Documentation
 
 - [docs/EVENTS.md](docs/EVENTS.md): event schema (the backend depends on it)
+- [docs/errors-reconciliation.md](docs/errors-reconciliation.md): canonical error codes, the five-source comparison and the client migration note
 - [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
 - [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
@@ -511,6 +524,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 3. If you change a public function, event or error, update `docs/functions.meta.yaml`, run
    `make readme` to regenerate the tables in this README, and update
    [docs/EVENTS.md](docs/EVENTS.md) in the same PR. Never renumber errors or reorder event fields.
+   New errors are appended above the current maximum and recorded in `errors.lock.json`
+   (`make errors-json`); CI rejects any change to an existing name → code mapping.
    Regenerate the interface snapshot (`scripts/interface_snapshot.py`) and the event schema
    (`make events-schema`) when the exported interface or events change.
 4. Add a test for every behaviour change. Auth changes should update `test_snapshots/`

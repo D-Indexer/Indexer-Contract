@@ -68,12 +68,12 @@ pub enum ContractError {
     /// The contract treasury holds less than the requested amount.
     /// User message: The treasury does not hold enough funds for this withdrawal.
     InsufficientBalance = 21,
-    /// The address is blocked from contract write paths.
-    /// User message: This address is blocked.
-    AddressBlocked = 22,
-    /// An admin address cannot be blocked.
-    /// User message: An administrator cannot be blocked.
-    CannotBlockAdmin = 23,
+    /// The requested admin change is not pending.
+    /// User message: That admin change could not be found.
+    AdminChangeNotFound = 22,
+    /// The admin change timelock has not elapsed.
+    /// User message: That admin change is not ready yet.
+    AdminChangeNotReady = 23,
     /// The portfolio flag is outside the supported range.
     /// User message: That portfolio flag is not valid.
     InvalidPortfolioFlag = 24,
@@ -83,33 +83,33 @@ pub enum ContractError {
     /// The pending template submission queue is full.
     /// User message: The template submission queue is full.
     SubmissionQueueFull = 26,
-    /// The folder lease configuration is invalid.
-    /// User message: The Folder lease configuration is not valid.
-    InvalidLeaseConfig = 27,
     /// Folder renewal is not available.
     /// User message: Folder renewal is not available.
-    InvalidRenewal = 28,
-    /// Folder leases are disabled.
-    /// User message: Folder leases are not enabled.
-    LeasesDisabled = 29,
+    InvalidRenewal = 27,
     /// Folder name pricing tiers are invalid.
     /// User message: The Folder pricing configuration is not valid.
-    InvalidPriceTiers = 30,
+    InvalidPriceTiers = 28,
     /// Folder claim fee configuration is invalid.
     /// User message: The Folder claim fee is not valid.
-    InvalidFee = 31,
+    InvalidFee = 30,
     /// Folder has expired and is past the grace period.
     /// User message: That Folder has expired.
-    FolderExpired = 32,
+    FolderExpired = 31,
     /// The admin timelock queue is full.
     /// User message: The admin change queue is full.
-    AdminChangeQueueFull = 33,
-    /// The requested admin change is not pending.
-    /// User message: That admin change could not be found.
-    AdminChangeNotFound = 34,
-    /// The admin change timelock has not elapsed.
-    /// User message: That admin change is not ready yet.
-    AdminChangeNotReady = 35,
+    AdminChangeQueueFull = 32,
+    /// The address is blocked from contract write paths.
+    /// User message: This address is blocked.
+    AddressBlocked = 34,
+    /// An admin address cannot be blocked.
+    /// User message: An administrator cannot be blocked.
+    CannotBlockAdmin = 35,
+    /// The folder lease configuration is invalid.
+    /// User message: The Folder lease configuration is not valid.
+    InvalidLeaseConfig = 36,
+    /// Folder leases are disabled.
+    /// User message: Folder leases are not enabled.
+    LeasesDisabled = 37,
     /// The Folder has been revoked by an admin.
     /// User message: That Folder has been revoked.
     FolderRevoked = 36,

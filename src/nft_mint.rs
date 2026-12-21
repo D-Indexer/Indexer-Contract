@@ -36,7 +36,9 @@ pub fn plan_mint_portfolio(
     // Must have claimed a Folder name before minting
     identity_map::get_identity(env, owner)?;
 
-    check_mint(env, owner, template_id, ipfs_cid)
+    let plan = check_mint(env, owner, template_id, ipfs_cid)?;
+    apply_mint_portfolio(env, &plan);
+    Ok(plan)
 }
 
 /// Claims `folder_name` and mints the owner's portfolio in one invocation.
@@ -91,6 +93,8 @@ fn check_mint(
     validation::require_valid_template_id(template_id)?;
     validation::require_valid_ipfs_cid(ipfs_cid)?;
     storage::get_template(env, template_id).ok_or(ContractError::TemplateNotFound)?;
+    require_template_allowed(env, template_id)?;
+    require_schema_supported(env, template_id)?;
     let royalty = royalties::quote_on_switch(env, owner, template_id)?;
 
     Ok(MintPortfolioPlan {
@@ -108,7 +112,6 @@ fn check_mint(
 pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
     let owner = &plan.nft.owner;
     let template_id = plan.nft.template_id;
-
     // Side effects only happen here, after every validation has passed.
     royalties::charge_quote(env, owner, &plan.royalty);
 
@@ -116,19 +119,10 @@ pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
     storage::assign_token_id(env, owner);
     storage::append_portfolio_history(env, owner, &plan.nft.ipfs_cid, MAX_CID_HISTORY);
 
-    // Keep the user's template selection consistent with the minted portfolio.
-    if let Some(old_id) = storage::get_user_template(env, owner) {
-        if old_id != template_id {
-            let old_usage = storage::get_template_usage(env, old_id);
-            storage::set_template_usage(env, old_id, old_usage.saturating_sub(1));
-            let new_usage = storage::get_template_usage(env, template_id);
-            storage::set_template_usage(env, template_id, new_usage.saturating_add(1));
-        }
-    } else {
-        let usage = storage::get_template_usage(env, template_id);
-        storage::set_template_usage(env, template_id, usage.saturating_add(1));
-    }
-    storage::set_user_template(env, owner, template_id);
+    // Keep the user's template selection and usage counters consistent with
+    // the minted portfolio. Shared with `template_registry` so there is a
+    // single code path for usage accounting.
+    sync_user_template_usage(env, owner, template_id);
     // Mint isn't rate-limited, but it starts the owner's update interval.
     storage::set_last_update(
         env,

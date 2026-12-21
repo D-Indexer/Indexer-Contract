@@ -3323,6 +3323,206 @@ fn test_template_submission_lifecycle_cap_and_usage() {
     assert_eq!(t.client().get_template_usage(&2u32), 1u32);
 }
 
+// ── Template assignment plan/apply split ────────────────────────────────────
+
+/// Reads the usage counter for `template_id` straight from storage.
+fn usage_of(t: &TestEnv, template_id: u32) -> u32 {
+    t.env.as_contract(&t.contract_id, || {
+        storage::get_template_usage(&t.env, template_id)
+    })
+}
+
+/// Sums every `TemplateUsage` counter currently stored.
+fn total_usage(t: &TestEnv) -> u32 {
+    (1..=MAX_TEMPLATES).map(|id| usage_of(t, id)).sum()
+}
+
+/// Counts the `tmpl_set` events emitted by the contract so far.
+fn tmpl_set_event_count(t: &TestEnv) -> usize {
+    t.env
+        .events()
+        .all()
+        .filter_by_contract(&t.contract_id)
+        .iter()
+        .filter(|(topics, _)| {
+            matches!(
+                topics.get(0),
+                Some(soroban_sdk::xdr::ScVal::Symbol(sym))
+                    if sym.0.to_vec() == b"tmpl_set".to_vec()
+            )
+        })
+        .count()
+}
+
+#[test]
+fn test_set_user_template_without_portfolio() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    t.client()
+        .register_template(&t.admin, &1u32, &template_uri(&t.env));
+    t.client()
+        .claim_folder(&user, &String::from_str(&t.env, "no-nft.folder"));
+
+    t.client().set_user_template(&user, &1u32);
+
+    assert_eq!(t.client().get_user_template(&user), Some(1u32));
+    assert_eq!(usage_of(&t, 1), 1);
+    assert!(t.client().try_get_portfolio(&user).is_err());
+    assert_eq!(tmpl_set_event_count(&t), 1);
+}
+
+#[test]
+fn test_set_user_template_with_portfolio_syncs_template_id() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    t.client()
+        .register_template(&t.admin, &1u32, &template_uri(&t.env));
+    t.client()
+        .register_template(&t.admin, &2u32, &template_uri(&t.env));
+    t.client()
+        .claim_folder(&user, &String::from_str(&t.env, "sync.folder"));
+    t.client()
+        .mint_portfolio(&user, &1u32, &portfolio_cid(&t.env));
+    assert_eq!(usage_of(&t, 1), 1);
+
+    t.client().set_user_template(&user, &2u32);
+
+    assert_eq!(t.client().get_user_template(&user), Some(2u32));
+    assert_eq!(t.client().get_portfolio(&user).template_id, 2u32);
+    assert_eq!(usage_of(&t, 1), 0);
+    assert_eq!(usage_of(&t, 2), 1);
+    assert_eq!(tmpl_set_event_count(&t), 2);
+}
+
+#[test]
+fn test_reselect_current_template_is_a_no_op() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    t.client()
+        .register_template(&t.admin, &1u32, &template_uri(&t.env));
+    t.client()
+        .claim_folder(&user, &String::from_str(&t.env, "reselect.folder"));
+    t.client().set_user_template(&user, &1u32);
+    assert_eq!(tmpl_set_event_count(&t), 1);
+
+    // Re-selecting the same template writes nothing and emits nothing.
+    t.client().set_user_template(&user, &1u32);
+
+    assert_eq!(t.client().get_user_template(&user), Some(1u32));
+    assert_eq!(usage_of(&t, 1), 1);
+    assert_eq!(tmpl_set_event_count(&t), 1);
+}
+
+#[test]
+fn test_set_unknown_user_template_leaves_state_untouched() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    t.client()
+        .register_template(&t.admin, &1u32, &template_uri(&t.env));
+    t.client()
+        .claim_folder(&user, &String::from_str(&t.env, "unknown.folder"));
+    t.client().set_user_template(&user, &1u32);
+    let events_before = tmpl_set_event_count(&t);
+
+    expect_contract_error(
+        t.client().try_set_user_template(&user, &404u32),
+        ContractError::TemplateNotFound,
+    );
+
+    assert_eq!(t.client().get_user_template(&user), Some(1u32));
+    assert_eq!(usage_of(&t, 1), 1);
+    assert_eq!(usage_of(&t, 404), 0);
+    assert_eq!(tmpl_set_event_count(&t), events_before);
+}
+
+#[test]
+fn test_blocked_owner_cannot_set_user_template() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    t.client()
+        .register_template(&t.admin, &1u32, &template_uri(&t.env));
+    t.client()
+        .claim_folder(&user, &String::from_str(&t.env, "blocked-set.folder"));
+    t.client().block_address(&t.admin, &user, &7u32);
+
+    expect_contract_error(
+        t.client().try_set_user_template(&user, &1u32),
+        ContractError::AddressBlocked,
+    );
+
+    assert_eq!(t.client().get_user_template(&user), None);
+    assert_eq!(usage_of(&t, 1), 0);
+    assert_eq!(tmpl_set_event_count(&t), 0);
+}
+
+#[test]
+fn test_plan_set_user_template_performs_no_storage_writes() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    t.client()
+        .register_template(&t.admin, &1u32, &template_uri(&t.env));
+    t.client()
+        .register_template(&t.admin, &2u32, &template_uri(&t.env));
+    t.client()
+        .claim_folder(&user, &String::from_str(&t.env, "plan.folder"));
+    t.client().set_user_template(&user, &1u32);
+
+    let plan = t.env.as_contract(&t.contract_id, || {
+        crate::template_registry::plan_set_user_template(&t.env, &user, 2u32)
+    });
+    assert!(plan.is_ok(), "planning a valid switch must succeed");
+
+    // Planning alone must not move the user template or the usage counters.
+    assert_eq!(t.client().get_user_template(&user), Some(1u32));
+    assert_eq!(usage_of(&t, 1), 1);
+    assert_eq!(usage_of(&t, 2), 0);
+    assert_eq!(tmpl_set_event_count(&t), 1);
+}
+
+#[test]
+fn test_usage_counters_stay_consistent_across_random_switches() {
+    let t = TestEnv::new();
+    let template_count = 4u32;
+    for id in 1..=template_count {
+        t.client()
+            .register_template(&t.admin, &id, &template_uri(&t.env));
+    }
+
+    let owner_count = 6u32;
+    let mut owners = std::vec::Vec::new();
+    for i in 0..owner_count {
+        let owner = Address::generate(&t.env);
+        let name = String::from_str(&t.env, &std::format!("prop{}.folder", i));
+        t.client().claim_folder(&owner, &name);
+        owners.push(owner);
+    }
+
+    // Deterministic pseudo-random sequence (xorshift) so failures reproduce.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+
+    for _ in 0..60 {
+        let owner = &owners[(next() % owner_count as u64) as usize];
+        let template_id = (next() % template_count as u64) as u32 + 1;
+        t.client().set_user_template(owner, &template_id);
+    }
+
+    let selected = owners
+        .iter()
+        .filter(|o| t.client().get_user_template(o).is_some())
+        .count() as u32;
+    assert_eq!(
+        total_usage(&t),
+        selected,
+        "sum of TemplateUsage must equal owners with a selected template"
+    );
+}
+
 // ── #323: name-based reads agree across lease and revocation states ─────────
 
 mod name_read_consistency {

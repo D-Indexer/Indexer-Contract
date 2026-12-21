@@ -443,6 +443,14 @@ pub fn set_user_template(env: &Env, owner: &Address, template_id: u32) {
     );
 }
 
+/// Read-only helper used by the planning phase: returns the owner's current
+/// template selection without mutating storage or extending TTLs.
+pub fn peek_user_template(env: &Env, owner: &Address) -> Option<u32> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::UserTemplate(owner.clone()))
+}
+
 // ── Public TTL extension ──────────────────────────────────────────────────────
 
 /// Extends the TTL of `key` if it exists. Returns `true` when extended.
@@ -549,6 +557,14 @@ pub fn save_portfolio(env: &Env, portfolio: &PortfolioNFT) {
         PERSISTENT_LIFETIME_THRESHOLD,
         PERSISTENT_BUMP_AMOUNT,
     );
+}
+
+/// Read-only portfolio getter for the planning phase: no TTL extension and no
+/// writes, so `plan_set_user_template` can inspect the portfolio safely.
+pub fn peek_portfolio(env: &Env, owner: &Address) -> Option<PortfolioNFT> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Portfolio(owner.clone()))
 }
 
 /// Portfolio CID history, oldest first. Empty for owners who never minted.
@@ -830,6 +846,35 @@ pub fn set_template_usage(env: &Env, template_id: u32, usage: u32) {
         env.storage().persistent().set(&key, &usage);
         extend_persistent(env, &key);
     }
+}
+
+/// Increments the usage counter for `template_id`, saturating at `u32::MAX`.
+/// Returns the new value. This is the single write path for usage growth
+/// (used by both mint and `apply_set_user_template`).
+pub fn increment_template_usage(env: &Env, template_id: u32) -> u32 {
+    let next = get_template_usage(env, template_id).saturating_add(1);
+    set_template_usage(env, template_id, next);
+    next
+}
+
+/// Decrements the usage counter for `template_id`, saturating at 0.
+/// Returns the new value. This is the single write path for usage decay
+/// (used by `apply_set_user_template` when switching away from a template).
+pub fn decrement_template_usage(env: &Env, template_id: u32) -> u32 {
+    let next = get_template_usage(env, template_id).saturating_sub(1);
+    set_template_usage(env, template_id, next);
+    next
+}
+
+/// Clears the selected template for `owner` and removes the stored entry.
+/// Used by revoke paths so the usage counter can be decremented in one place.
+pub fn clear_user_template(env: &Env, owner: &Address) -> Option<u32> {
+    let key = DataKey::UserTemplate(owner.clone());
+    let previous: Option<u32> = env.storage().persistent().get(&key);
+    if previous.is_some() {
+        env.storage().persistent().remove(&key);
+    }
+    previous
 }
 
 // ── Pricing and leases (baseline storage) ──────────────────────────────────

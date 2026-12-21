@@ -43,7 +43,7 @@ Compatibility rules:
 | `rec_exec` | `RecoveryExecuted` | `owner: Address`, `new_owner: Address` | `execute_recovery` |
 | `tmpl_reg` | `TemplateRegistered` | `template_id: u32`, `metadata_uri: String`, `creator: Address` | `register_template`, `register_template_with_hash` |
 | `tmpl_hash` | `TemplateHashRegistered` | `template_id: u32`, `content_sha256: BytesN<32>` | `register_template_with_hash` |
-| `tmpl_set` | `TemplateAssigned` | `owner: Address`, `template_id: u32` | `set_user_template` |
+| `tmpl_set` | `TemplateAssigned` | `owner: Address`, `template_id: u32` | `apply_set_user_template` (via `set_user_template`) |
 | `tmpl_price` | `TemplatePriceSet` | `admin: Address`, `template_id: u32`, `price: i128`, `token: Address` | `set_template_price` |
 | `port_mint` | `PortfolioMinted` | `owner: Address`, `template_id: u32`, `ipfs_cid: String` | `mint_portfolio`, `claim_and_mint` |
 | `port_upd` | `PortfolioUpdated` | `owner: Address`, `ipfs_cid: String`, `previous_cid: String` | `update_portfolio` |
@@ -225,6 +225,12 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
     treat `port_mint.template_id` as the owner's current template.
   - `set_user_template` now also changes `template_id` on an already-minted portfolio. On
     `tmpl_set`, update the owner's portfolio record as well as the selection.
+  - `set_user_template` is split into a read-only planning phase (`plan_set_user_template`) and
+    an apply phase (`apply_set_user_template`). All writes — the owner's template selection, the
+    `TemplateUsage` counter adjustments (decrement the previous template, increment the new one,
+    saturating at zero) and the portfolio `template_id` sync — happen in apply. `tmpl_set` is
+    emitted exactly once per effective change, from apply, and never for a no-op re-select of the
+    owner's current template (which writes nothing and emits nothing).
 
 ## Indexer handling
 

@@ -2,7 +2,9 @@
 # Any exception must carry a justification comment and a review date.
 
 [graph]
-targets = ["wasm32v1-none", "x86_64-unknown-linux-gnu"]
+# wasm32v1-none: contract target; x86_64-unknown-linux-gnu: host/test target;
+# wasm32-unknown-unknown: folder-validation-js (wasm-bindgen) target.
+targets = ["wasm32v1-none", "wasm32-unknown-unknown", "x86_64-unknown-linux-gnu"]
 all-features = true
 
 [advisories]
@@ -29,6 +31,13 @@ allow = [
   "Unicode-DFS-2016",
   "CC0-1.0",
   "Unlicense",
+  # wasm-bindgen and its transitive dependencies (e.g. wasm-bindgen-macro,
+  # wasm-bindgen-backend, wasm-bindgen-shared, js-sys, web-sys, bumpalo,
+  # cfg-if, once_cell, proc-macro2, quote, syn, wasm-bindgen-futures) are
+  # dual-licensed MIT/Apache-2.0 or use the permissive licenses above.
+  # Added 2025-01-01 for the folder-validation-js crate; review with the
+  # next dependency refresh.
+  "BSL-1.0",
 ]
 
 [bans]

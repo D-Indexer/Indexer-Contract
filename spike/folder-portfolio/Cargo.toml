@@ -9,10 +9,10 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-soroban-sdk = { version = "=29.0.1", features = ["alloc"] }
+soroban-sdk = { workspace = true }
 
 [dev-dependencies]
-soroban-sdk = { version = "=29.0.1", features = ["testutils"] }
+soroban-sdk = { workspace = true, features = ["testutils"] }
 folder-registry = { path = "../folder-registry" }
 folder-templates = { path = "../folder-templates" }
 indexer-contract = { path = "../.." }
