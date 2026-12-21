@@ -38,8 +38,8 @@ use crate::constants;
 use crate::errors::ContractError;
 use crate::types::{
     AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
-    PaymentAddress, PortfolioNFT, PriceTiers, RecoveryRequest, Revocation, Template, TemplatePrice,
-    TextRecord,
+    PaymentAddress, PortfolioNFT, PriceTiers, Recovery, RecoveryRequest, Revocation, Template,
+    TemplatePrice, TextRecord,
 };
 
 #[contract]
@@ -141,6 +141,12 @@ impl FolderContract {
 
     pub fn is_blocked(env: Env, addr: Address) -> bool {
         storage::is_blocked(&env, &addr)
+    }
+
+    /// Returns `true` when `addr` is blocked. Central moderation check used by
+    /// every role entry point through `access_control::require_not_blocked`.
+    pub fn is_address_blocked(env: Env, addr: Address) -> bool {
+        access_control::require_not_blocked(&env, &[&addr]).is_err()
     }
 
     pub fn set_portfolio_flag(
@@ -398,6 +404,11 @@ impl FolderContract {
     /// Admin-only removal of an abusive or impersonating name. The name is
     /// reserved, not reassigned. `reason_code`: 1 impersonation, 2 abuse,
     /// 3 legal.
+    ///
+    /// Revocation is complete: name mappings, owner records, portfolio token
+    /// ownership, pending claim commits, guardian config, in-flight recovery,
+    /// text records, payment address and template usage are all cleaned up and
+    /// reported in a single `folder_rv` event.
     pub fn revoke_folder(
         env: Env,
         admin: Address,
@@ -491,7 +502,8 @@ impl FolderContract {
         recovery::get_guardians(&env, &owner)
     }
 
-    /// Starts a recovery request for `owner`'s Folder. Caller must be a guardian.
+    /// Starts a guardian recovery for `owner`, proposing `new_owner`.
+    /// `new_owner` must not be blocked. Caller must be a guardian.
     pub fn initiate_recovery(
         env: Env,
         guardian: Address,
@@ -531,6 +543,22 @@ impl FolderContract {
     /// Returns the recovery request with `request_id`, if any.
     pub fn get_recovery_request(env: Env, request_id: u32) -> Option<RecoveryRequest> {
         recovery::get_recovery_request(&env, request_id)
+    }
+
+    /// Sets the payment address for `owner`'s name. The payment target must
+    /// not be blocked.
+    pub fn set_payment_address(
+        env: Env,
+        owner: Address,
+        payment_address: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::set_payment_address(&env, &owner, &payment_address)
+    }
+
+    /// Returns the payment address configured for `owner`, if any.
+    pub fn get_payment_address(env: Env, owner: Address) -> Option<Address> {
+        identity_map::get_payment_address(&env, &owner)
     }
 
     // ── Cross-contract resolver interface ─────────────────────────────────────

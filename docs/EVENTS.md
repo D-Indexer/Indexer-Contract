@@ -60,6 +60,10 @@ Compatibility rules:
 | `tmpl_sub` | `TemplateSubmitted` | `submission_id: u32`, `designer: Address`, `metadata_uri: String` | `submit_template` |
 | `tmpl_appr` | `TemplateSubmissionApproved` | `admin: Address`, `submission_id: u32`, `template_id: u32` | `approve_submission` |
 | `tmpl_rej` | `TemplateSubmissionRejected` | `admin: Address`, `submission_id: u32`, `reason_code: u32` | `reject_submission` |
+| `port_burn` | `PortfolioBurned` | `owner: Address`, `token_id: u32` | `revoke_folder` |
+| `folder_rv` | `FolderRevoked` | `admin: Address`, `owner: Address`, `folder_name: String`, `token_id: u32`, `template_id: u32`, `recovery_cancelled: bool`, `records_removed: u32` | `revoke_folder` |
+| `rec_esc` | `RecoveryEscalated` | `owner: Address`, `new_owner: Address`, `approvals: u32`, `override_threshold: u32`, `eta_ledger: u32` | `approve_recovery` |
+| `rec_cxl_ref` | `RecoveryCancelRefused` | `owner: Address`, `new_owner: Address`, `approvals: u32`, `override_threshold: u32` | `cancel_recovery` |
 | `migrated` | `Migrated` | `admin: Address`, `from_version: u32`, `to_version: u32` | `migrate` |
 
 ### Fee mode on `fee_set` (#324)
@@ -203,7 +207,11 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `folder_rn` | Update the Folder's lease expiry |
 | `folder_rev` | Mark the Folder name as revoked and drop the `owner ↔ folder_name` identity |
 | `rec_init` / `rec_appr` / `rec_cancel` | Track the pending recovery (for owner and guardian notifications) |
+| `rec_esc` | Mark the pending recovery as escalated: it can no longer be cancelled by the owner key and executes at `eta_ledger` |
+| `rec_cxl_ref` | Record a refused cancel attempt (the owner key tried to cancel an escalated recovery). Alert the owner and guardians; do not clear the pending recovery |
 | `rec_exec` | Re-key the identity: move the Folder name, portfolio and template selection from `owner` to `new_owner` and drop every record of `owner` |
+| `port_burn` | Delete the portfolio row for `owner` and drop the token ID from any token index; the token ID is never reused |
+| `folder_rv` | Delete every record of `owner` and `folder_name` (name mapping, portfolio, template selection, text records, payment address, guardian config, pending claim commit, pending recovery) and mark the name as revoked. `records_removed` is the count of deleted records for audit |
 | `tmpl_reg` | Cache template `template_id → metadata_uri, creator` and fetch the metadata from IPFS |
 | `tmpl_hash` | Cache `template_id → content_sha256`; hash the fetched metadata response bytes with SHA-256 and compare the lowercase hex digest with this value (or `get_template_hash`) before accepting the metadata |
 | `tmpl_set` | Set the owner's template and the portfolio's `template_id` if one is minted |
@@ -218,6 +226,23 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `commit` | Record that `owner` has a pending claim commitment (no hash is published) |
 | `migrated` | Record the contract state version (`from_version → to_version`) |
 | `tok_backfill` | Set the owner's `token_id` to the backfilled value |
+
+### Revocation and recovery escalation
+
+`revoke_folder` is a complete moderation action. It emits `port_burn` (when the owner had a
+portfolio token) followed by a single `folder_rv` summarising the removal. After `folder_rv`:
+
+- No getter returns data for the revoked owner or name except `get_revocation`, which keeps the
+  revocation record for audit.
+- Any in-flight recovery for that owner is cancelled; `folder_rv.recovery_cancelled` is `true`
+  and the recovery can no longer execute.
+- `TemplateUsage` for the owner's template is decremented, so usage counters stay consistent.
+
+Recovery escalation: when a recovery reaches `override_threshold` guardian approvals,
+`approve_recovery` emits `rec_esc` and the recovery becomes uncancellable by the owner key. A
+`cancel_recovery` call against an escalated recovery is refused, emits `rec_cxl_ref`, and leaves
+the recovery pending. Indexers should treat `rec_cxl_ref` as a security signal (the owner key may
+be compromised) and surface it to the owner and guardians.
 
 ### Portfolio moderation flags
 
