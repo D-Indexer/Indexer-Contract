@@ -1,6 +1,6 @@
 use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
 
-use crate::access_control::{require_admin, require_owner};
+use crate::access_control::{require_admin, require_not_blocked, require_owner};
 use crate::constants::{
     MAX_LEASE_HORIZON_SECS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
 };
@@ -168,6 +168,7 @@ pub fn commit_claim(
     commitment: &BytesN<32>,
 ) -> Result<(), ContractError> {
     require_owner(env, owner)?;
+    require_not_blocked(env, &[owner])?;
     storage::set_claim_commit(
         env,
         owner,
@@ -395,9 +396,12 @@ pub fn get_limits(env: &Env) -> Limits {
 }
 
 /// Admin removal of an abusive or impersonating name. Deletes both identity
-/// mappings and the owner's portfolio, template selection and pending
-/// recovery, then reserves the name under `Revoked` so nobody (the admin
-/// included) can claim it. The former owner may claim a different name.
+/// mappings, every owner-scoped record (portfolio token, template selection,
+/// guardians, pending claim commit, in-flight recovery), every name-scoped
+/// record (text records, payment address), decrements the template usage
+/// counter, burns the portfolio token and reserves the name under `Revoked`
+/// so nobody (the admin included) can claim it. The former owner may claim a
+/// different name.
 pub fn revoke_folder(
     env: &Env,
     admin: &Address,
@@ -410,9 +414,27 @@ pub fn revoke_folder(
     }
     let owner = storage::get_folder_owner(env, folder_name).ok_or(ContractError::FolderNotFound)?;
 
+    // Cancel any in-flight recovery for the owner before its state is wiped,
+    // so it can never execute and resurrect a half-deleted identity.
+    let recovery_cancelled = crate::recovery::cancel_for_owner(env, &owner);
+
+    // Decrement the usage counter for the owner's template, if any.
+    let template_decremented = if let Some(template_id) = storage::get_owner_template(env, &owner) {
+        storage::decrement_template_usage(env, &template_id);
+        true
+    } else {
+        false
+    };
+
+    // Burn the portfolio token: drop the TokenOwner mapping without reusing
+    // the token id (NextTokenId is left untouched).
+    let token_burned = storage::remove_token_owner(env, &owner);
+
+    // Delete every owner-scoped and name-scoped record.
     storage::remove_folder(env, folder_name, &owner);
-    storage::remove_owner_folder(env, &owner);
     storage::remove_owner_records(env, &owner);
+    storage::remove_name_records(env, folder_name);
+
     storage::set_revocation(
         env,
         folder_name,
@@ -422,7 +444,20 @@ pub fn revoke_folder(
             ledger: env.ledger().sequence(),
         },
     );
-    events::folder_revoked(env, admin, folder_name, &owner, reason_code);
+
+    if token_burned {
+        events::port_burn(env, &owner);
+    }
+    events::folder_revoked(
+        env,
+        admin,
+        folder_name,
+        &owner,
+        reason_code,
+        recovery_cancelled,
+        template_decremented,
+        token_burned,
+    );
     Ok(())
 }
 
@@ -439,6 +474,7 @@ pub fn set_payment_address(
     payment: &Address,
 ) -> Result<(), ContractError> {
     let folder_name = owned_folder(env, owner)?;
+    require_not_blocked(env, &[payment])?;
     storage::set_payment_address(env, &folder_name, payment);
     events::payment_address_set(env, owner, &folder_name, payment);
     Ok(())

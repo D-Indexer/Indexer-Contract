@@ -1,6 +1,6 @@
 use soroban_sdk::{token, Address, Env};
 
-use crate::access_control::require_admin;
+use crate::access_control::{require_admin, require_not_blocked};
 use crate::constants::MAX_BPS;
 use crate::errors::ContractError;
 use crate::events;
@@ -117,12 +117,16 @@ pub fn charge_on_switch(env: &Env, owner: &Address, template_id: u32) -> Result<
         client.transfer(owner, &env.current_contract_address(), &price.amount);
     }
     if designer_share > 0 {
-        let accrued = storage::get_royalty_balance(env, &price.designer, &price.token);
-        let new_balance = accrued
-            .checked_add(designer_share)
-            .ok_or(ContractError::InvalidRoyaltyShare)?;
-        storage::set_royalty_balance(env, &price.designer, &price.token, new_balance);
-        storage::increment_liabilities(env, &price.token, designer_share)?;
+        // Policy: a blocked designer is never paid. Their share is skipped
+        // (it stays with the owner) rather than transferred or escrowed.
+        if require_not_blocked(env, &[&price.designer]).is_ok() {
+            let accrued = storage::get_royalty_balance(env, &price.designer, &price.token);
+            let new_balance = accrued
+                .checked_add(designer_share)
+                .ok_or(ContractError::InvalidRoyaltyShare)?;
+            storage::set_royalty_balance(env, &price.designer, &price.token, new_balance);
+            storage::increment_liabilities(env, &price.token, designer_share)?;
+        }
     }
     if treasury_share > 0 {
         client.transfer(&env.current_contract_address(), &treasury, &treasury_share);

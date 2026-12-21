@@ -203,6 +203,12 @@ pub enum ContractError {
     /// The rolling daily withdrawal limit would be exceeded.
     /// User message: This withdrawal would exceed the daily withdrawal limit.
     DailyWithdrawLimitExceeded = 66,
+    /// The recovery has supermajority guardian approval and cannot be cancelled by the owner key.
+    /// User message: This recovery has enough guardian approvals and cannot be cancelled.
+    RecoveryNotCancellable = 67,
+    /// The recovery escalation cooldown has not elapsed yet.
+    /// User message: The recovery cooldown has not elapsed yet. Please try again later.
+    RecoveryCooldownActive = 68,
 }
 
 #[cfg(test)]
@@ -278,6 +284,8 @@ mod tests {
         ("RevealWindowClosed", 64),
         ("TimelockRequired", 65),
         ("DailyWithdrawLimitExceeded", 66),
+        ("RecoveryNotCancellable", 67),
+        ("RecoveryCooldownActive", 68),
     ];
 
     #[test]
@@ -350,6 +358,8 @@ mod tests {
                 "RevealWindowClosed" => ContractError::RevealWindowClosed,
                 "TimelockRequired" => ContractError::TimelockRequired,
                 "DailyWithdrawLimitExceeded" => ContractError::DailyWithdrawLimitExceeded,
+                "RecoveryNotCancellable" => ContractError::RecoveryNotCancellable,
+                "RecoveryCooldownActive" => ContractError::RecoveryCooldownActive,
                 other => panic!("unknown variant in table: {other}"),
             };
             assert_eq!(variant as u32, *code, "code mismatch for {name}");
