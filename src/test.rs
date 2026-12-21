@@ -87,6 +87,22 @@ impl TestEnv {
         self.try_admin_change(by, AdminOp::Remove, target)
     }
 
+    /// Queues an upgrade, waits out `UPGRADE_TIMELOCK_LEDGERS` and executes it.
+    fn try_upgrade(&self, by: &Address, wasm_hash: &BytesN<32>) -> AdminChangeResult {
+        let op = AdminOp::Upgrade(wasm_hash.clone());
+        let op_id = match self.client().try_queue_admin_change(by, &op, by) {
+            Ok(id) => id.unwrap(),
+            Err(err) => return Err(err),
+        };
+        self.env
+            .ledger()
+            .with_mut(|l| l.sequence_number += UPGRADE_TIMELOCK_LEDGERS);
+        match self.client().try_execute_admin_change(by, &op_id) {
+            Ok(_) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     fn add_admin(&self, by: &Address, target: &Address) {
         self.try_add_admin(by, target).unwrap();
     }
@@ -1572,8 +1588,14 @@ fn golden_events() -> std::vec::Vec<(std::string::String, std::string::String, s
     let uri = golden_uri(&env);
 
     client.initialize(&admin);
-    client.add_admin(&admin, &new_admin);
-    client.remove_admin(&admin, &new_admin);
+    let add_id = client.queue_admin_change(&admin, &AdminOp::Add, &new_admin);
+    env.ledger()
+        .with_mut(|l| l.sequence_number += ADMIN_TIMELOCK_LEDGERS);
+    client.execute_admin_change(&admin, &add_id);
+    let remove_id = client.queue_admin_change(&admin, &AdminOp::Remove, &new_admin);
+    env.ledger()
+        .with_mut(|l| l.sequence_number += ADMIN_TIMELOCK_LEDGERS);
+    client.execute_admin_change(&admin, &remove_id);
     client.claim_folder(&owner, &String::from_str(&env, "golden.folder"));
     client.register_template(&admin, &1, &uri);
     client.set_user_template(&owner, &1);
@@ -2088,10 +2110,20 @@ fn test_each_write_requires_the_right_signer() {
     assert_single_auth(&t, &t.admin, "initialize");
 
     let other_admin = Address::generate(&t.env);
-    t.client().add_admin(&t.admin, &other_admin);
+    let op_id = t
+        .client()
+        .queue_admin_change(&t.admin, &AdminOp::Add, &other_admin);
+    assert_single_auth(&t, &t.admin, "queue_admin_change");
+    advance_past_timelock(&t);
+    t.client().execute_admin_change(&t.admin, &op_id);
     assert_single_auth(&t, &t.admin, "execute_admin_change");
-    t.client().remove_admin(&other_admin, &t.admin);
-    assert_single_auth(&t, &other_admin, "remove_admin");
+    let op_id = t
+        .client()
+        .queue_admin_change(&other_admin, &AdminOp::Remove, &t.admin);
+    assert_single_auth(&t, &other_admin, "queue_admin_change");
+    advance_past_timelock(&t);
+    t.client().execute_admin_change(&other_admin, &op_id);
+    assert_single_auth(&t, &other_admin, "execute_admin_change");
 }
 
 #[test]

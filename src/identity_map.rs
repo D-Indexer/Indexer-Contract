@@ -10,7 +10,8 @@ use crate::types::{ClaimCommitment, Revocation};
 use crate::validation;
 
 /// Lease state of a Folder name that has an owner.
-enum LeaseState {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LeaseState {
     /// Permanent, or leased and not yet expired.
     Active,
     /// Expired but inside the grace period: only the owner can renew.
@@ -19,7 +20,7 @@ enum LeaseState {
     Released,
 }
 
-fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
+pub fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
     let Some(expiry) = storage::get_folder_expiry(env, folder_name) else {
         return LeaseState::Active;
     };
@@ -33,6 +34,62 @@ fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
         LeaseState::Grace
     } else {
         LeaseState::Released
+    }
+}
+
+/// Status of a folder name as seen by integrators: the lease state when the
+/// name has an owner, `Revoked` when it is reserved by an admin, and `Unknown`
+/// when nobody owns it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResolveStatus {
+    Active,
+    Grace,
+    Released,
+    Revoked,
+    Unknown,
+}
+
+/// Result of `resolve_with_status`: the current owner (only for `Active`
+/// names) together with the state and, for leased names, the lease expiry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolveResult {
+    pub owner: Option<Address>,
+    pub status: ResolveStatus,
+    pub expiry: Option<u64>,
+}
+
+/// Resolves `folder_name` to its owner only when the lease is `Active`, and
+/// reports the state and expiry so integrators can tell the cases apart.
+pub fn resolve_with_status(env: &Env, folder_name: &String) -> ResolveResult {
+    let expiry = storage::get_folder_expiry(env, folder_name);
+    if storage::get_revocation(env, folder_name).is_some() {
+        return ResolveResult {
+            owner: None,
+            status: ResolveStatus::Revoked,
+            expiry: None,
+        };
+    }
+    let Some(owner) = storage::get_folder_owner(env, folder_name) else {
+        return ResolveResult {
+            owner: None,
+            status: ResolveStatus::Unknown,
+            expiry: None,
+        };
+    };
+    let status = match lease_state(env, folder_name) {
+        LeaseState::Active => ResolveStatus::Active,
+        LeaseState::Grace => ResolveStatus::Grace,
+        LeaseState::Released => ResolveStatus::Released,
+    };
+    let owner = if status == ResolveStatus::Active {
+        Some(owner)
+    } else {
+        None
+    };
+    ResolveResult {
+        owner,
+        status,
+        expiry,
     }
 }
 

@@ -1,4 +1,4 @@
-.PHONY: errors-json sdk-compat help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
+.PHONY: errors-json readme readme-check sdk-compat help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
 
 STELLAR_CLI_VERSION ?= 28.1.0
 WASM_OUT_DIR := target/stellar
@@ -16,8 +16,10 @@ help:
 	@echo "  build-optimized Build optimized WASM with Stellar CLI -> $(OPTIMIZED_WASM)"
 	@echo "  wasm-hash     Print the sha256 (on-chain wasm hash) of the optimized WASM"
 	@echo "  verify-deployment Verify a deployment's source commit and wasm hash (NETWORK=testnet)"
-	@echo "  script-check  Validate scripts and errors.json drift"
+	@echo "  script-check  Validate scripts, errors.json and README table drift"
 	@echo "  errors-json   Regenerate errors.json from src/errors.rs"
+	@echo "  readme        Regenerate the README function and error tables"
+	@echo "  readme-check  Fail when the README tables are stale"
 	@echo "  sdk-compat    SDK upgrade compatibility report vs origin/main"
 	@echo "  snapshot-list List tracked Soroban auth snapshots"
 	@echo "  mutants       Run cargo-mutants with mutants.toml"
@@ -69,9 +71,16 @@ script-check:
 	./scripts/test_smoke_guard.sh
 	python3 scripts/test_errors_json.py
 	python3 scripts/errors_json.py --check
+	python3 scripts/gen_readme_tables.py --check
 
 errors-json:
 	python3 scripts/errors_json.py
+
+readme:
+	python3 scripts/gen_readme_tables.py
+
+readme-check:
+	python3 scripts/gen_readme_tables.py --check
 
 sdk-compat:
 	./scripts/sdk-compat.sh
