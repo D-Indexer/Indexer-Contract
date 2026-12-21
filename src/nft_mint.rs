@@ -59,6 +59,20 @@ pub fn claim_and_mint(
     Ok(())
 }
 
+/// Commits a claim commitment for `owner` without revealing the commitment.
+///
+/// Privacy trade-off: the commitment itself is deliberately omitted from the
+/// event so an observer cannot pre-image or link the committed folder name
+/// before the claim is revealed. Only the owner address is emitted, which is
+/// already public on-chain; indexers can still track that a commitment was
+/// made and when.
+pub fn commit_claim(env: &Env, owner: &Address) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    identity_map::commit_claim(env, owner)?;
+    events::claim_committed(env, owner);
+    Ok(())
+}
+
 /// Validation phase of a mint, minus the Folder ownership check (which
 /// `claim_and_mint` satisfies in the same call). Does not write and does not
 /// transfer tokens; the royalty is only quoted here.
@@ -350,16 +364,25 @@ pub fn get_portfolio(env: &Env, owner: &Address) -> Result<PortfolioNFT, Contrac
 
 /// Resolves a Folder name to its owner and returns that owner's portfolio.
 /// Equivalent to `get_folder` followed by `get_portfolio`.
+///
+/// The owner is resolved through `identity_map::active_owner`, so expired,
+/// in-grace, released and revoked names are rejected with the same errors as
+/// every other name-based read.
 pub fn get_portfolio_by_folder(
     env: &Env,
     folder_name: &String,
 ) -> Result<PortfolioNFT, ContractError> {
     validation::require_valid_folder_name(folder_name)?;
-    let owner = storage::get_folder_owner(env, folder_name).ok_or(ContractError::FolderNotFound)?;
+    let owner = identity_map::active_owner(env, folder_name)?;
     storage::get_portfolio(env, &owner)
 }
 
 /// Returns `true` when the Folder name is valid, claimed, and has a portfolio.
+///
+/// Lease and revocation state is applied via `identity_map::active_owner`, so
+/// this agrees with `get_portfolio_by_folder` and `verify_folder_portfolio`:
+/// an expired, released or revoked name is an error, and a live name without
+/// a portfolio is `false`.
 pub fn verify_folder(env: &Env, folder_name: &String) -> Result<bool, ContractError> {
     match get_portfolio_by_folder(env, folder_name) {
         Ok(_) => Ok(true),
@@ -388,8 +411,12 @@ pub fn verify_portfolio_cid(
     Ok(storage::load_portfolio(env, owner).is_some_and(|nft| &nft.ipfs_cid == ipfs_cid))
 }
 
-/// `verify_portfolio_cid` for the current owner of `folder_name`. An unclaimed,
-/// expired or released name is `false`.
+/// `verify_portfolio_cid` for the current owner of `folder_name`.
+///
+/// Uses `identity_map::active_owner` so lease and revocation state is applied
+/// identically to `get_portfolio_by_folder` and `verify_folder`. An unclaimed
+/// or released name is `false`; an in-grace name is `FolderExpired` and a
+/// revoked name is `FolderRevoked`.
 pub fn verify_folder_portfolio(
     env: &Env,
     folder_name: &String,
@@ -397,9 +424,9 @@ pub fn verify_folder_portfolio(
 ) -> Result<bool, ContractError> {
     validation::require_valid_ipfs_cid(ipfs_cid)?;
     validation::require_valid_folder_name(folder_name)?;
-    match identity_map::get_folder(env, folder_name) {
+    match identity_map::active_owner(env, folder_name) {
         Ok(owner) => verify_portfolio_cid(env, &owner, ipfs_cid),
-        Err(ContractError::FolderNotFound | ContractError::FolderExpired) => Ok(false),
+        Err(ContractError::FolderNotFound) => Ok(false),
         Err(err) => Err(err),
     }
 }

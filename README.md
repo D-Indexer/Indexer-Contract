@@ -38,7 +38,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Portfolio mint / update / read | ✅ | One portfolio per address |
 | `verify_portfolio` | 🟡 | Returns whether the address has a portfolio. It does not check the content behind the CID. |
 | Input validation (names, CIDs, URIs, IDs) | ✅ | Checks shape only, see [docs/VALIDATION.md](docs/VALIDATION.md) |
-| Admin management | 🟡 | Add/remove with a 10-admin cap and last-admin protection. Any single admin can act alone; no two-step transfer or threshold ([#140](https://github.com/D-Indexer/Indexer-Contract/issues/140)). |
+| Admin management | 🟡 | Add/remove with a 10-admin cap and last-admin protection, timelocked (~24h) via `queue_admin_change` / `execute_admin_change`. Any single admin can queue and execute; no threshold ([#140](https://github.com/D-Indexer/Indexer-Contract/issues/140)). |
 | Events for every state change | 🟡 | All writes emit events. There is no schema version field yet ([#137](https://github.com/D-Indexer/Indexer-Contract/issues/137)). |
 | Storage TTL extension | ✅ | Instance and persistent entries extended to 120 days, see [docs/STORAGE.md](docs/STORAGE.md) |
 | Testnet deployment + smoke test | ✅ | Scripted, recorded, and re-runnable from CI |
@@ -47,7 +47,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Template versioning / deprecation | ⬜ | Registered templates can't be changed or retired ([#139](https://github.com/D-Indexer/Indexer-Contract/issues/139)) |
 | Folder name release or transfer | ⬜ | Names are permanent ([#141](https://github.com/D-Indexer/Indexer-Contract/issues/141)) |
 | Portfolio transfer | ⬜ | Portfolios are bound to the minting address; this is not a transferable token standard ([#141](https://github.com/D-Indexer/Indexer-Contract/issues/141)) |
-| Contract upgrade entry point | ⬜ | A new version means a new contract ID |
+| Contract upgrade entry point | ✅ | Timelocked (~3 days) via `AdminOp::Upgrade(wasm_hash)`; the queued hash is emitted in `adm_q` |
 | Fuzz / property tests | ⬜ | Validation is covered by example-based unit tests only ([#136](https://github.com/D-Indexer/Indexer-Contract/issues/136)) |
 | Mainnet deployment | ⬜ | See [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) and [#127](https://github.com/D-Indexer/Indexer-Contract/issues/127) |
 
@@ -121,33 +121,12 @@ the same source and pinned toolchain should reproduce the WASM.
 `initialize` first fails with `NotInitialized` (2) if the contract hasn't been initialized, and
 extends the instance TTL. Reads have no signer and emit nothing.
 
-### Writes
+The tables below are generated from the contract spec embedded in the optimized wasm plus
+`docs/functions.meta.yaml`. Do not edit them by hand: run `make readme` after changing the
+interface. CI runs `scripts/gen_readme_tables.py --check` and fails on drift.
 
-| Function | Arguments | Signer | Event | Errors |
-|---|---|---|---|---|
-| `initialize` | `admin: Address` | `admin` | `init` | `AlreadyInitialized` (1) |
-| `queue_admin_change` | `admin: Address, op: AdminOp (Add \| Remove), target: Address` | `admin` (must be an admin) | `adm_q` | 2, `Unauthorized` (7), `AdminChangeQueueFull` (24); returns the `op_id` |
-| `execute_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_add` / `adm_rm`, then `adm_ex` | 2, 7, `AdminChangeNotFound` (22), `AdminChangeNotReady` (23), `AdminAlreadyExists` (10), `TooManyAdmins` (19), `AdminNotFound` (11), `CannotRemoveLastAdmin` (12) |
-| `cancel_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_cx` | 2, 7, 22 |
-| `upgrade` | `admin: Address, new_wasm_hash: BytesN<32>` | `admin` (must be an admin) | `upgraded` | 2, 7 |
-| `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3); fee token transfer failure aborts the call |
-| `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2 |
-| `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `RevealWindowClosed` (38), `CommitmentMismatch` (30), then as `claim_folder` |
-| `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder` |
-| `renew_folder` | `owner: Address, periods: u32` | `owner` (pays the fee) | `folder_rn` | 2, `LeasesDisabled` (28), `InvalidRenewal` (27), 4 |
-| `set_claim_fee` | `admin: Address, token: Address, amount: i128, treasury: Address` | `admin` (must be an admin) | `fee_set` | 2, 7, `InvalidAmount` (20) |
-| `set_price_tiers` | `admin: Address, tiers: PriceTiers` | `admin` (must be an admin) | — | 2, 7, `InvalidPriceTiers` (26) |
-| `set_lease_config` | `admin: Address, period_days: u32, grace_days: u32` | `admin` (must be an admin) | — | 2, 7 |
-| `withdraw` | `admin: Address, token: Address, to: Address, amount: i128` | `admin` (must be an admin) | `withdraw` | 2, 7, 20, `InsufficientBalance` (21) |
-| `register_template` | `admin: Address, template_id: u32, metadata_uri: String` | `admin` (must be an admin) | `tmpl_reg` | 2, 7, `InvalidTemplateID` (17), `InvalidMetadataURI` (14), `TemplateAlreadyExists` (15), `TemplateLimitReached` (18) |
-| `set_guardians` | `owner: Address, guardians: Vec<Address>, threshold: u32` | `owner` | — | 2, 4, `RecoveryInProgress` (34), `InvalidGuardians` (32) |
-| `initiate_recovery` | `guardian: Address, owner: Address, new_owner: Address` | `guardian` | `rec_init` | 2, `NotGuardian` (33), 4, 34, `FolderAlreadyClaimed` (16) |
-| `approve_recovery` | `guardian: Address, owner: Address` | `guardian` | `rec_appr` | 2, 33, `RecoveryNotFound` (35), `AlreadyApproved` (37) |
-| `execute_recovery` | `owner: Address` | none (anyone) | `rec_exec` | 2, 35, `RecoveryNotReady` (36), 4, 16 |
-| `cancel_recovery` | `owner: Address` | `owner` | `rec_cancel` | 2, 35 |
-| `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
-| `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` (also covers any royalty transfer) | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6, `PortfolioLimitReached` (39), `RecordLimitReached` (40), `InvalidRoyaltyShare` (41) |
-| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
+<!-- BEGIN GENERATED:functions -->
+<!-- END GENERATED:functions -->
 
 Notes:
 
@@ -198,12 +177,22 @@ Notes:
     again when it executes.
   - Only one recovery per owner can be pending. Recovery state is persistent and is deleted on
     execute or cancel.
-- Admin changes are timelocked: `queue_admin_change` schedules them, and any admin can run
+- **Admin changes and upgrades are timelocked.** There are no direct `add_admin`, `remove_admin`
+  or `upgrade` entry points. The admin set changes only through `queue_admin_change` followed by
   `execute_admin_change` once `ADMIN_TIMELOCK_LEDGERS` (~24h) have passed, or `cancel_admin_change`
-  before then. An admin may remove itself as long as another admin remains.
-- The fee for a name is `quote_claim(name)`: the first `set_price_tiers` tier whose
-  `max_label_len` covers the label, otherwise the `set_claim_fee` amount. `sponsored_claim` charges
-  the sponsor; `renew_folder` charges the owner one fee per period.
+  before then. An admin may remove itself as long as another admin remains. Upgrades are queued the
+  same way with `AdminOp::Upgrade(wasm_hash)` and wait `UPGRADE_TIMELOCK_LEDGERS` (~3 days); the
+  queued hash is emitted in `adm_q` so users and monitors can inspect the wasm before it goes live.
+  Upload the wasm before queueing the upgrade. See [docs/SECURITY.md](docs/SECURITY.md) and
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **Resolver semantics.** `resolve` and `reverse` only return an owner for names in the `Active`
+  lease state; names in grace, released, revoked or unknown states return `None`. Integrators that
+  need to tell those states apart should call `resolve_with_status`, which returns the owner,
+  the lease status and the expiry timestamp. `get_folder` and `get_identity` keep their existing
+  error semantics (`FolderExpired` for grace, `FolderNotFound` for released).
+- The fee for a name is `quote_claim(name)`. At most `MAX_PRICE_TIERS` (32) tiers may be
+  configured. `sponsored_claim` charges the sponsor; `renew_folder` charges the owner one fee per
+  period.
 - **Pricing is a quote plus a receipt.** `quote_claim` returns a `FeeQuote { token, treasury,
   amount }` snapshot; `pricing::collect_fee(env, payer, &quote)` performs the transfer and returns
   the amount actually charged. When `amount == 0` no transfer happens and the receipt is zero. A
@@ -211,83 +200,57 @@ Notes:
   agree. Callers put the receipt amount in the event (`folder_cl`, `folder_rn`, `claim_spon`) and
   never keep their own copy of the number.
 - `set_claim_fee` makes `claim_folder` transfer `amount` of the SAC `token` from the owner to
-  `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`; 0 disables the fee. Set `treasury` to the
-  contract's own address to collect fees into the contract-held treasury; the transfer is then a
+  `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`. Set `treasury` to the contract's own
+  address to collect fees into the contract-held treasury; the transfer is then a
   self-transfer and the balance is unchanged.
 - **Claim planning.** `check_claim` computes every fallible value (fee quote, lease expiry,
   release-on-expiry clean-up) and returns a `ClaimPlan`; `apply_claim` is infallible and only
   writes: it transfers `plan.fee`, writes the forward and reverse mappings together, writes
   `plan.expiry` when present, and emits `folder_cl` with `plan.fee`. A failed fee transfer leaves
   no mapping behind.
+- **Fee mode and truth table.** `get_fee_mode()` returns the effective `FeeMode`
+  (`Disabled`, `Flat` or `Tiered`) so UIs never have to infer it. `amount == 0` disables the fee
+  *globally*, including any configured price tiers: no claim, sponsored claim or renewal is
+  charged, and `quote_claim` returns `0` for every valid name. The `fee_set` event carries the
+  effective mode as its last field.
+
+  | Fee configured | `amount` | Tiers configured | `get_fee_mode()` | `quote_claim(name)` |
+  |---|---|---|---|---|
+  | no | — | no | `Disabled` | `0` |
+  | no | — | yes | `Disabled` | `0` |
+  | yes | `0` | no | `Disabled` | `0` |
+  | yes | `0` | yes | `Disabled` | `0` (tiers ignored) |
+  | yes | `> 0` | no | `Flat` | `amount` |
+  | yes | `> 0` | yes | `Tiered` | first tier whose `max_label_len` covers the label, otherwise `amount` |
+
+- **Lease configuration.** `set_lease_config` is timelocked like the other admin changes: it is
+  queued with `queue_admin_change` (`AdminOp::SetLeaseConfig`) and only takes effect once
+  `execute_admin_change` runs after `ADMIN_TIMELOCK_LEDGERS`. `period_days` must be within
+  `MIN_LEASE_PERIOD_DAYS..=MAX_LEASE_PERIOD_DAYS` and `grace_days` within
+  `MIN_GRACE_DAYS..=MAX_GRACE_DAYS` (`src/constants.rs`); out-of-range values fail with
+  `InvalidLeaseConfig` (38).
+- **Lease config changes are never retroactive.** The grace period in force when a name is claimed
+  or renewed is stored with that name (`FolderLease { expiry, grace_secs }`), and `lease_state`
+  reads the stored grace rather than the current config. Lowering or disabling leases therefore
+  cannot shorten the grace of names that are already expiring.
+- **Migration note.** Names claimed before this change have a `FolderExpiry` but no stored grace.
+  On first read they are treated as having the grace period that was configured at the time of the
+  upgrade (or `0` if leases were disabled); the next renewal writes the stored grace. No explicit
+  migration call is required.
 - `withdraw` moves contract-held tokens; each call is capped at `MAX_WITHDRAW_PER_CALL`
   (`src/constants.rs`) and amounts must be positive and not above the balance.
-
-### Reads
-
-| Function | Arguments | Returns | Errors |
-|---|---|---|---|
-| `get_admins` | — | `Vec<Address>` (empty before `initialize`) | — |
-| `get_admin_log` | `start: u32, limit: u32` | `Vec<AdminLogEntry { seq, actor, action, subject, ledger }>`: the last `ADMIN_LOG_SIZE` (50) admin actions (`init`, `add_admin`, `rm_admin`, `reg_tmpl`) in chronological order; `start` is the offset from the oldest retained entry | — |
-| `get_folder` | `folder_name: String` | owner `Address` | `FolderNotFound` (4) |
-| `get_identity` | `owner: Address` | Folder name `String` | `FolderNotFound` (4) |
-| `get_template` | `template_id: u32` | `Template { template_id, metadata_uri, creator }` | `InvalidTemplateID` (17), `TemplateNotFound` (6) |
-| `get_template_hash` | `template_id: u32` | `Option<BytesN<32>>` | — |
-| `list_templates` | — | `Vec<u32>` of registered IDs, in registration order | — |
-| `list_templates_page` | `start: u32, limit: u32` | Up to 25 `Template` records, indexed in registration order | — |
-| `get_claim_fee` | — | `Option<ClaimFee { token, amount, treasury }>` | — |
-| `get_price_tiers` | — | `PriceTiers { by_len: Vec<(u32, i128)> }` | — |
-| `claim_commitment` | `owner: Address, folder_name: String, salt: BytesN<32>` | `BytesN<32>` commitment for `commit_claim` | — |
-| `quote_claim` | `folder_name: String` | `i128` fee for one claim or lease period | `InvalidFolderName` (9) |
-| `get_lease_config` | — | `Option<LeaseConfig { period_secs, grace_secs }>` | — |
-| `get_folder_expiry` | `folder_name: String` | `Option<u64>` lease expiry timestamp | — |
-| `version` | — | `u32` contract version | — |
-| `treasury_balance` | `token: Address` | contract's `i128` balance of `token` | — |
-| `get_guardians` | `owner: Address` | `Option<GuardianConfig { guardians, threshold }>` | — |
-| `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_ledger }>` | — |
-| `get_user_template` | `owner: Address` | `Option<u32>` | — |
-| `get_min_update_interval` | — | `u32` ledgers between updates per owner (0 = no limit) | — |
-| `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at }` | `PortfolioNotFound` (5) |
-| `get_portfolio_history` | `owner: Address` | `Vec<CidEntry { cid, at }>`: the last 10 CIDs with ledger timestamps, oldest first (empty if never minted) | — |
-| `verify_portfolio` | `owner: Address` | `bool`: whether the owner has a portfolio | — |
-| `get_portfolio_by_folder` | `folder_name: String` | `PortfolioNFT` for the Folder's owner | `InvalidFolderName` (9), `FolderNotFound` (4), `PortfolioNotFound` (5) |
-| `verify_folder` | `folder_name: String` | `bool`: whether the Folder resolves to a portfolio | `InvalidFolderName` (9), `FolderNotFound` (4) |
+- **Protocol limits.** The security-relevant constants are exposed by `get_limits` so clients do
+  not hard-code them: `MIN_REVEAL_DELAY` (10 ledgers), `REVEAL_WINDOW` (~1 day),
+  `RECOVERY_DELAY` (~3 days), `MAX_GUARDIANS` (5), `MAX_PRICE_TIERS` (32), `MAX_CID_HISTORY`
+  (10 entries), `ADMIN_LOG_SIZE` (50 entries) and `MAX_BPS` (10 000). The values in
+  `src/constants.rs` are pinned to the tables in this README by a CI check.
 
 ### Error codes
 
 Codes are stable. New errors are appended and never renumbered.
 
-| Code | Error | Code | Error |
-|---|---|---|---|
-| 1 | `AlreadyInitialized` | 11 | `AdminNotFound` |
-| 2 | `NotInitialized` | 12 | `CannotRemoveLastAdmin` |
-| 3 | `FolderNameTaken` | 13 | `PortfolioAlreadyMinted` |
-| 4 | `FolderNotFound` | 14 | `InvalidMetadataURI` |
-| 5 | `PortfolioNotFound` | 15 | `TemplateAlreadyExists` |
-| 6 | `TemplateNotFound` | 16 | `FolderAlreadyClaimed` |
-| 7 | `Unauthorized` | 17 | `InvalidTemplateID` |
-| 8 | `InvalidCID` | 18 | `TemplateLimitReached` |
-| 9 | `InvalidFolderName` | 19 | `TooManyAdmins` |
-| 10 | `AdminAlreadyExists` | 20 | `InvalidAmount` |
-| 21 | `InsufficientBalance` | 22 | `AdminChangeNotFound` |
-| 23 | `AdminChangeNotReady` | 24 | `AdminChangeQueueFull` |
-| 25 | `FolderExpired` | 26 | `InvalidPriceTiers` |
-| 27 | `InvalidRenewal` | 28 | `LeasesDisabled` |
-| 29 | `CommitmentNotFound` | 30 | `CommitmentMismatch` |
-| 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
-| 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
-| 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
-| 37 | `AlreadyApproved` | 38 | `RevealWindowClosed` |
-| 39 | `PortfolioLimitReached` | 40 | `RecordLimitReached` |
-| 41 | `InvalidRoyaltyShare` | 42 | `AdminQuorumTooLow` |
-| 43 | `CidBadPrefix` | 44 | `FolderNameBadChars` |
-| 45 | `FolderNameBadHyphen` | 46 | `FolderNameTooLong` |
-| 47 | `FolderNameTooShort` | 48 | `FolderRevoked` |
-| 49 | `InvalidBatchSize` | 50 | `InvalidConfig` |
-| 51 | `InvalidGuardians` | 52 | `InvalidPrice` |
-| 53 | `InvalidReasonCode` | 54 | `InvalidRecordKey` |
-| 55 | `InvalidRecordValue` | 56 | `RecordNotFound` |
-| 57 | `RecoveryInProgress` | 58 | `TokenNotFound` |
-| 59 | `TreasuryNotSet` | | |
+<!-- BEGIN GENERATED:errors -->
+<!-- END GENERATED:errors -->
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
@@ -303,8 +266,9 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    limited window of recent ledgers.
 2. **Route.** `topics[0]` is a `Symbol` naming the event: `init`, `adm_add`, `adm_rm`,
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
-   `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `withdraw`, `rec_init`, `rec_appr`, `rec_exec`,
-   `rec_cancel`.
+   `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`, `rec_appr`,
+   `rec_exec`, `rec_cancel`. This list is kept in sync with [docs/EVENTS.md](docs/EVENTS.md) by a test that
+   fails on any emitted-but-undocumented or documented-but-unemitted topic.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
    `port_mint` is `[owner, template_id, ipfs_cid]`). Decode by position and ignore any trailing
    fields you don't know about: fields are only ever appended.
@@ -331,7 +295,7 @@ that changes `src/events.rs` must update it.
 | `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |
 | `src/events.rs`, `src/errors.rs`, `src/types.rs` | Events, error codes, stored types |
 | `src/test.rs`, `test_snapshots/` | Unit tests and tracked auth snapshots |
-| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `errors_json.py` |
+| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py` |
 | `templates/` | Template metadata JSON and its CID manifest |
 | `deployments/` | Deployment records per network |
 
@@ -380,8 +344,11 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 
 1. Pick an issue labelled `good first issue`, `medium` or `hard` and comment that you're taking it.
 2. Branch from `main` and run `make check` before you push. CI runs the same gates.
-3. If you change a public function, event or error, update this README and
+3. If you change a public function, event or error, update `docs/functions.meta.yaml`, run
+   `make readme` to regenerate the tables in this README, and update
    [docs/EVENTS.md](docs/EVENTS.md) in the same PR. Never renumber errors or reorder event fields.
+   Regenerate the interface snapshot (`scripts/interface_snapshot.py`) and the event schema
+   (`make events-schema`) when the exported interface or events change.
 4. Add a test for every behaviour change. Auth changes should update `test_snapshots/`
    with `make snapshots`; CI fails when the tracked snapshots are stale.
 

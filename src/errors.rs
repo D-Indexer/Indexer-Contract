@@ -110,36 +110,36 @@ pub enum ContractError {
     /// The admin change timelock has not elapsed.
     /// User message: That admin change is not ready yet.
     AdminChangeNotReady = 35,
+    /// The Folder has been revoked by an admin.
+    /// User message: That Folder has been revoked.
+    FolderRevoked = 36,
     /// The configured admin quorum is below the minimum allowed.
     /// User message: The admin quorum setting is too low.
-    AdminQuorumTooLow = 36,
+    AdminQuorumTooLow = 37,
     /// The caller has already approved this request.
     /// User message: You have already approved this request.
-    AlreadyApproved = 37,
+    AlreadyApproved = 38,
     /// The IPFS CID does not start with the expected prefix.
     /// User message: The portfolio content ID does not start with the expected prefix.
-    CidBadPrefix = 38,
+    CidBadPrefix = 39,
     /// The revealed value does not match the stored commitment.
     /// User message: The revealed value does not match what was committed.
-    CommitmentMismatch = 39,
+    CommitmentMismatch = 40,
     /// No commitment exists for the given key.
     /// User message: We could not find that commitment.
-    CommitmentNotFound = 40,
+    CommitmentNotFound = 41,
     /// The Folder name contains characters that are not allowed.
     /// User message: Folder names may only use a-z, 0-9 and hyphens.
-    FolderNameBadChars = 41,
+    FolderNameBadChars = 42,
     /// The Folder name contains a hyphen in a disallowed position.
     /// User message: Folder names cannot start or end with a hyphen.
-    FolderNameBadHyphen = 42,
+    FolderNameBadHyphen = 43,
     /// The Folder name exceeds the maximum length.
     /// User message: That Folder name is too long.
-    FolderNameTooLong = 43,
+    FolderNameTooLong = 44,
     /// The Folder name is shorter than the minimum length.
     /// User message: That Folder name is too short.
-    FolderNameTooShort = 44,
-    /// The Folder has been revoked.
-    /// User message: That Folder has been revoked.
-    FolderRevoked = 45,
+    FolderNameTooShort = 45,
     /// The requested batch size is outside the supported range.
     /// User message: That batch size is not valid.
     InvalidBatchSize = 46,
@@ -241,16 +241,16 @@ mod tests {
         ("AdminChangeQueueFull", 33),
         ("AdminChangeNotFound", 34),
         ("AdminChangeNotReady", 35),
-        ("AdminQuorumTooLow", 36),
-        ("AlreadyApproved", 37),
-        ("CidBadPrefix", 38),
-        ("CommitmentMismatch", 39),
-        ("CommitmentNotFound", 40),
-        ("FolderNameBadChars", 41),
-        ("FolderNameBadHyphen", 42),
-        ("FolderNameTooLong", 43),
-        ("FolderNameTooShort", 44),
-        ("FolderRevoked", 45),
+        ("FolderRevoked", 36),
+        ("AdminQuorumTooLow", 37),
+        ("AlreadyApproved", 38),
+        ("CidBadPrefix", 39),
+        ("CommitmentMismatch", 40),
+        ("CommitmentNotFound", 41),
+        ("FolderNameBadChars", 42),
+        ("FolderNameBadHyphen", 43),
+        ("FolderNameTooLong", 44),
+        ("FolderNameTooShort", 45),
         ("InvalidBatchSize", 46),
         ("InvalidConfig", 47),
         ("InvalidGuardians", 48),
@@ -311,6 +311,7 @@ mod tests {
                 "AdminChangeQueueFull" => ContractError::AdminChangeQueueFull,
                 "AdminChangeNotFound" => ContractError::AdminChangeNotFound,
                 "AdminChangeNotReady" => ContractError::AdminChangeNotReady,
+                "FolderRevoked" => ContractError::FolderRevoked,
                 "AdminQuorumTooLow" => ContractError::AdminQuorumTooLow,
                 "AlreadyApproved" => ContractError::AlreadyApproved,
                 "CidBadPrefix" => ContractError::CidBadPrefix,
@@ -320,7 +321,6 @@ mod tests {
                 "FolderNameBadHyphen" => ContractError::FolderNameBadHyphen,
                 "FolderNameTooLong" => ContractError::FolderNameTooLong,
                 "FolderNameTooShort" => ContractError::FolderNameTooShort,
-                "FolderRevoked" => ContractError::FolderRevoked,
                 "InvalidBatchSize" => ContractError::InvalidBatchSize,
                 "InvalidConfig" => ContractError::InvalidConfig,
                 "InvalidGuardians" => ContractError::InvalidGuardians,

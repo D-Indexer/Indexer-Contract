@@ -32,13 +32,16 @@ mod validation_core;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, Address, BytesN, ContractExecutable, Env, String, Vec};
+use soroban_sdk::{
+    contract, contractimpl, symbol_short, Address, BytesN, ContractExecutable, Env, String, Vec,
+};
 
+use crate::constants;
 use crate::errors::ContractError;
-use crate::types::AdminOp;
-use crate::types::ClaimFee;
-use crate::types::Template;
-use crate::types::{AdminOp, PortfolioNFT};
+use crate::types::{
+    AdminOp, AdminSubject, CidEntry, ClaimFee, LeaseConfig, Limits, PortfolioNFT, PriceTiers,
+    Revocation, Template,
+};
 
 #[contract]
 pub struct FolderContract;
@@ -82,25 +85,10 @@ impl FolderContract {
         storage::get_admins(&env)
     }
 
-    pub fn add_admin(
-        env: Env,
-        admin: Address,
-        new_admin: Address,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        access_control::add_admin(&env, &admin, &new_admin)
-    }
-
-    pub fn remove_admin(
-        env: Env,
-        admin: Address,
-        target: Address,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        access_control::remove_admin(&env, &admin, &target)
-    }
-
-    /// Queues an admin addition; executable after `ADMIN_TIMELOCK_LEDGERS`.
+    /// Queues an admin change (add/remove admin, or a wasm upgrade) for
+    /// execution after its timelock: `ADMIN_TIMELOCK_LEDGERS` for admin set
+    /// changes, `UPGRADE_TIMELOCK_LEDGERS` for upgrades. Emits `adm_q` with
+    /// the operation and, for upgrades, the proposed wasm hash.
     pub fn queue_admin_change(
         env: Env,
         admin: Address,
@@ -111,7 +99,8 @@ impl FolderContract {
         access_control::queue_admin_change(&env, &admin, op, &target)
     }
 
-    /// Executes a queued admin change once its ETA ledger has passed.
+    /// Executes a queued admin change once its ETA ledger has passed. This is
+    /// the only path that mutates the admin set or the contract code.
     pub fn execute_admin_change(env: Env, admin: Address, op_id: u32) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::execute_admin_change(&env, &admin, op_id)
@@ -190,8 +179,9 @@ impl FolderContract {
         economics::set_claim_fee(&env, &admin, &token, amount, &treasury)
     }
 
-    /// Replaces the length-based premium tiers (at most 5, sorted, validated).
-    /// Tiers only apply while a claim fee is configured.
+    /// Replaces the length-based premium tiers (at most `MAX_PRICE_TIERS`,
+    /// sorted, validated). Tiers only apply while a claim fee is configured;
+    /// labels longer than every tier pay the `ClaimFee` amount.
     pub fn set_price_tiers(
         env: Env,
         admin: Address,
@@ -201,11 +191,13 @@ impl FolderContract {
         pricing::set_price_tiers(&env, &admin, &tiers)
     }
 
+    /// Returns the current length-based premium tiers.
     pub fn get_price_tiers(env: Env) -> PriceTiers {
         storage::get_price_tiers(&env)
     }
 
     /// Fee charged to claim `folder_name` (or to renew it for one period).
+    /// Labels longer than every configured tier pay the `ClaimFee` amount.
     pub fn quote_claim(env: Env, folder_name: String) -> Result<i128, ContractError> {
         pricing::quote_claim(&env, &folder_name)
     }
@@ -214,6 +206,12 @@ impl FolderContract {
 
     /// Enables leases of `period_days` with a `grace_days` grace period for
     /// new claims. `period_days == 0` restores permanent mode (the default).
+    ///
+    /// Bounded: when leases are enabled, `period_days` must be at least
+    /// `MIN_LEASE_PERIOD_DAYS` and `grace_days` must lie within
+    /// `[MIN_GRACE_DAYS, MAX_GRACE_DAYS]`; otherwise `InvalidLeaseConfig`.
+    /// The change is queued behind the admin timelock and applied by
+    /// `execute_admin_change`, which emits `lease_set`.
     pub fn set_lease_config(
         env: Env,
         admin: Address,
@@ -222,12 +220,18 @@ impl FolderContract {
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::require_admin(&env, &admin)?;
+        if period_days > 0
+            && (period_days < constants::MIN_LEASE_PERIOD_DAYS
+                || grace_days < constants::MIN_GRACE_DAYS
+                || grace_days > constants::MAX_GRACE_DAYS)
+        {
+            return Err(ContractError::InvalidLeaseConfig);
+        }
         let config = (period_days > 0).then(|| LeaseConfig {
             period_secs: period_days as u64 * constants::SECONDS_PER_DAY,
             grace_secs: grace_days as u64 * constants::SECONDS_PER_DAY,
         });
-        storage::set_lease_config(&env, &config);
-        Ok(())
+        access_control::queue_lease_config(&env, &admin, &config)
     }
 
     pub fn get_lease_config(env: Env) -> Option<LeaseConfig> {
@@ -263,44 +267,9 @@ impl FolderContract {
         economics::withdraw(&env, &admin, &token, &to, amount)
     }
 
-    /// Replaces the length-based premium tiers (at most 5, sorted, validated).
-    /// Labels longer than every tier pay the `ClaimFee` amount.
-    pub fn set_price_tiers(
-        env: Env,
-        admin: Address,
-        tiers: PriceTiers,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        pricing::set_price_tiers(&env, &admin, &tiers)
-    }
-
-    pub fn get_price_tiers(env: Env) -> PriceTiers {
-        storage::get_price_tiers(&env)
-    }
-
-    /// Fee charged to claim `folder_name` (or to renew it for one period).
-    pub fn quote_claim(env: Env, folder_name: String) -> Result<i128, ContractError> {
-        pricing::quote_claim(&env, &folder_name)
-    }
-
     /// Returns this contract's balance of `token`.
     pub fn treasury_balance(env: Env, token: Address) -> i128 {
         economics::treasury_balance(&env, &token)
-    }
-
-    /// Replaces the contract code with `new_wasm_hash`. Admin only. Storage is
-    /// untouched: instance and persistent entries survive an upgrade.
-    pub fn upgrade(
-        env: Env,
-        admin: Address,
-        new_wasm_hash: BytesN<32>,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        access_control::require_admin(&env, &admin)?;
-        env.deployer()
-            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash.clone()));
-        events::contract_upgraded(&env, &admin, &new_wasm_hash);
-        Ok(())
     }
 
     /// Returns the contract version (`CONTRACT_VERSION`).
@@ -409,20 +378,30 @@ impl FolderContract {
         identity_map::get_identity(&env, &owner)
     }
 
+    // ── Recovery ──────────────────────────────────────────────────────────────
+
     // ── Cross-contract resolver interface ─────────────────────────────────────
 
-    /// Resolves a Folder name to its owner. Returns `None` for unknown names so
-    /// that consumer contracts can branch without decoding an error.
+    /// Resolves a Folder name to its owner. Returns `None` unless the name is
+    /// in `LeaseState::Active` (grace, released, revoked and unknown names all
+    /// resolve to `None`), matching `get_folder` semantics without errors.
     pub fn resolve(env: Env, folder_name: String) -> Option<Address> {
-        storage::get_folder_owner(&env, &folder_name)
+        identity_map::resolve(&env, &folder_name)
     }
 
-    /// Reverse lookup: returns the Folder name owned by `owner`, or `None`.
+    /// Reverse lookup: returns the Folder name owned by `owner`, or `None` if
+    /// the owner has no name in `LeaseState::Active`.
     pub fn reverse(env: Env, owner: Address) -> Option<String> {
-        storage::get_owner_folder(&env, &owner)
+        identity_map::reverse(&env, &owner)
     }
 
-    // ── Template Registry ─────────────────────────────────────────────────────
+    /// Like `resolve`, but reports the lease state and expiry so integrators
+    /// can distinguish active, grace, released, revoked and unknown names.
+    pub fn resolve_with_status(env: Env, folder_name: String) -> ResolveResult {
+        identity_map::resolve_with_status(&env, &folder_name)
+    }
+
+    // ── Templates ─────────────────────────────────────────────────────────────
 
     pub fn register_template(
         env: Env,
@@ -512,7 +491,7 @@ impl FolderContract {
         storage::get_template_usage(&env, template_id)
     }
 
-    // ── Portfolio NFT ─────────────────────────────────────────────────────────
+    // ── Portfolio ─────────────────────────────────────────────────────────────
 
     pub fn mint_portfolio(
         env: Env,
@@ -547,7 +526,8 @@ impl FolderContract {
     }
 
     /// Sets the minimum number of ledgers between portfolio updates per owner
-    /// (0 disables the limit, max `MAX_UPDATE_INTERVAL_LEDGERS`).
+    /// (0 disables the limit, max `MAX_UPDATE_INTERVAL_LEDGERS`). Emits
+    /// `upd_int [admin, ledgers]`.
     pub fn set_min_update_interval(
         env: Env,
         admin: Address,
@@ -555,6 +535,12 @@ impl FolderContract {
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         nft_mint::set_min_update_interval(&env, &admin, ledgers)
+    }
+
+    /// Returns the active fee mode (`0` = flat claim fee, `1` = length-based
+    /// premium tiers). Pure read: no state is written.
+    pub fn get_fee_mode(env: Env) -> u32 {
+        storage::get_fee_mode(&env)
     }
 
     pub fn get_min_update_interval(env: Env) -> u32 {
@@ -618,10 +604,15 @@ impl FolderContract {
             persistent_lifetime_threshold: constants::PERSISTENT_LIFETIME_THRESHOLD,
             instance_bump_amount: constants::INSTANCE_BUMP_AMOUNT,
             instance_lifetime_threshold: constants::INSTANCE_LIFETIME_THRESHOLD,
+            min_reveal_delay: constants::MIN_REVEAL_DELAY,
+            reveal_window: constants::REVEAL_WINDOW,
+            recovery_delay: constants::RECOVERY_DELAY,
+            max_guardians: constants::MAX_GUARDIANS,
+            max_cid_history: constants::MAX_CID_HISTORY,
         }
     }
 
-    // ── TTL maintenance ───────────────────────────────────────────────────────
+    // ── TTL ───────────────────────────────────────────────────────────────────
 
     /// Extends the TTL of all persistent keys belonging to `owner`. Callable
     /// without auth; does not modify any data. Returns the number of keys

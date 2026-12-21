@@ -40,11 +40,38 @@ fn decode_event(obj: &[(String, Value)]) -> Result<Event, String> {
         Some(Value::Object(fields)) => fields,
         _ => return Err("event missing `params` object".to_string()),
     };
-    let data = params
+    let mut data = params
         .iter()
         .map(|(_, value)| value.as_field())
         .collect::<Result<Vec<_>, _>>()?;
+    // `fee_set` gained a trailing `mode` field (see docs/EVENTS.md). Older
+    // recordings omit it; the replayer treats a missing mode as the default
+    // (non-lease) so historical logs still decode.
+    if topic == "fee_set" && data.len() == 2 {
+        data.push("0".to_string());
+    }
     Ok(Event { ledger, topic, data })
+}
+
+/// Topics emitted by the contract that the replayer understands. Kept in
+/// sync with `docs/EVENTS.md` and `events.schema.json`.
+pub const KNOWN_TOPICS: &[&str] = &[
+    "init",
+    "fee_set",
+    "lease_set",
+    "tiers_set",
+    "upd_int",
+    "guard_set",
+    "commit",
+    "claim",
+    "revoke",
+    "transfer",
+    "recover",
+];
+
+/// Returns `true` when `topic` is a topic the replayer knows how to replay.
+pub fn is_known_topic(topic: &str) -> bool {
+    KNOWN_TOPICS.contains(&topic)
 }
 
 fn get<'a>(obj: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
