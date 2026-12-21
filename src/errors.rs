@@ -110,4 +110,7 @@ pub enum ContractError {
     /// Folder leases are disabled.
     /// User message: Folder leases are not enabled.
     LeasesDisabled = 37,
+    /// The Folder has been revoked by an admin.
+    /// User message: That Folder has been revoked.
+    FolderRevoked = 36,
 }

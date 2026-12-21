@@ -1,4 +1,4 @@
-use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, String};
+use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
 
 use crate::access_control::{require_admin, require_owner};
 use crate::constants::{MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW};
@@ -6,11 +6,12 @@ use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
 use crate::storage;
-use crate::types::{ClaimCommitment, Revocation};
+use crate::types::{ClaimCommitment, FolderLease, Revocation};
 use crate::validation;
 
 /// Lease state of a Folder name that has an owner.
-enum LeaseState {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LeaseState {
     /// Permanent, or leased and not yet expired.
     Active,
     /// Expired but inside the grace period: only the owner can renew.
@@ -19,7 +20,7 @@ enum LeaseState {
     Released,
 }
 
-fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
+pub fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
     let Some(expiry) = storage::get_folder_expiry(env, folder_name) else {
         return LeaseState::Active;
     };
@@ -27,12 +28,92 @@ fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
     if now < expiry {
         return LeaseState::Active;
     }
-    // Leases granted before leases were disabled keep expiring, with no grace.
-    let grace = storage::get_lease_config(env).map_or(0, |c| c.grace_secs);
+    // The grace period is snapshotted per name at claim/renewal time so that
+    // later config changes are never retroactive. Legacy `FolderExpiry` entries
+    // written before the snapshot existed fall back to the current config.
+    let grace = storage::get_folder_lease(env, folder_name)
+        .map(|lease| lease.grace_secs)
+        .or_else(|| storage::get_lease_config(env).map(|c| c.grace_secs))
+        .unwrap_or(0);
     if now < expiry.saturating_add(grace) {
         LeaseState::Grace
     } else {
         LeaseState::Released
+    }
+}
+
+/// Single lease- and revocation-aware resolver for name-based reads.
+///
+/// Maps the lease state to the public error contract:
+/// - active -> `Ok(owner)`
+/// - grace -> `Err(FolderExpired)`
+/// - released -> `Err(FolderNotFound)`
+/// - revoked -> `Err(FolderRevoked)`
+pub fn active_owner(env: &Env, folder_name: &String) -> Result<Address, ContractError> {
+    if storage::get_revocation(env, folder_name).is_some() {
+        return Err(ContractError::FolderRevoked);
+    }
+    let owner = storage::get_folder_owner(env, folder_name).ok_or(ContractError::FolderNotFound)?;
+    match lease_state(env, folder_name) {
+        LeaseState::Active => Ok(owner),
+        LeaseState::Grace => Err(ContractError::FolderExpired),
+        LeaseState::Released => Err(ContractError::FolderNotFound),
+    }
+}
+
+/// Status of a folder name as seen by integrators: the lease state when the
+/// name has an owner, `Revoked` when it is reserved by an admin, and `Unknown`
+/// when nobody owns it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResolveStatus {
+    Active,
+    Grace,
+    Released,
+    Revoked,
+    Unknown,
+}
+
+/// Result of `resolve_with_status`: the current owner (only for `Active`
+/// names) together with the state and, for leased names, the lease expiry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolveResult {
+    pub owner: Option<Address>,
+    pub status: ResolveStatus,
+    pub expiry: Option<u64>,
+}
+
+/// Resolves `folder_name` to its owner only when the lease is `Active`, and
+/// reports the state and expiry so integrators can tell the cases apart.
+pub fn resolve_with_status(env: &Env, folder_name: &String) -> ResolveResult {
+    let expiry = storage::get_folder_expiry(env, folder_name);
+    if storage::get_revocation(env, folder_name).is_some() {
+        return ResolveResult {
+            owner: None,
+            status: ResolveStatus::Revoked,
+            expiry: None,
+        };
+    }
+    let Some(owner) = storage::get_folder_owner(env, folder_name) else {
+        return ResolveResult {
+            owner: None,
+            status: ResolveStatus::Unknown,
+            expiry: None,
+        };
+    };
+    let status = match lease_state(env, folder_name) {
+        LeaseState::Active => ResolveStatus::Active,
+        LeaseState::Grace => ResolveStatus::Grace,
+        LeaseState::Released => ResolveStatus::Released,
+    };
+    let owner = if status == ResolveStatus::Active {
+        Some(owner)
+    } else {
+        None
+    };
+    ResolveResult {
+        owner,
+        status,
+        expiry,
     }
 }
 
@@ -213,6 +294,14 @@ pub(crate) fn apply_claim(
             .checked_add(lease.period_secs)
             .ok_or(ContractError::InvalidRenewal)?;
         storage::set_folder_expiry(env, folder_name, expiry);
+        storage::set_folder_lease(
+            env,
+            folder_name,
+            &FolderLease {
+                expiry,
+                grace_secs: lease.grace_secs,
+            },
+        );
     }
     events::folder_claimed(env, owner, folder_name, fee_paid);
 }
@@ -247,26 +336,28 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
         .ok_or(ContractError::InvalidRenewal)?;
     pricing::charge(env, owner, fee);
     storage::set_folder_expiry(env, &folder_name, new_expiry);
+    // Persist the grace snapshot so a later config change cannot shorten the
+    // grace period of this name.
+    storage::set_folder_lease(
+        env,
+        &folder_name,
+        &FolderLease {
+            expiry: new_expiry,
+            grace_secs: lease.grace_secs,
+        },
+    );
     events::folder_renewed(env, owner, &folder_name, new_expiry);
     Ok(new_expiry)
 }
 
 pub fn get_folder(env: &Env, folder_name: &String) -> Result<Address, ContractError> {
-    let owner = storage::get_folder_owner(env, folder_name).ok_or(ContractError::FolderNotFound)?;
-    match lease_state(env, folder_name) {
-        LeaseState::Active => Ok(owner),
-        LeaseState::Grace => Err(ContractError::FolderExpired),
-        LeaseState::Released => Err(ContractError::FolderNotFound),
-    }
+    active_owner(env, folder_name)
 }
 
 pub fn get_identity(env: &Env, owner: &Address) -> Result<String, ContractError> {
     let folder_name = storage::get_owner_folder(env, owner).ok_or(ContractError::FolderNotFound)?;
-    match lease_state(env, &folder_name) {
-        LeaseState::Active => Ok(folder_name),
-        LeaseState::Grace => Err(ContractError::FolderExpired),
-        LeaseState::Released => Err(ContractError::FolderNotFound),
-    }
+    active_owner(env, &folder_name)?;
+    Ok(folder_name)
 }
 
 #[allow(dead_code)] // entry point dropped in a merge, see lib.rs

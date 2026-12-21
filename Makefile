@@ -1,4 +1,4 @@
-.PHONY: errors-json errors-lock sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
+.PHONY: errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
 
 STELLAR_CLI_VERSION ?= 28.1.0
 WASM_OUT_DIR := target/stellar
@@ -16,9 +16,11 @@ help:
 	@echo "  build-optimized Build optimized WASM with Stellar CLI -> $(OPTIMIZED_WASM)"
 	@echo "  wasm-hash     Print the sha256 (on-chain wasm hash) of the optimized WASM"
 	@echo "  verify-deployment Verify a deployment's source commit and wasm hash (NETWORK=testnet)"
-	@echo "  script-check  Validate scripts and errors.json drift"
+	@echo "  script-check  Validate scripts, errors.json and README table drift"
 	@echo "  errors-json   Regenerate errors.json from src/errors.rs"
 	@echo "  errors-lock   Verify errors.lock.json is append-only and matches errors.json"
+	@echo "  readme        Regenerate the README function and error tables"
+	@echo "  readme-check  Fail when the README tables are stale"
 	@echo "  sdk-compat    SDK upgrade compatibility report vs origin/main"
 	@echo "  sdk-guard     Fail if cargo metadata resolves more than one soroban-sdk version"
 	@echo "  lockfile-check Fail if Cargo.lock is out of date with the workspace manifests"
@@ -64,7 +66,6 @@ build-optimized:
 # Dedicated build path for the JS binding crate (wasm32-unknown-unknown).
 build-js:
 	cargo build -p folder-validation-js --target wasm32-unknown-unknown --locked
-=======
 
 # Kept for backwards compatibility with older docs.
 optimize-wasm: build-optimized
@@ -80,12 +81,19 @@ script-check:
 	./scripts/test_smoke_guard.sh
 	python3 scripts/test_errors_json.py
 	python3 scripts/errors_json.py --check
+	python3 scripts/gen_readme_tables.py --check
 
 errors-json:
 	python3 scripts/errors_json.py
 
 errors-lock:
 	python3 scripts/errors_json.py --lock --check
+
+readme:
+	python3 scripts/gen_readme_tables.py
+
+readme-check:
+	python3 scripts/gen_readme_tables.py --check
 
 sdk-compat:
 	./scripts/sdk-compat.sh
