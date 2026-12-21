@@ -56,6 +56,32 @@ pub struct LeaseConfig {
     pub grace_secs: u64,
 }
 
+/// Effective pricing mode for `claim_folder`, exposed to UIs via
+/// `get_fee_mode()` and included in the `fee_set` event.
+///
+/// - `Disabled`: no fee is charged for any name (e.g. `amount == 0`).
+/// - `Flat`: every name is charged `ClaimFee::amount`.
+/// - `Tiered`: the price is looked up in `PriceTiers` by name length,
+///   falling back to `ClaimFee::amount` when no tier matches.
+#[contracttype]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeeMode {
+    Disabled,
+    Flat,
+    Tiered,
+}
+
+/// Lease snapshot stored per name at claim or renewal time.
+///
+/// `grace_secs` is captured from the `LeaseConfig` in force at that moment so
+/// that later config changes are never retroactive for existing names.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderLease {
+    pub expiry: u64,
+    pub grace_secs: u64,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateSubmission {
@@ -117,6 +143,8 @@ pub enum DataKey {
     PriceTiers,
     LeaseConfig,
     FolderExpiry(String),
+    // identity_map: folder_name -> FolderLease (expiry + grace snapshot)
+    FolderLease(String),
     // admin timelock
     PendingAdminChanges,
     NextAdminChangeId,

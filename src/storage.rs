@@ -6,8 +6,8 @@ use crate::constants::{
 };
 use crate::errors::ContractError;
 use crate::types::{
-    AdminChange, ClaimFee, DataKey, FeeConfig, LeaseConfig, PortfolioNFT, PriceTiers, Template,
-    TemplateSubmission,
+    AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT, PriceTiers,
+    Template, TemplateSubmission,
 };
 
 // ── Initialization ────────────────────────────────────────────────────────────
@@ -743,6 +743,40 @@ pub fn set_folder_expiry(env: &Env, folder_name: &String, expiry: u64) {
     extend_persistent(env, &key);
 }
 
+// ── Per-name lease records ─────────────────────────────────────────────────
+
+/// Reads the lease record for `folder_name`.
+///
+/// Names claimed before the per-name grace period was introduced only have a
+/// legacy `FolderExpiry` entry. For those, the grace period is treated as `0`
+/// (the conservative choice: a legacy name never gains grace it was not
+/// granted at claim time, and a later config change cannot retroactively
+/// shorten or extend it). The legacy entry is left in place so that the
+/// migration is idempotent and read-only.
+pub fn get_folder_lease(env: &Env, folder_name: &String) -> Option<FolderLease> {
+    let key = DataKey::FolderLease(folder_name.clone());
+    if let Some(lease) = env.storage().persistent().get::<_, FolderLease>(&key) {
+        extend_persistent(env, &key);
+        return Some(lease);
+    }
+
+    // Migration fallback: legacy `FolderExpiry` with no stored grace.
+    let expiry = get_folder_expiry(env, folder_name)?;
+    Some(FolderLease {
+        expiry,
+        grace_secs: 0,
+    })
+}
+
+/// Stores the lease record for `folder_name`. The grace period is captured at
+/// claim or renewal time so that later `set_lease_config` changes are never
+/// retroactive.
+pub fn set_folder_lease(env: &Env, folder_name: &String, lease: &FolderLease) {
+    let key = DataKey::FolderLease(folder_name.clone());
+    env.storage().persistent().set(&key, lease);
+    extend_persistent(env, &key);
+}
+
 pub fn remove_folder(env: &Env, folder_name: &String, owner: &Address) {
     env.storage()
         .persistent()
@@ -753,4 +787,7 @@ pub fn remove_folder(env: &Env, folder_name: &String, owner: &Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::FolderExpiry(folder_name.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::FolderLease(folder_name.clone()));
 }

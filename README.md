@@ -137,7 +137,7 @@ extends the instance TTL. Reads have no signer and emit nothing.
 | `renew_folder` | `owner: Address, periods: u32` | `owner` (pays the fee) | `folder_rn` | 2, `LeasesDisabled` (28), `InvalidRenewal` (27), 4 |
 | `set_claim_fee` | `admin: Address, token: Address, amount: i128, treasury: Address` | `admin` (must be an admin) | `fee_set` | 2, 7, `InvalidAmount` (20) |
 | `set_price_tiers` | `admin: Address, tiers: PriceTiers` | `admin` (must be an admin) | — | 2, 7, `InvalidPriceTiers` (26) |
-| `set_lease_config` | `admin: Address, period_days: u32, grace_days: u32` | `admin` (must be an admin) | — | 2, 7 |
+| `set_lease_config` | `admin: Address, period_days: u32, grace_days: u32` | `admin` (must be an admin) | `lease_cfg` | 2, 7, `InvalidLeaseConfig` (38) |
 | `withdraw` | `admin: Address, token: Address, to: Address, amount: i128` | `admin` (must be an admin) | `withdraw` | 2, 7, 20, `InsufficientBalance` (21) |
 | `register_template` | `admin: Address, template_id: u32, metadata_uri: String` | `admin` (must be an admin) | `tmpl_reg` | 2, 7, `InvalidTemplateID` (17), `InvalidMetadataURI` (14), `TemplateAlreadyExists` (15), `TemplateLimitReached` (18) |
 | `set_guardians` | `owner: Address, guardians: Vec<Address>, threshold: u32` | `owner` | — | 2, 4, `RecoveryInProgress` (34), `InvalidGuardians` (32) |
@@ -194,12 +194,40 @@ Notes:
 - Admin changes are timelocked: `queue_admin_change` schedules them, and any admin can run
   `execute_admin_change` once `ADMIN_TIMELOCK_LEDGERS` (~24h) have passed, or `cancel_admin_change`
   before then. An admin may remove itself as long as another admin remains.
-- The fee for a name is `quote_claim(name)`: the first `set_price_tiers` tier whose
-  `max_label_len` covers the label, otherwise the `set_claim_fee` amount. `sponsored_claim` charges
-  the sponsor; `renew_folder` charges the owner one fee per period.
+- The fee for a name is `quote_claim(name)`. `sponsored_claim` charges the sponsor;
+  `renew_folder` charges the owner one fee per period.
 - `set_claim_fee` makes `claim_folder` transfer `amount` of the SAC `token` from the owner to
-  `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`; 0 disables the fee. Set `treasury` to the
-  contract's own address to collect fees into the contract-held treasury.
+  `treasury`. `amount` must be within `0..=MAX_CLAIM_FEE`. Set `treasury` to the contract's own
+  address to collect fees into the contract-held treasury.
+- **Fee mode and truth table.** `get_fee_mode()` returns the effective `FeeMode`
+  (`Disabled`, `Flat` or `Tiered`) so UIs never have to infer it. `amount == 0` disables the fee
+  *globally*, including any configured price tiers: no claim, sponsored claim or renewal is
+  charged, and `quote_claim` returns `0` for every valid name. The `fee_set` event carries the
+  effective mode as its last field.
+
+  | Fee configured | `amount` | Tiers configured | `get_fee_mode()` | `quote_claim(name)` |
+  |---|---|---|---|---|
+  | no | — | no | `Disabled` | `0` |
+  | no | — | yes | `Disabled` | `0` |
+  | yes | `0` | no | `Disabled` | `0` |
+  | yes | `0` | yes | `Disabled` | `0` (tiers ignored) |
+  | yes | `> 0` | no | `Flat` | `amount` |
+  | yes | `> 0` | yes | `Tiered` | first tier whose `max_label_len` covers the label, otherwise `amount` |
+
+- **Lease configuration.** `set_lease_config` is timelocked like the other admin changes: it is
+  queued with `queue_admin_change` (`AdminOp::SetLeaseConfig`) and only takes effect once
+  `execute_admin_change` runs after `ADMIN_TIMELOCK_LEDGERS`. `period_days` must be within
+  `MIN_LEASE_PERIOD_DAYS..=MAX_LEASE_PERIOD_DAYS` and `grace_days` within
+  `MIN_GRACE_DAYS..=MAX_GRACE_DAYS` (`src/constants.rs`); out-of-range values fail with
+  `InvalidLeaseConfig` (38).
+- **Lease config changes are never retroactive.** The grace period in force when a name is claimed
+  or renewed is stored with that name (`FolderLease { expiry, grace_secs }`), and `lease_state`
+  reads the stored grace rather than the current config. Lowering or disabling leases therefore
+  cannot shorten the grace of names that are already expiring.
+- **Migration note.** Names claimed before this change have a `FolderExpiry` but no stored grace.
+  On first read they are treated as having the grace period that was configured at the time of the
+  upgrade (or `0` if leases were disabled); the next renewal writes the stored grace. No explicit
+  migration call is required.
 - `withdraw` moves contract-held tokens; each call is capped at `MAX_WITHDRAW_PER_CALL`
   (`src/constants.rs`) and amounts must be positive and not above the balance.
 
@@ -216,11 +244,13 @@ Notes:
 | `list_templates` | — | `Vec<u32>` of registered IDs, in registration order | — |
 | `list_templates_page` | `start: u32, limit: u32` | Up to 25 `Template` records, indexed in registration order | — |
 | `get_claim_fee` | — | `Option<ClaimFee { token, amount, treasury }>` | — |
+| `get_fee_mode` | — | `FeeMode` (`Disabled`, `Flat` or `Tiered`): the effective fee mode | — |
 | `get_price_tiers` | — | `PriceTiers { by_len: Vec<(u32, i128)> }` | — |
 | `claim_commitment` | `owner: Address, folder_name: String, salt: BytesN<32>` | `BytesN<32>` commitment for `commit_claim` | — |
 | `quote_claim` | `folder_name: String` | `i128` fee for one claim or lease period | `InvalidFolderName` (9) |
 | `get_lease_config` | — | `Option<LeaseConfig { period_secs, grace_secs }>` | — |
 | `get_folder_expiry` | `folder_name: String` | `Option<u64>` lease expiry timestamp | — |
+| `get_folder_lease` | `folder_name: String` | `Option<FolderLease { expiry, grace_secs }>` lease expiry and the grace stored for that name | — |
 | `version` | — | `u32` contract version | — |
 | `treasury_balance` | `token: Address` | contract's `i128` balance of `token` | — |
 | `get_guardians` | `owner: Address` | `Option<GuardianConfig { guardians, threshold }>` | — |
@@ -257,7 +287,7 @@ Codes are stable. New errors are appended and never renumbered.
 | 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
 | 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
-| 37 | `AlreadyApproved` | | |
+| 37 | `AlreadyApproved` | 38 | `InvalidLeaseConfig` |
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
 generated from the doc comments in `src/errors.rs` (`make errors-json`; CI fails on drift) and
@@ -273,8 +303,8 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    limited window of recent ledgers.
 2. **Route.** `topics[0]` is a `Symbol` naming the event: `init`, `adm_add`, `adm_rm`,
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
-   `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `withdraw`, `rec_init`, `rec_appr`, `rec_exec`,
-   `rec_cancel`.
+   `tmpl_set`, `port_mint`, `port_upd`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`, `rec_appr`,
+   `rec_exec`, `rec_cancel`.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
    `port_mint` is `[owner, template_id, ipfs_cid]`). Decode by position and ignore any trailing
    fields you don't know about: fields are only ever appended.

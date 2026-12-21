@@ -134,6 +134,100 @@
           "type": "Address"
         }
       ]
+    },
+    {
+      "topic": "lease_set",
+      "struct": "LeaseConfigSet",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "Address"
+        },
+        {
+          "name": "period_secs",
+          "type": "u64"
+        },
+        {
+          "name": "grace_secs",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "topic": "tiers_set",
+      "struct": "PriceTiersSet",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "Address"
+        },
+        {
+          "name": "tiers",
+          "type": "Vec<u64>"
+        }
+      ]
+    },
+    {
+      "topic": "upd_int",
+      "struct": "MinUpdateIntervalSet",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "Address"
+        },
+        {
+          "name": "ledgers",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "topic": "guard_set",
+      "struct": "GuardiansSet",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "guardians",
+          "type": "Vec<Address>"
+        },
+        {
+          "name": "threshold",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "topic": "commit",
+      "struct": "CommitmentCommitted",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        }
+      ]
+    },
+    {
+      "topic": "mode",
+      "struct": "ModeChanged",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "Address"
+        },
+        {
+          "name": "mode",
+          "type": "u32"
+        }
+      ]
     }
   ]
 }

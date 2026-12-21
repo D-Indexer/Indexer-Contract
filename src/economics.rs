@@ -4,6 +4,7 @@ use crate::access_control::require_admin;
 use crate::constants::{MAX_CLAIM_FEE, MAX_WITHDRAW_PER_CALL};
 use crate::errors::ContractError;
 use crate::events;
+use crate::pricing;
 use crate::storage;
 use crate::types::ClaimFee;
 
@@ -24,7 +25,8 @@ pub fn set_claim_fee(
         treasury: treasury.clone(),
     };
     storage::set_claim_fee(env, &fee);
-    events::claim_fee_set(env, admin, &fee);
+    let mode = pricing::fee_mode_for(env, &fee);
+    events::claim_fee_set(env, admin, &fee, mode);
     Ok(())
 }
 
