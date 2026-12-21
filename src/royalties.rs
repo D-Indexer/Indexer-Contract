@@ -1,12 +1,41 @@
 use soroban_sdk::{token, Address, Env};
 
-use crate::access_control::require_admin;
+use crate::access_control::{require_admin, require_not_blocked};
 use crate::constants::MAX_BPS;
 use crate::errors::ContractError;
 use crate::events;
 use crate::storage;
 use crate::types::TemplatePrice;
 use crate::validation;
+
+/// Returns the royalties accrued to `designer` for `token` but not yet claimed.
+pub fn get_royalty_balance(env: &Env, designer: &Address, token: &Address) -> i128 {
+    storage::get_royalty_balance(env, designer, token)
+}
+
+/// Claims the royalties accrued to `designer` for `token`.
+///
+/// Requires `designer` auth. Transfers exactly the accrued balance to the
+/// designer, zeroes the balance, decrements the contract's liabilities for
+/// `token`, and emits `roy_claim`. Returns the amount transferred; repeated
+/// claims return `0` and perform no transfer.
+pub fn claim_royalties(
+    env: &Env,
+    designer: &Address,
+    token: &Address,
+) -> Result<i128, ContractError> {
+    designer.require_auth();
+    let amount = storage::get_royalty_balance(env, designer, token);
+    if amount <= 0 {
+        return Ok(0);
+    }
+    storage::set_royalty_balance(env, designer, token, 0);
+    storage::decrement_liabilities(env, token, amount)?;
+    let client = token::TokenClient::new(env, token);
+    client.transfer(&env.current_contract_address(), designer, &amount);
+    events::roy_claim(env, designer, token, amount);
+    Ok(amount)
+}
 
 /// Splits `amount` into `(designer_share, treasury_share)`. The designer gets
 /// `amount * bps / 10_000` rounded down; the rounding remainder goes to the
@@ -63,6 +92,14 @@ pub fn remove_template_price(
 
 /// Charges `owner` for switching to `template_id`. Free templates and
 /// re-selecting the owner's current template cost nothing.
+///
+/// The full `price.amount` is collected from `owner` into the contract in a
+/// single transfer. The designer's share is accrued as a claimable balance
+/// (`RoyaltyBalance(designer, token)`) and recorded in `Liabilities(token)`;
+/// the designer pulls it later via [`claim_royalties`]. The treasury share is
+/// transferred directly to the treasury, so the user's transaction never
+/// depends on the designer's token account state (trustline, authorisation,
+/// clawback freeze, or contract-account behaviour).
 pub fn charge_on_switch(env: &Env, owner: &Address, template_id: u32) -> Result<(), ContractError> {
     if storage::get_user_template(env, owner) == Some(template_id) {
         return Ok(());
@@ -76,11 +113,23 @@ pub fn charge_on_switch(env: &Env, owner: &Address, template_id: u32) -> Result<
         split(price.amount, price.designer_bps).ok_or(ContractError::InvalidRoyaltyShare)?;
 
     let client = token::TokenClient::new(env, &price.token);
+    if price.amount > 0 {
+        client.transfer(owner, &env.current_contract_address(), &price.amount);
+    }
     if designer_share > 0 {
-        client.transfer(owner, &price.designer, &designer_share);
+        // Policy: a blocked designer is never paid. Their share is skipped
+        // (it stays with the owner) rather than transferred or escrowed.
+        if require_not_blocked(env, &[&price.designer]).is_ok() {
+            let accrued = storage::get_royalty_balance(env, &price.designer, &price.token);
+            let new_balance = accrued
+                .checked_add(designer_share)
+                .ok_or(ContractError::InvalidRoyaltyShare)?;
+            storage::set_royalty_balance(env, &price.designer, &price.token, new_balance);
+            storage::increment_liabilities(env, &price.token, designer_share)?;
+        }
     }
     if treasury_share > 0 {
-        client.transfer(owner, &treasury, &treasury_share);
+        client.transfer(&env.current_contract_address(), &treasury, &treasury_share);
     }
     Ok(())
 }

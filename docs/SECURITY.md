@@ -30,8 +30,36 @@ Tests assert the exact signer for every write and check that writes fail when no
   template.
 - Template IDs are non-zero and registered once.
 
+## Blocklist policy
+
+`block_address` marks an address as blocked. Every entry point that accepts an address in a
+privileged role calls `access_control::require_not_blocked(env, &[...])`, which returns
+`Error::AddressBlocked` if any listed address is blocked. The policy is:
+
+| Role | Entry points | Blocked address | Rationale |
+|---|---|---|---|
+| Sponsor / claimer | `claim_folder`, `claim_and_mint`, `commit_claim` | Refused | A blocked address must not acquire a new Folder name or reserve one through a pending commit. |
+| Guardian | `initiate_recovery`, `approve_recovery` | Refused | A blocked address must not be able to drive or veto recovery of someone else's identity. |
+| Recovery target (`new_owner`) | `initiate_recovery`, `approve_recovery`, `execute_recovery` | Refused (re-checked at execute) | Blocking must stop an abusive address from receiving a recovered Folder, even if it was blocked after the recovery started. |
+| Designer | `submit_template` | Refused | A blocked address must not publish templates into the shared registry. |
+| Payment address | `set_payment_address` | Refused | Payments must not be routed to a blocked address. |
+| Royalty recipient | royalty payout | Ignored (skipped) | Royalties owed to a blocked address are not paid out; the payout is skipped rather than reverting unrelated mints. |
+| Template owner / usage | `set_user_template`, `mint_portfolio`, `update_portfolio` | Refused | A blocked owner cannot switch templates or mint/update a portfolio. |
+
 ## Known risks
 
+- **Recovery cancellation by a compromised owner key.** `cancel_recovery` requires only the
+  owner signature, so a key thief could cancel every guardian-initiated recovery. The contract
+  therefore allows a supermajority of guardians (see `docs/adr/` and the recovery constants) to
+  override a cancellation: once enough guardians approve, the owner key can no longer cancel the
+  recovery, and the recovery executes after the delay. A minority of malicious guardians still
+  cannot take over an identity while the owner is honest, because the owner can cancel any
+  recovery that has not reached the override threshold.
+- **Revocation cleanup.** `revoke_folder` removes the owner's name mappings, portfolio token
+  ownership (`port_burn`), pending claim commits, guardian configuration, in-flight recovery
+  (cancelled with an event), text records, payment address and template usage counters, and
+  emits a single `folder_rv` audit event listing what was removed. After revocation no getter
+  returns data for the revoked owner or name except `get_revocation`.
 - **Initialization front-running.** `initialize` is a separate transaction from deploy.
   `scripts/deploy.sh` checks `get_admins() == [admin]` afterwards and fails loudly if not; in that
   case, discard the contract. A constructor-based fix is tracked in [#138](https://github.com/D-Indexer/Indexer-Contract/issues/138).
@@ -46,6 +74,9 @@ Tests assert the exact signer for every write and check that writes fail when no
   by `execute_admin_change` once the upgrade timelock has elapsed. The wasm must be uploaded
   before queueing; the hash is emitted in `adm_q` so monitors and users can fetch and verify the
   wasm before it goes live. A queued upgrade can be cancelled with `cancel_admin_change`.
+- **Time bases.** Delays are split between wall-clock seconds and ledger counts; see
+  [ADR 0001](adr/0001-time-bases.md) for the classification and the migration plan for
+  pending recoveries and admin changes.
 
 ## Operations
 

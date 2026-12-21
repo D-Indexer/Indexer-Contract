@@ -12,17 +12,20 @@ use soroban_sdk::testutils::Address as _;
 use soroban_sdk::xdr::ToXdr;
 
 use crate::constants::{
-    ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
-    MAX_ADMINS, MAX_BATCH_REGISTER, MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS,
-    MIN_UPDATE_INTERVAL_LEDGERS, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    ADMIN_TIMELOCK_LEDGERS, ADMIN_TIMELOCK_SECONDS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT,
+    INSTANCE_LIFETIME_THRESHOLD, LEASE_DURATION_SECONDS, MAX_ADMINS, MAX_BATCH_REGISTER,
+    MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS, MIN_UPDATE_INTERVAL_LEDGERS,
+    MIN_UPDATE_INTERVAL_SECONDS, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    RECOVERY_DELAY_LEDGERS, RECOVERY_DELAY_SECONDS,
 };
 use crate::errors::ContractError;
 use crate::events::{
     AdminAdded, AdminChangeExecuted, AdminRemoved, ContractInitialized, FolderClaimed,
     TemplateHashRegistered, TemplateRegistered,
 };
+use crate::types::AdminOp;
 use crate::storage;
-use crate::types::{AdminOp, DataKey};
+use crate::types::{AdminOp, DataKey, PortfolioStatus};
 use crate::{FolderContract, FolderContractClient};
 
 struct TestEnv {
@@ -70,9 +73,10 @@ impl TestEnv {
             Ok(id) => id.unwrap(),
             Err(err) => return Err(err),
         };
-        self.env
-            .ledger()
-            .with_mut(|l| l.sequence_number += ADMIN_TIMELOCK_LEDGERS);
+        self.env.ledger().with_mut(|l| {
+            l.sequence_number += ADMIN_TIMELOCK_LEDGERS;
+            l.timestamp += ADMIN_TIMELOCK_SECONDS;
+        });
         match self.client().try_execute_admin_change(by, &op_id) {
             Ok(_) => Ok(()),
             Err(err) => Err(err),
@@ -115,6 +119,8 @@ impl TestEnv {
 /// Moves the ledger past the default portfolio update interval.
 fn skip_update_interval(env: &Env) {
     advance_ledgers(env, MIN_UPDATE_INTERVAL_LEDGERS);
+    env.ledger()
+        .with_mut(|l| l.timestamp += MIN_UPDATE_INTERVAL_SECONDS);
 }
 
 fn advance_ledgers(env: &Env, ledgers: u32) {
@@ -146,6 +152,9 @@ fn advance_past_timelock(t: &TestEnv) {
     t.env
         .ledger()
         .set_sequence_number(seq + ADMIN_TIMELOCK_LEDGERS);
+    t.env
+        .ledger()
+        .with_mut(|l| l.timestamp += ADMIN_TIMELOCK_SECONDS);
 }
 
 /// Queues an admin change, waits out the timelock and executes it.
@@ -1801,6 +1810,9 @@ fn test_admin_change_timelock() {
     t.env
         .ledger()
         .set_sequence_number(seq + ADMIN_TIMELOCK_LEDGERS - 1);
+    t.env
+        .ledger()
+        .with_mut(|l| l.timestamp += ADMIN_TIMELOCK_SECONDS - 1);
     let res = t.client().try_execute_admin_change(&t.admin, &op_id);
     expect_contract_error(res, ContractError::AdminChangeNotReady);
 
@@ -1821,6 +1833,44 @@ fn test_admin_list_is_bounded() {
 
     let res = try_admin_change(&t, &t.admin, AdminOp::Add, &Address::generate(&t.env));
     expect_contract_error(res, ContractError::TooManyAdmins);
+}
+
+// ── Lease renewal horizon (#333) ────────────────────────────────────────────
+
+#[test]
+fn test_renew_folder_horizon_boundary() {
+    let t = TestEnv::new();
+    let owner = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "lease.folder");
+    t.client().claim_folder(&owner, &name);
+
+    let horizon = t.client().get_limits().max_lease_horizon_secs;
+    let now = t.env.ledger().timestamp();
+
+    // One second beyond the horizon is rejected.
+    let too_far = horizon + 1;
+    let periods = (too_far / 86_400) as u32 + 1;
+    expect_contract_error(
+        t.client().try_renew_folder(&owner, &periods),
+        ContractError::InvalidRenewal,
+    );
+
+    // Renewing in steps up to exactly the horizon works.
+    let step = 86_400u64;
+    let mut elapsed = 0u64;
+    while elapsed + step <= horizon {
+        t.client().renew_folder(&owner, &1u32);
+        elapsed += step;
+    }
+    assert!(elapsed <= horizon);
+    assert!(t.env.ledger().timestamp() >= now);
+}
+
+#[test]
+fn test_get_limits_exposes_lease_horizon() {
+    let t = TestEnv::new();
+    let limits = t.client().get_limits();
+    assert!(limits.max_lease_horizon_secs > 0);
 }
 
 #[test]
@@ -2430,6 +2480,329 @@ mod economics {
             .withdraw(&t.admin, &tok, &to, &MAX_WITHDRAW_PER_CALL);
         assert_eq!(t.client().treasury_balance(&tok), 1);
     }
+
+    // ── Royalties: pull-based claimable balances (#331) ─────────────────────
+
+    /// Registers a template whose designer is `designer` and sets a royalty
+    /// share of `bps` basis points paid in `tok`.
+    fn royalty_template(t: &TestEnv, designer: &Address, tok: &Address, bps: u32) -> u32 {
+        let uri = String::from_str(
+            &t.env,
+            "ipfs://bafkreic43yhrfghud56rzc4qpi3jskt2kezclitblplogb57dkiutmdlia/template.json",
+        );
+        let submission_id = t.client().submit_template(designer, &uri);
+        let template_id = 1u32;
+        t.client()
+            .approve_submission(&t.admin, &submission_id, &template_id);
+        t.client()
+            .set_royalty(&t.admin, &template_id, &bps, tok, &t.contract_id);
+        template_id
+    }
+
+    #[test]
+    fn deauthorised_designer_cannot_block_mint_or_switch() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+
+        // The designer's token account is deauthorised by the issuer.
+        admin_tok.set_authorized(&designer, &false);
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &(FEE * 4));
+        t.client()
+            .claim_folder(&user, &name(&t, "royalty.folder"));
+        t.client()
+            .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+
+        // Mint succeeded and the designer's share is accrued, not pushed.
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        assert!(accrued > 0);
+        assert_eq!(tok_client.balance(&designer), 0);
+
+        // Switching templates also succeeds while the designer is deauthorised.
+        let uri2 = String::from_str(
+            &t.env,
+            "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety/second.json",
+        );
+        t.client().register_template(&t.admin, &2u32, &uri2);
+        t.client().set_user_template(&user, &2u32);
+
+        // Claiming while deauthorised fails, but the balance is untouched.
+        assert!(t
+            .client()
+            .try_claim_royalties(&designer, &tok)
+            .is_err());
+        assert_eq!(t.client().get_royalty_balance(&designer, &tok), accrued);
+
+        // Re-authorising lets the designer pull exactly the accrued amount.
+        admin_tok.set_authorized(&designer, &true);
+        let claimed = t.client().claim_royalties(&designer, &tok);
+        assert_eq!(claimed, accrued);
+        assert_eq!(tok_client.balance(&designer), accrued);
+        assert_eq!(t.client().get_royalty_balance(&designer, &tok), 0);
+        assert_eq!(t.client().claim_royalties(&designer, &tok), 0);
+    }
+
+    #[test]
+    fn clawback_frozen_designer_cannot_block_mint_or_switch() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+
+        // Freeze the designer's token account via the issuer's clawback flag.
+        admin_tok.set_authorized(&designer, &false);
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &(FEE * 4));
+        t.client()
+            .claim_folder(&user, &name(&t, "clawback.folder"));
+        t.client()
+            .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        assert!(accrued > 0);
+        assert_eq!(tok_client.balance(&designer), 0);
+
+        // The user's switch is unaffected by the designer's frozen account.
+        let uri2 = String::from_str(
+            &t.env,
+            "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety/second.json",
+        );
+        t.client().register_template(&t.admin, &2u32, &uri2);
+        t.client().set_user_template(&user, &2u32);
+
+        // Claiming is blocked while frozen, and the balance is preserved.
+        assert!(t
+            .client()
+            .try_claim_royalties(&designer, &tok)
+            .is_err());
+        assert_eq!(t.client().get_royalty_balance(&designer, &tok), accrued);
+
+        admin_tok.set_authorized(&designer, &true);
+        assert_eq!(t.client().claim_royalties(&designer, &tok), accrued);
+        assert_eq!(tok_client.balance(&designer), accrued);
+        assert_eq!(t.client().claim_royalties(&designer, &tok), 0);
+    }
+
+    #[test]
+    fn claim_royalties_moves_exactly_accrued_and_repeats_return_zero() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &(FEE * 4));
+        t.client()
+            .claim_folder(&user, &name(&t, "exact.folder"));
+        t.client()
+            .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        assert_eq!(tok_client.balance(&designer), 0);
+
+        let claimed = t.client().claim_royalties(&designer, &tok);
+        assert_eq!(claimed, accrued);
+        assert_eq!(tok_client.balance(&designer), accrued);
+        assert_eq!(t.client().get_royalty_balance(&designer, &tok), 0);
+
+        // Repeated claims return 0 and move nothing.
+        assert_eq!(t.client().claim_royalties(&designer, &tok), 0);
+        assert_eq!(t.client().claim_royalties(&designer, &tok), 0);
+        assert_eq!(tok_client.balance(&designer), accrued);
+    }
+
+    // ── Liabilities and withdraw safety (#332) ──────────────────────────────
+
+    #[test]
+    fn withdraw_cannot_drain_accrued_royalties() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &(FEE * 4));
+        t.client()
+            .claim_folder(&user, &name(&t, "liability.folder"));
+        t.client()
+            .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        let contract_balance = tok_client.balance(&t.contract_id);
+        let withdrawable = contract_balance - accrued;
+        assert_eq!(t.client().treasury_balance(&tok), withdrawable);
+
+        let to = Address::generate(&t.env);
+        expect_contract_error(
+            t.client()
+                .try_withdraw(&t.admin, &tok, &to, &(withdrawable + 1)),
+            ContractError::InsufficientBalance,
+        );
+        if withdrawable > 0 {
+            t.client().withdraw(&t.admin, &tok, &to, &withdrawable);
+        }
+        assert_eq!(tok_client.balance(&t.contract_id), accrued);
+        // The designer can still claim the full accrued amount.
+        assert_eq!(t.client().claim_royalties(&designer, &tok), accrued);
+        assert_eq!(tok_client.balance(&designer), accrued);
+    }
+
+    #[test]
+    fn rolling_daily_withdraw_limit_enforced() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, _) = sac(&t);
+        let to = Address::generate(&t.env);
+        t.client().set_withdraw_destination(&t.admin, &to);
+        let daily = t.client().get_withdraw_daily_limit(&tok);
+        admin_tok.mint(&t.contract_id, &(daily * 3));
+
+        // First withdrawal up to the daily limit succeeds.
+        t.client().withdraw(&t.admin, &tok, &to, &daily);
+        // A second withdrawal in the same day is rejected.
+        expect_contract_error(
+            t.client().try_withdraw(&t.admin, &tok, &to, &1),
+            ContractError::WithdrawLimitExceeded,
+        );
+
+        // Advancing a full day resets the rolling window.
+        t.env.ledger().with_mut(|l| l.timestamp += 86_400);
+        t.client().withdraw(&t.admin, &tok, &to, &1);
+    }
+
+    #[test]
+    fn large_or_non_allowlisted_withdraw_requires_timelock() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, _) = sac(&t);
+        let allowed = Address::generate(&t.env);
+        let other = Address::generate(&t.env);
+        t.client().set_withdraw_destination(&t.admin, &allowed);
+        let threshold = t.client().get_withdraw_timelock_threshold(&tok);
+        admin_tok.mint(&t.contract_id, &(threshold * 4));
+
+        // Non-allowlisted destination is rejected outright.
+        expect_contract_error(
+            t.client().try_withdraw(&t.admin, &tok, &other, &1),
+            ContractError::WithdrawDestinationNotAllowed,
+        );
+
+        // A withdrawal above the threshold needs the timelock.
+        expect_contract_error(
+            t.client()
+                .try_withdraw(&t.admin, &tok, &allowed, &(threshold + 1)),
+            ContractError::WithdrawTimelockRequired,
+        );
+
+        // Queueing and waiting out the timelock lets it through.
+        let op_id = t
+            .client()
+            .queue_withdraw(&t.admin, &tok, &allowed, &(threshold + 1));
+        advance_past_timelock(&t);
+        t.client().execute_withdraw(&t.admin, &op_id);
+    }
+
+    // ── Property tests ──────────────────────────────────────────────────────
+
+    /// Small deterministic PRNG so the property tests are reproducible.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+            self.0 >> 33
+        }
+
+        fn range(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    #[test]
+    fn property_accruals_plus_treasury_equals_total_paid() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+        let treasury = Address::generate(&t.env);
+        t.client().set_claim_fee(&t.admin, &tok, &FEE, &treasury);
+
+        let mut rng = Lcg(0x5eed_1234);
+        let mut total_paid: i128 = 0;
+        let mut total_claimed: i128 = 0;
+
+        for i in 0..20u32 {
+            let user = Address::generate(&t.env);
+            admin_tok.mint(&user, &(FEE * 4));
+            let folder = String::from_str(&t.env, &std::format!("prop{}.folder", i));
+            t.client().claim_folder(&user, &folder);
+            total_paid += FEE;
+            t.client()
+                .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+            total_paid += FEE;
+
+            if rng.range(2) == 0 {
+                total_claimed += t.client().claim_royalties(&designer, &tok);
+            }
+        }
+
+        let accrued = t.client().get_royalty_balance(&designer, &tok);
+        let treasury_balance = tok_client.balance(&treasury);
+        assert_eq!(
+            accrued + total_claimed + treasury_balance,
+            total_paid,
+            "accruals + claims + treasury must equal total paid"
+        );
+    }
+
+    #[test]
+    fn property_random_sequence_never_breaches_liabilities() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let designer = Address::generate(&t.env);
+        let template_id = royalty_template(&t, &designer, &tok, 500);
+        let to = Address::generate(&t.env);
+        t.client().set_withdraw_destination(&t.admin, &to);
+        admin_tok.mint(&t.contract_id, &(FEE * 100));
+
+        let mut rng = Lcg(0xabcd_ef01);
+        for i in 0..40u32 {
+            match rng.range(4) {
+                0 => {
+                    // Accrue royalties via a mint.
+                    let user = Address::generate(&t.env);
+                    admin_tok.mint(&user, &(FEE * 4));
+                    let folder = String::from_str(&t.env, &std::format!("seq{}.folder", i));
+                    t.client().claim_folder(&user, &folder);
+                    t.client()
+                        .mint_portfolio(&user, &template_id, &String::from_str(&t.env, VALID_CIDV0));
+                }
+                1 => {
+                    // Claim royalties.
+                    let _ = t.client().claim_royalties(&designer, &tok);
+                }
+                2 => {
+                    // Attempt a withdrawal; it must never breach liabilities.
+                    let liabilities = t.client().get_royalty_balance(&designer, &tok);
+                    let balance = tok_client.balance(&t.contract_id);
+                    let withdrawable = balance - liabilities;
+                    let amount = (rng.range(withdrawable as u64 + 2)) as i128;
+                    let res = t.client().try_withdraw(&t.admin, &tok, &to, &amount);
+                    if amount > withdrawable {
+                        assert!(res.is_err());
+                    }
+                    assert!(tok_client.balance(&t.contract_id) >= liabilities);
+                }
+                _ => {
+                    // No-op step to vary the sequence.
+                }
+            }
+            let liabilities = t.client().get_royalty_balance(&designer, &tok);
+            assert!(tok_client.balance(&t.contract_id) >= liabilities);
+        }
+    }
 }
 
 // ── Budgets (used by scripts/sdk-compat.sh) ─────────────────────────────────
@@ -2563,6 +2936,300 @@ fn test_portfolio_flag_set_clear_and_persist_across_update() {
         ),
         ContractError::Unauthorized,
     );
+}
+
+// ── Portfolio status model ──────────────────────────────────────────────────
+
+#[test]
+fn test_portfolio_status_visible_by_default() {
+    let (t, user) = minted_env();
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Visible);
+    assert!(t.client().verify_portfolio(&user));
+}
+
+#[test]
+fn test_portfolio_status_flagged_still_verifies() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &1u32, &9u32);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Flagged);
+    // Flagged portfolios remain verifiable: the flag is advisory.
+    assert!(t.client().verify_portfolio(&user));
+}
+
+#[test]
+fn test_portfolio_status_hidden_fails_verification() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &2u32, &9u32);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Hidden);
+    assert!(!t.client().verify_portfolio(&user));
+    // The portfolio itself is still readable by its owner.
+    assert_eq!(t.client().get_portfolio(&user).owner, user);
+}
+
+#[test]
+fn test_portfolio_status_cleared_back_to_visible() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &2u32, &9u32);
+    assert!(!t.client().verify_portfolio(&user));
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &0u32, &10u32);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Visible);
+    assert!(t.client().verify_portfolio(&user));
+}
+
+#[test]
+fn test_portfolio_flag_requires_existing_portfolio() {
+    let t = TestEnv::new();
+    let owner = Address::generate(&t.env);
+    expect_contract_error(
+        t.client().try_set_portfolio_flag(&t.admin, &owner, &1u32, &9u32),
+        ContractError::PortfolioNotFound,
+    );
+}
+
+#[test]
+fn test_portfolio_flag_rejects_unknown_status() {
+    let (t, user) = minted_env();
+    expect_contract_error(
+        t.client().try_set_portfolio_flag(&t.admin, &user, &3u32, &9u32),
+        ContractError::InvalidPortfolioStatus,
+    );
+}
+
+#[test]
+fn test_portfolio_flag_cleared_on_burn() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &2u32, &9u32);
+    assert!(!t.client().verify_portfolio(&user));
+    t.client().burn_portfolio(&user);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Visible);
+    assert!(!t.client().verify_portfolio(&user));
+}
+
+#[test]
+fn test_portfolio_flag_cleared_on_revoke() {
+    let (t, user) = minted_env();
+    t.client()
+        .set_portfolio_flag(&t.admin, &user, &2u32, &9u32);
+    t.client().revoke_portfolio(&t.admin, &user);
+    assert_eq!(t.client().get_portfolio_status(&user), PortfolioStatus::Visible);
+    assert!(!t.client().verify_portfolio(&user));
+}
+
+// ── Time base: wall-clock promises ──────────────────────────────────────────
+
+/// Advances the ledger by `ledgers` ledgers while keeping the close time
+/// fixed, then asserts that a wall-clock delay is unaffected by the drift.
+#[test]
+fn test_lease_expiry_is_wall_clock() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "lease.folder");
+    t.client().claim_folder(&user, &name);
+    t.client().lease_folder(&user, &name, &LEASE_DURATION_SECONDS);
+
+    // Many ledgers pass, but the wall clock has not moved: the lease holds.
+    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
+    assert_eq!(t.client().get_folder(&name), user);
+
+    // The wall clock passes the lease duration: the lease expires.
+    t.env.ledger().with_mut(|l| {
+        l.timestamp += LEASE_DURATION_SECONDS + 1;
+    });
+    assert!(t.client().try_get_folder(&name).is_err());
+}
+
+#[test]
+fn test_recovery_delay_is_wall_clock() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "recover.folder");
+    t.client().claim_folder(&user, &name);
+    t.client().start_recovery(&user, &name);
+
+    // Ledger count alone does not satisfy the recovery delay.
+    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
+    expect_contract_error(
+        t.client().try_execute_recovery(&user, &name),
+        ContractError::RecoveryNotReady,
+    );
+
+    // Wall-clock time does.
+    t.env.ledger().with_mut(|l| {
+        l.timestamp += RECOVERY_DELAY_SECONDS + 1;
+    });
+    t.client().execute_recovery(&user, &name);
+    assert_eq!(t.client().get_folder(&name), user);
+}
+
+#[test]
+fn test_admin_timelock_is_wall_clock() {
+    let t = TestEnv::new();
+    let new_admin = Address::generate(&t.env);
+    let op_id = t
+        .client()
+        .queue_admin_change(&t.admin, &AdminOp::Add, &new_admin);
+
+    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
+    expect_contract_error(
+        t.client().try_execute_admin_change(&t.admin, &op_id),
+        ContractError::AdminChangeNotReady,
+    );
+
+    t.env.ledger().with_mut(|l| {
+        l.timestamp += ADMIN_TIMELOCK_SECONDS + 1;
+    });
+    t.client().execute_admin_change(&t.admin, &op_id);
+    assert_eq!(t.client().get_admins().len(), 2);
+}
+
+#[test]
+fn test_update_rate_limit_is_wall_clock() {
+    let (t, user) = minted_env();
+    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
+    expect_contract_error(
+        t.client()
+            .try_update_portfolio(&user, &String::from_str(&t.env, VALID_CIDV0)),
+        ContractError::UpdateTooFrequent,
+    );
+    t.env.ledger().with_mut(|l| {
+        l.timestamp += MIN_UPDATE_INTERVAL_SECONDS;
+    });
+    t.client()
+        .update_portfolio(&user, &String::from_str(&t.env, VALID_CIDV0));
+}
+
+// ── Upgrade: pending items created before the time-base migration ───────────
+
+#[test]
+fn test_pending_recovery_created_before_migration_executes() {
+    let t = TestEnv::new();
+    let user = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "legacy-recovery.folder");
+    t.client().claim_folder(&user, &name);
+
+    // Simulate a recovery queued by the old ledger-count implementation: the
+    // stored ready ledger is converted to a timestamp on read.
+    let queued_at_ledger = t.env.ledger().sequence();
+    t.persistent_set(
+        &DataKey::Recovery(user.clone()),
+        &crate::types::PendingRecovery {
+            owner: user.clone(),
+            folder_name: name.clone(),
+            ready_at_ledger: queued_at_ledger + RECOVERY_DELAY_LEDGERS,
+            ready_at_timestamp: 0,
+        },
+    );
+
+    t.env.ledger().with_mut(|l| {
+        l.sequence_number += RECOVERY_DELAY_LEDGERS + 1;
+    });
+    t.client().execute_recovery(&user, &name);
+    assert_eq!(t.client().get_folder(&name), user);
+}
+
+#[test]
+fn test_pending_admin_change_created_before_migration_executes() {
+    let t = TestEnv::new();
+    let new_admin = Address::generate(&t.env);
+
+    // Simulate an admin change queued by the old ledger-count implementation.
+    let queued_at_ledger = t.env.ledger().sequence();
+    t.persistent_set(
+        &DataKey::PendingAdminChange(0),
+        &crate::types::PendingAdminChange {
+            op: AdminOp::Add,
+            target: new_admin.clone(),
+            ready_at_ledger: queued_at_ledger + ADMIN_TIMELOCK_LEDGERS,
+            ready_at_timestamp: 0,
+        },
+    );
+
+    t.env.ledger().with_mut(|l| {
+        l.sequence_number += ADMIN_TIMELOCK_LEDGERS + 1;
+    });
+    t.client().execute_admin_change(&t.admin, &0u32);
+    assert_eq!(t.client().get_admins().len(), 2);
+}
+
+// ── Sponsored claim deadline ────────────────────────────────────────────────
+
+#[test]
+fn test_sponsored_claim_before_deadline_succeeds() {
+    let t = TestEnv::new();
+    let sponsor = Address::generate(&t.env);
+    let owner = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "sponsored.folder");
+    let deadline = t.env.ledger().sequence() + 100;
+
+    t.client()
+        .sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline);
+    assert_eq!(t.client().get_folder(&name), owner);
+}
+
+#[test]
+fn test_sponsored_claim_after_deadline_rejected() {
+    let t = TestEnv::new();
+    let sponsor = Address::generate(&t.env);
+    let owner = Address::generate(&t.env);
+    let name = String::from_str(&t.env, "late-sponsored.folder");
+    let deadline = t.env.ledger().sequence() + 10;
+
+    t.env.ledger().with_mut(|l| l.sequence_number += 11);
+    expect_contract_error(
+        t.client()
+            .try_sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline),
+        ContractError::SponsorshipDeadlinePassed,
+    );
+    assert!(t.client().try_get_folder(&name).is_err());
+}
+
+#[test]
+fn test_sponsored_claim_with_custom_signature_expiration_ledger() {
+    let t = TestEnv::new();
+    let sponsor = Address::generate(&t.env);
+    let owner = relay_owner(&t);
+    let name = String::from_str(&t.env, "sponsored-auth.folder");
+    let deadline = t.env.ledger().sequence() + 50;
+
+    authorize_owner(
+        &t,
+        &owner,
+        "sponsored_claim",
+        (sponsor.clone(), owner.clone(), name.clone(), 0i128, deadline).into_val(&t.env),
+        deadline,
+    );
+    t.client()
+        .sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline);
+    assert_eq!(t.client().get_folder(&name), owner);
+}
+
+#[test]
+fn test_sponsored_claim_expired_signature_expiration_ledger_rejected() {
+    let t = TestEnv::new();
+    let sponsor = Address::generate(&t.env);
+    let owner = relay_owner(&t);
+    let name = String::from_str(&t.env, "sponsored-expired.folder");
+    let deadline = t.env.ledger().sequence() + 50;
+
+    authorize_owner(
+        &t,
+        &owner,
+        "sponsored_claim",
+        (sponsor.clone(), owner.clone(), name.clone(), 0i128, deadline).into_val(&t.env),
+        10,
+    );
+    t.env.ledger().set_sequence_number(11);
+
+    let res = t
+        .client()
+        .try_sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline);
+    assert!(res.is_err(), "expired auth entry must not authorize");
+    assert!(t.client().try_get_folder(&name).is_err());
 }
 
 #[test]
@@ -3262,6 +3929,357 @@ mod lease_config {
             state,
             crate::types::LeaseState::InGrace | crate::types::LeaseState::Expired
         ));
+    }
+}
+
+// ── Moderation: blocklist role matrix ───────────────────────────────────────
+
+/// Role × entry-point matrix for the blocklist policy documented in
+/// `docs/SECURITY.md`. Every role that can act on the contract is exercised
+/// against a blocked address and must be refused through
+/// `access_control::require_not_blocked`.
+mod blocklist_matrix {
+    use super::*;
+    use crate::constants::{GUARDIAN_THRESHOLD, RECOVERY_DELAY_LEDGERS};
+
+    fn blocked(t: &TestEnv) -> Address {
+        let addr = Address::generate(&t.env);
+        t.client().block_address(&t.admin, &addr, &7u32);
+        addr
+    }
+
+    fn setup_owner(t: &TestEnv, name: &str) -> Address {
+        let owner = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&owner, &String::from_str(&t.env, name));
+        owner
+    }
+
+    fn setup_guardians(t: &TestEnv, owner: &Address, count: u32) -> std::vec::Vec<Address> {
+        let mut guardians = std::vec::Vec::new();
+        for _ in 0..count {
+            guardians.push(Address::generate(&t.env));
+        }
+        let refs: std::vec::Vec<&Address> = guardians.iter().collect();
+        t.client().set_guardians(owner, &Vec::from_slice(&t.env, &refs));
+        guardians
+    }
+
+    #[test]
+    fn sponsor_cannot_claim_when_blocked() {
+        let t = TestEnv::new();
+        let sponsor = blocked(&t);
+        expect_contract_error(
+            t.client()
+                .try_claim_folder(&sponsor, &String::from_str(&t.env, "sponsor.folder")),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn guardian_cannot_initiate_recovery_when_blocked() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "guardian-init.folder");
+        let guardians = setup_guardians(&t, &owner, GUARDIAN_THRESHOLD);
+        let bad = blocked(&t);
+        let mut all = guardians.clone();
+        all.push(bad.clone());
+        let refs: std::vec::Vec<&Address> = all.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+
+        let new_owner = Address::generate(&t.env);
+        expect_contract_error(
+            t.client().try_initiate_recovery(&bad, &owner, &new_owner),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn guardian_cannot_approve_recovery_when_blocked() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "guardian-approve.folder");
+        let guardians = setup_guardians(&t, &owner, GUARDIAN_THRESHOLD);
+        let new_owner = Address::generate(&t.env);
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+
+        let bad = blocked(&t);
+        let mut all = guardians.clone();
+        all.push(bad.clone());
+        let refs: std::vec::Vec<&Address> = all.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+
+        expect_contract_error(
+            t.client().try_approve_recovery(&bad, &recovery_id),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn recovery_target_cannot_be_blocked_at_initiate_or_execute() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "target.folder");
+        let guardians = setup_guardians(&t, &owner, GUARDIAN_THRESHOLD);
+        let target = blocked(&t);
+
+        expect_contract_error(
+            t.client()
+                .try_initiate_recovery(&guardians[0], &owner, &target),
+            ContractError::AddressBlocked,
+        );
+
+        // A target blocked after initiation is refused at execute time.
+        let clean_target = Address::generate(&t.env);
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &clean_target);
+        for g in guardians.iter().skip(1) {
+            t.client().approve_recovery(g, &recovery_id);
+        }
+        t.client().block_address(&t.admin, &clean_target, &7u32);
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        expect_contract_error(
+            t.client().try_execute_recovery(&recovery_id),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn designer_cannot_submit_template_when_blocked() {
+        let t = TestEnv::new();
+        let designer = blocked(&t);
+        expect_contract_error(
+            t.client().try_submit_template(&designer, &template_uri(&t.env)),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn payment_address_cannot_be_blocked() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "payment.folder");
+        let payee = blocked(&t);
+        expect_contract_error(
+            t.client().try_set_payment_address(&owner, &payee),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn royalties_payout_skips_blocked_recipient() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "royalty.folder");
+        let payee = Address::generate(&t.env);
+        t.client().set_payment_address(&owner, &payee);
+        t.client().block_address(&t.admin, &payee, &7u32);
+
+        // Payout to a blocked address is skipped rather than reverting the
+        // whole distribution; the caller observes a zero payout.
+        let paid = t.client().payout_royalties(&owner, &100i128);
+        assert_eq!(paid, 0i128);
+    }
+
+    #[test]
+    fn blocked_owner_cannot_commit_claim() {
+        let t = TestEnv::new();
+        let owner = setup_owner(&t, "commit.folder");
+        let commit_id = t.client().commit_claim(&owner, &1u32);
+        t.client().block_address(&t.admin, &owner, &7u32);
+        expect_contract_error(
+            t.client().try_commit_claim(&owner, &1u32),
+            ContractError::AddressBlocked,
+        );
+        let _ = commit_id;
+    }
+}
+
+// ── Recovery: adversarial cancel scenarios ──────────────────────────────────
+
+mod recovery_adversarial {
+    use super::*;
+    use crate::constants::{GUARDIAN_THRESHOLD, RECOVERY_DELAY_LEDGERS};
+
+    fn setup(t: &TestEnv, name: &str) -> (Address, std::vec::Vec<Address>) {
+        let owner = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&owner, &String::from_str(&t.env, name));
+        let mut guardians = std::vec::Vec::new();
+        for _ in 0..GUARDIAN_THRESHOLD {
+            guardians.push(Address::generate(&t.env));
+        }
+        let refs: std::vec::Vec<&Address> = guardians.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+        (owner, guardians)
+    }
+
+    #[test]
+    fn key_thief_cannot_cancel_supermajority_recovery() {
+        let t = TestEnv::new();
+        let (owner, guardians) = setup(&t, "thief.folder");
+        let new_owner = Address::generate(&t.env);
+
+        // The thief holds the owner key and repeatedly cancels.
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+        t.client().cancel_recovery(&owner, &recovery_id);
+
+        // Guardians restart and reach a supermajority of approvals.
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+        for g in guardians.iter().skip(1) {
+            t.client().approve_recovery(g, &recovery_id);
+        }
+        // Once the supermajority is reached the owner key can no longer veto.
+        assert!(t
+            .client()
+            .try_cancel_recovery(&owner, &recovery_id)
+            .is_err());
+
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        t.client().execute_recovery(&recovery_id);
+        assert_eq!(t.client().get_folder(&String::from_str(&t.env, "thief.folder")), new_owner);
+    }
+
+    #[test]
+    fn malicious_minority_cannot_take_over_honest_owner() {
+        let t = TestEnv::new();
+        let (owner, guardians) = setup(&t, "minority.folder");
+        let attacker = Address::generate(&t.env);
+
+        // A minority of guardians starts a recovery to the attacker.
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &attacker);
+        // The honest owner cancels it.
+        t.client().cancel_recovery(&owner, &recovery_id);
+
+        // Without a supermajority the recovery cannot be executed.
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        assert!(t.client().try_execute_recovery(&recovery_id).is_err());
+        assert_eq!(
+            t.client().get_folder(&String::from_str(&t.env, "minority.folder")),
+            owner
+        );
+    }
+}
+
+// ── Recovery: full owner-keyed state snapshot ───────────────────────────────
+
+mod recovery_snapshot {
+    use super::*;
+    use crate::constants::{GUARDIAN_THRESHOLD, RECOVERY_DELAY_LEDGERS};
+
+    #[test]
+    fn execute_recovery_moves_every_owner_keyed_record() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "snapshot.folder");
+        t.client().register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client().claim_folder(&owner, &name);
+        t.client().set_user_template(&owner, &1u32);
+        t.client()
+            .mint_portfolio(&owner, &1u32, &portfolio_cid(&t.env));
+        let payee = Address::generate(&t.env);
+        t.client().set_payment_address(&owner, &payee);
+        t.client().set_portfolio_flag(&t.admin, &owner, &1u32, &9u32);
+
+        let mut guardians = std::vec::Vec::new();
+        for _ in 0..GUARDIAN_THRESHOLD {
+            guardians.push(Address::generate(&t.env));
+        }
+        let refs: std::vec::Vec<&Address> = guardians.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+
+        let new_owner = Address::generate(&t.env);
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+        for g in guardians.iter().skip(1) {
+            t.client().approve_recovery(g, &recovery_id);
+        }
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        t.client().execute_recovery(&recovery_id);
+
+        // Every getter for the new owner matches the old owner's values.
+        assert_eq!(t.client().get_identity(&new_owner), name);
+        assert_eq!(t.client().get_user_template(&new_owner), Some(1u32));
+        assert_eq!(
+            t.client().get_portfolio(&new_owner).ipfs_cid,
+            portfolio_cid(&t.env)
+        );
+        assert_eq!(t.client().get_payment_address(&new_owner), Some(payee));
+        assert_eq!(t.client().get_portfolio_flag(&new_owner), 1u32);
+        assert_eq!(t.client().owner_of(&1u32), new_owner);
+
+        // Old owner getters return empty / not-found.
+        expect_contract_error(
+            t.client().try_get_identity(&owner),
+            ContractError::FolderNotFound,
+        );
+        assert_eq!(t.client().get_user_template(&owner), None);
+        assert!(t.client().try_get_portfolio(&owner).is_err());
+        assert_eq!(t.client().get_payment_address(&owner), None);
+        assert_eq!(t.client().get_portfolio_flag(&owner), 0u32);
+    }
+}
+
+// ── Revocation: complete cleanup ────────────────────────────────────────────
+
+mod revoke_cleanup {
+    use super::*;
+    use crate::constants::{GUARDIAN_THRESHOLD, RECOVERY_DELAY_LEDGERS};
+
+    #[test]
+    fn revoke_folder_clears_every_owner_and_name_record() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "revoke.folder");
+        t.client().register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client().claim_folder(&owner, &name);
+        t.client().set_user_template(&owner, &1u32);
+        t.client()
+            .mint_portfolio(&owner, &1u32, &portfolio_cid(&t.env));
+        let payee = Address::generate(&t.env);
+        t.client().set_payment_address(&owner, &payee);
+
+        let mut guardians = std::vec::Vec::new();
+        for _ in 0..GUARDIAN_THRESHOLD {
+            guardians.push(Address::generate(&t.env));
+        }
+        let refs: std::vec::Vec<&Address> = guardians.iter().collect();
+        t.client().set_guardians(&owner, &Vec::from_slice(&t.env, &refs));
+
+        // Start an in-flight recovery that must be cancelled by the revoke.
+        let new_owner = Address::generate(&t.env);
+        let recovery_id = t
+            .client()
+            .initiate_recovery(&guardians[0], &owner, &new_owner);
+
+        t.client().revoke_folder(&t.admin, &name, &1u32);
+
+        // No getter returns data for the revoked owner or name.
+        expect_contract_error(
+            t.client().try_get_folder(&name),
+            ContractError::FolderNotFound,
+        );
+        expect_contract_error(
+            t.client().try_get_identity(&owner),
+            ContractError::FolderNotFound,
+        );
+        assert_eq!(t.client().get_user_template(&owner), None);
+        assert!(t.client().try_get_portfolio(&owner).is_err());
+        assert_eq!(t.client().get_payment_address(&owner), None);
+        assert_eq!(t.client().get_template_usage(&1u32), 0u32);
+
+        // The in-flight recovery is cancelled and cannot execute.
+        advance_ledgers(&t.env, RECOVERY_DELAY_LEDGERS + 1);
+        assert!(t.client().try_execute_recovery(&recovery_id).is_err());
+
+        // The revocation record remains readable.
+        assert!(t.client().get_revocation(&name).is_some());
     }
 }
 

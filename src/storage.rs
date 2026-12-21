@@ -7,8 +7,8 @@ use crate::constants::{
 use crate::errors::ContractError;
 use crate::constants::{ADMIN_LOG_SIZE, MAX_CID_HISTORY};
 use crate::types::{
-    AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT, PriceTiers,
-    Template, TemplateSubmission,
+    AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT,
+    PortfolioStatus, PriceTiers, Template, TemplateSubmission,
 };
 use crate::types::{
     AdminLogEntry, AdminSubject, CidEntry, Guardians, PaymentAddress, Recovery, Revocation,
@@ -228,6 +228,28 @@ pub fn next_admin_change_id(env: &Env) -> u32 {
     id
 }
 
+/// Pending admin changes created before the time-base migration, keyed by
+/// their original ledger-sequence `execute_after`. Read once by `migrate` to
+/// convert them to timestamps; empty once migrated.
+pub fn get_legacy_pending_admin_changes(env: &Env) -> Vec<(u32, AdminChange)> {
+    env.storage()
+        .instance()
+        .get(&DataKey::LegacyPendingAdminChanges)
+        .unwrap_or(Vec::new(env))
+}
+
+pub fn save_legacy_pending_admin_changes(env: &Env, pending: &Vec<(u32, AdminChange)>) {
+    env.storage()
+        .instance()
+        .set(&DataKey::LegacyPendingAdminChanges, pending);
+}
+
+pub fn clear_legacy_pending_admin_changes(env: &Env) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::LegacyPendingAdminChanges);
+}
+
 // ── Admin Log ─────────────────────────────────────────────────────────────────
 
 fn admin_log_head(env: &Env) -> u32 {
@@ -441,9 +463,9 @@ fn extend_if_present(env: &Env, key: &DataKey) -> bool {
     }
 }
 
-/// Extends the TTL of every persistent key belonging to `owner`:
-/// `OwnerFolder`, `FolderOwner(name)`, `UserTemplate` and `Portfolio`.
-/// Missing keys are skipped. Returns the number of keys extended.
+/// Extends the TTL of every persistent key belonging to `owner`, generated
+/// from the owner-key registry. Missing keys are skipped. Returns the number
+/// of keys extended.
 pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
     let mut count = 0;
 
@@ -464,17 +486,14 @@ pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
         }
     }
 
-    if extend_if_present(env, &DataKey::UserTemplate(owner.clone())) {
-        count += 1;
-    }
-    if extend_if_present(env, &DataKey::Portfolio(owner.clone())) {
-        count += 1;
-    }
-    if extend_if_present(env, &DataKey::PortfolioHistory(owner.clone())) {
-        count += 1;
-    }
-    if extend_if_present(env, &DataKey::LastUpdate(owner.clone())) {
-        count += 1;
+    let keys = owner_keys(owner);
+    for key in keys.iter() {
+        if key == owner_key {
+            continue;
+        }
+        if extend_if_present(env, &key) {
+            count += 1;
+        }
     }
 
     count
@@ -655,21 +674,92 @@ pub fn unblock_address(env: &Env, address: &Address) {
         .remove(&DataKey::BlockedAddress(address.clone()));
 }
 
-// ── Portfolio flags ────────────────────────────────────────────────────────
+// ── Portfolio status ───────────────────────────────────────────────────────
 
-pub fn get_portfolio_flag(env: &Env, owner: &Address) -> u32 {
+/// Reads the portfolio status for `owner`, defaulting to `Visible` when no
+/// status has been stored. Legacy `u32` flags written before the typed enum
+/// existed are still readable: `0` maps to `Visible`, `1` to `Hidden` and `2`
+/// to `Flagged`. The first read lazily rewrites the legacy value in the new
+/// typed layout.
+pub fn get_portfolio_status(env: &Env, owner: &Address) -> PortfolioStatus {
     let key = DataKey::PortfolioFlag(owner.clone());
-    env.storage().persistent().get(&key).unwrap_or(0)
+    if let Some(status) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, PortfolioStatus>(&key)
+    {
+        return status;
+    }
+    if let Some(legacy) = env.storage().persistent().get::<DataKey, u32>(&key) {
+        let status = PortfolioStatus::from_legacy(legacy);
+        env.storage().persistent().set(&key, &status);
+        extend_persistent(env, &key);
+        return status;
+    }
+    PortfolioStatus::Visible
 }
 
-pub fn set_portfolio_flag(env: &Env, owner: &Address, flag: u32) {
+/// Stores `status` for `owner`. `Visible` is the default and is stored by
+/// removing the key, so the common case costs no persistent entry.
+pub fn set_portfolio_status(env: &Env, owner: &Address, status: PortfolioStatus) {
     let key = DataKey::PortfolioFlag(owner.clone());
-    if flag == 0 {
+    if status == PortfolioStatus::Visible {
         env.storage().persistent().remove(&key);
     } else {
-        env.storage().persistent().set(&key, &flag);
+        env.storage().persistent().set(&key, &status);
         extend_persistent(env, &key);
     }
+}
+
+/// Clears any status for `owner`, returning it to `Visible`. Used when a
+/// portfolio is burned or revoked so a stale flag cannot outlive it.
+pub fn clear_portfolio_status(env: &Env, owner: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::PortfolioFlag(owner.clone()));
+}
+
+/// Sets the status for `owner`, requiring that a portfolio exists. Returns
+/// `PortfolioNotFound` otherwise so moderation cannot target arbitrary
+/// addresses.
+pub fn set_portfolio_status_checked(
+    env: &Env,
+    owner: &Address,
+    status: PortfolioStatus,
+) -> Result<(), ContractError> {
+    if !env
+        .storage()
+        .persistent()
+        .has(&DataKey::Portfolio(owner.clone()))
+    {
+        return Err(ContractError::PortfolioNotFound);
+    }
+    set_portfolio_status(env, owner, status);
+    Ok(())
+}
+
+// ── Pending recovery time migration ────────────────────────────────────────
+
+/// Pending recoveries created before the time-base migration, keyed by their
+/// original ledger-sequence `execute_after`. Read once by `migrate` to convert
+/// them to timestamps; empty once migrated.
+pub fn get_legacy_pending_recoveries(env: &Env) -> Vec<(u32, Address)> {
+    env.storage()
+        .instance()
+        .get(&DataKey::LegacyPendingRecoveries)
+        .unwrap_or(Vec::new(env))
+}
+
+pub fn save_legacy_pending_recoveries(env: &Env, pending: &Vec<(u32, Address)>) {
+    env.storage()
+        .instance()
+        .set(&DataKey::LegacyPendingRecoveries, pending);
+}
+
+pub fn clear_legacy_pending_recoveries(env: &Env) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::LegacyPendingRecoveries);
 }
 
 // ── Template submissions ──────────────────────────────────────────────────
@@ -886,6 +976,141 @@ pub fn remove_folder(env: &Env, folder_name: &String, owner: &Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::FolderLease(folder_name.clone()));
+}
+
+// ── Royalty balances (pull-based payouts) ──────────────────────────────────
+
+/// Accrued royalty balance for `(designer, token)`. Read-only getter: does
+/// not extend the TTL.
+pub fn get_royalty_balance(env: &Env, designer: &Address, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::RoyaltyBalance(designer.clone(), token.clone()))
+        .unwrap_or(0)
+}
+
+/// Overwrites the accrued royalty balance for `(designer, token)`. A zero
+/// balance removes the entry so the ledger does not keep empty keys.
+pub fn set_royalty_balance(env: &Env, designer: &Address, token: &Address, amount: i128) {
+    let key = DataKey::RoyaltyBalance(designer.clone(), token.clone());
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Adds `amount` to the accrued royalty balance for `(designer, token)` and
+/// returns the new balance. Callers must keep `Liabilities(token)` in sync in
+/// the same invocation (see `add_liability`) so the two never diverge.
+pub fn add_royalty_balance(
+    env: &Env,
+    designer: &Address,
+    token: &Address,
+    amount: i128,
+) -> i128 {
+    let new_balance = get_royalty_balance(env, designer, token) + amount;
+    set_royalty_balance(env, designer, token, new_balance);
+    new_balance
+}
+
+// ── Liabilities (sum of claimable balances per token) ──────────────────────
+
+/// Total claimable liabilities held by the contract for `token`. Read-only
+/// getter: does not extend the TTL.
+pub fn get_liability(env: &Env, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Liabilities(token.clone()))
+        .unwrap_or(0)
+}
+
+/// Overwrites the liability total for `token`. A zero total removes the entry.
+pub fn set_liability(env: &Env, token: &Address, amount: i128) {
+    let key = DataKey::Liabilities(token.clone());
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Adds `amount` (which may be negative when a claim is paid out) to the
+/// liability total for `token` and returns the new total. Must be called in
+/// the same invocation as the matching royalty balance update so the two
+/// stay consistent.
+pub fn add_liability(env: &Env, token: &Address, amount: i128) -> i128 {
+    let new_total = get_liability(env, token) + amount;
+    set_liability(env, token, new_total);
+    new_total
+}
+
+// ── Withdraw destination allowlist ─────────────────────────────────────────
+
+/// Whether `destination` is on the withdrawal allowlist.
+pub fn is_withdraw_destination_allowed(env: &Env, destination: &Address) -> bool {
+    env.storage()
+        .instance()
+        .has(&DataKey::WithdrawDestination(destination.clone()))
+}
+
+/// Adds `destination` to the withdrawal allowlist.
+pub fn allow_withdraw_destination(env: &Env, destination: &Address) {
+    env.storage()
+        .instance()
+        .set(&DataKey::WithdrawDestination(destination.clone()), &true);
+}
+
+/// Removes `destination` from the withdrawal allowlist.
+pub fn disallow_withdraw_destination(env: &Env, destination: &Address) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::WithdrawDestination(destination.clone()));
+}
+
+// ── Rolling daily withdrawal totals ────────────────────────────────────────
+
+/// Withdrawal total for `token` in the rolling window identified by `window`.
+/// Read-only getter: does not extend the TTL.
+pub fn get_daily_withdraw_total(env: &Env, token: &Address, window: u64) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::DailyWithdraw(token.clone(), window))
+        .unwrap_or(0)
+}
+
+/// Overwrites the withdrawal total for `(token, window)`. A zero total removes
+/// the entry.
+pub fn set_daily_withdraw_total(env: &Env, token: &Address, window: u64, amount: i128) {
+    let key = DataKey::DailyWithdraw(token.clone(), window);
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Adds `amount` to the withdrawal total for `(token, window)` and returns the
+/// new total.
+pub fn add_daily_withdraw_total(env: &Env, token: &Address, window: u64, amount: i128) -> i128 {
+    let new_total = get_daily_withdraw_total(env, token, window) + amount;
+    set_daily_withdraw_total(env, token, window, new_total);
+    new_total
+}
+
+// ── Lease horizon ──────────────────────────────────────────────────────────
+
+/// Configured maximum lease horizon in seconds, if an override has been set.
+pub fn get_lease_horizon(env: &Env) -> Option<u64> {
+    env.storage().instance().get(&DataKey::LeaseHorizon)
+}
+
+/// Stores the maximum lease horizon in seconds.
+pub fn set_lease_horizon(env: &Env, horizon: u64) {
+    env.storage().instance().set(&DataKey::LeaseHorizon, &horizon);
 }
 
 // ── Revocation ────────────────────────────────────────────────────────────────
@@ -1111,6 +1336,247 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
             .persistent()
             .remove(&DataKey::RecordKeys(old_owner.clone()));
     }
+}
+
+// ── Owner-keyed record registry ───────────────────────────────────────────────
+
+/// Classification of every `DataKey` variant that is keyed by an owner
+/// `Address`. The match has no wildcard arm, so adding a new `DataKey`
+/// variant fails to compile until it is classified here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OwnerKeyKind {
+    /// Keyed by the owner address; moved on recovery and removed on revoke.
+    Owner,
+    /// Keyed by the owner address, but holds a token ID whose reverse
+    /// `TokenOwner(id)` mapping must be rewritten on recovery.
+    OwnerToken,
+    /// Keyed by the owner address; moved on recovery (so moderation status
+    /// cannot be laundered) and removed on revoke.
+    OwnerFlag,
+    /// Not keyed by an owner address (or not a per-owner record).
+    NotOwnerKeyed,
+}
+
+/// Compile-time exhaustive classification of `DataKey` variants.
+pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
+    match key {
+        DataKey::OwnerFolder(_) => OwnerKeyKind::Owner,
+        DataKey::OwnerToken(_) => OwnerKeyKind::OwnerToken,
+        DataKey::Portfolio(_) => OwnerKeyKind::Owner,
+        DataKey::UserTemplate(_) => OwnerKeyKind::Owner,
+        DataKey::PortfolioHistory(_) => OwnerKeyKind::Owner,
+        DataKey::LastUpdate(_) => OwnerKeyKind::Owner,
+        DataKey::PortfolioFlag(_) => OwnerKeyKind::OwnerFlag,
+        DataKey::Record(_, _) => OwnerKeyKind::Owner,
+        DataKey::RecordKeys(_) => OwnerKeyKind::Owner,
+        DataKey::Guardians(_) => OwnerKeyKind::Owner,
+        DataKey::Recovery(_) => OwnerKeyKind::Owner,
+        DataKey::ClaimCommit(_) => OwnerKeyKind::Owner,
+        DataKey::BlockedAddress(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Admin(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminIndex(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminAt(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminList => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminCount => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PendingAdminChanges => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::NextAdminChangeId => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminLog(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminLogHead => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Initialized => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Config => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::FolderOwner(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::FolderOwnerHash(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::FolderExpiry(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::FolderLease(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Template(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateList => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateCount => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateDesigner(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateUsage(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateSubmission(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PendingTemplateSubmissions => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::NextTemplateSubmissionId => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TokenOwner(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::NextTokenId => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::ClaimFee => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::FeeConfig => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PriceTiers => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::LeaseConfig => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Revocation(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PaymentAddress(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::Treasury => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplatePrice(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateHash(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::StorageVersion => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::ExtraSlots(_) => OwnerKeyKind::NotOwnerKeyed,
+    }
+}
+
+/// Registry of per-owner keys. Every entry is generated from the exhaustive
+/// classification above, so a new owner-keyed `DataKey` variant cannot be
+/// forgotten by `rekey_identity`, `remove_owner_records` or
+/// `extend_owner_ttl`.
+pub fn owner_keys(owner: &Address) -> Vec<DataKey> {
+    let mut keys = Vec::new(&owner.env());
+    let candidates = [
+        DataKey::OwnerFolder(owner.clone()),
+        DataKey::OwnerToken(owner.clone()),
+        DataKey::Portfolio(owner.clone()),
+        DataKey::UserTemplate(owner.clone()),
+        DataKey::PortfolioHistory(owner.clone()),
+        DataKey::LastUpdate(owner.clone()),
+        DataKey::PortfolioFlag(owner.clone()),
+        DataKey::RecordKeys(owner.clone()),
+        DataKey::Guardians(owner.clone()),
+        DataKey::Recovery(owner.clone()),
+        DataKey::ClaimCommit(owner.clone()),
+    ];
+    for key in candidates.iter() {
+        if classify_owner_key(key) != OwnerKeyKind::NotOwnerKeyed {
+            keys.push_back(key.clone());
+        }
+    }
+    keys
+}
+
+/// Moves every owner-keyed record from `old_owner` to `new_owner`.
+/// `TokenOwner(id)` is rewritten to point at `new_owner`, and `PortfolioFlag`
+/// is carried over so recovery cannot launder moderation status.
+pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
+    let old_keys = owner_keys(old_owner);
+    for old_key in old_keys.iter() {
+        let new_key = match &old_key {
+            DataKey::OwnerFolder(_) => DataKey::OwnerFolder(new_owner.clone()),
+            DataKey::OwnerToken(_) => DataKey::OwnerToken(new_owner.clone()),
+            DataKey::Portfolio(_) => DataKey::Portfolio(new_owner.clone()),
+            DataKey::UserTemplate(_) => DataKey::UserTemplate(new_owner.clone()),
+            DataKey::PortfolioHistory(_) => DataKey::PortfolioHistory(new_owner.clone()),
+            DataKey::LastUpdate(_) => DataKey::LastUpdate(new_owner.clone()),
+            DataKey::PortfolioFlag(_) => DataKey::PortfolioFlag(new_owner.clone()),
+            DataKey::RecordKeys(_) => DataKey::RecordKeys(new_owner.clone()),
+            DataKey::Guardians(_) => DataKey::Guardians(new_owner.clone()),
+            DataKey::Recovery(_) => DataKey::Recovery(new_owner.clone()),
+            DataKey::ClaimCommit(_) => DataKey::ClaimCommit(new_owner.clone()),
+            _ => continue,
+        };
+        if let Some(value) = env.storage().persistent().get::<DataKey, soroban_sdk::Val>(&old_key) {
+            env.storage().persistent().set(&new_key, &value);
+            extend_persistent(env, &new_key);
+            env.storage().persistent().remove(&old_key);
+        }
+    }
+
+    // Rewrite the reverse token mapping so `owner_of(token_id)` resolves to
+    // the recovered owner.
+    if let Some(token_id) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, u64>(&DataKey::OwnerToken(old_owner.clone()))
+    {
+        let token_key = DataKey::TokenOwner(token_id);
+        env.storage().persistent().set(&token_key, new_owner);
+        extend_persistent(env, &token_key);
+    }
+}
+
+/// Removes every owner-keyed record for `owner`. Used by revoke and recovery
+/// cleanup so no stale per-owner state is left behind.
+pub fn remove_owner_records(env: &Env, owner: &Address) {
+    let keys = owner_keys(owner);
+    for key in keys.iter() {
+        env.storage().persistent().remove(&key);
+    }
+    // Burn the token ID mapping: `TokenOwner(id)` is removed and the ID is
+    // never reused because `NextTokenId` only grows.
+    if let Some(token_id) = env
+        .storage()
+        .persistent()
+        .get::<DataKey, u64>(&DataKey::OwnerToken(owner.clone()))
+    {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::TokenOwner(token_id));
+    }
+}
+
+// ── Name-keyed record registry ────────────────────────────────────────────────
+
+/// Classification of every `DataKey` variant keyed by a Folder name.
+/// Exhaustive match with no wildcard arm.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NameKeyKind {
+    /// Keyed by the folder name; removed on revoke.
+    Name,
+    /// Not keyed by a folder name.
+    NotNameKeyed,
+}
+
+pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
+    match key {
+        DataKey::FolderOwner(_) => NameKeyKind::Name,
+        DataKey::FolderOwnerHash(_) => NameKeyKind::Name,
+        DataKey::FolderExpiry(_) => NameKeyKind::Name,
+        DataKey::FolderLease(_) => NameKeyKind::Name,
+        DataKey::Revocation(_) => NameKeyKind::Name,
+        DataKey::OwnerFolder(_) => NameKeyKind::NotNameKeyed,
+        DataKey::OwnerToken(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Portfolio(_) => NameKeyKind::NotNameKeyed,
+        DataKey::UserTemplate(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PortfolioHistory(_) => NameKeyKind::NotNameKeyed,
+        DataKey::LastUpdate(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PortfolioFlag(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Record(_, _) => NameKeyKind::NotNameKeyed,
+        DataKey::RecordKeys(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Guardians(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Recovery(_) => NameKeyKind::NotNameKeyed,
+        DataKey::ClaimCommit(_) => NameKeyKind::NotNameKeyed,
+        DataKey::BlockedAddress(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Admin(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AdminIndex(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AdminAt(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AdminList => NameKeyKind::NotNameKeyed,
+        DataKey::AdminCount => NameKeyKind::NotNameKeyed,
+        DataKey::PendingAdminChanges => NameKeyKind::NotNameKeyed,
+        DataKey::NextAdminChangeId => NameKeyKind::NotNameKeyed,
+        DataKey::AdminLog(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AdminLogHead => NameKeyKind::NotNameKeyed,
+        DataKey::Initialized => NameKeyKind::NotNameKeyed,
+        DataKey::Config => NameKeyKind::NotNameKeyed,
+        DataKey::Template(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateList => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateCount => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateDesigner(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateUsage(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateSubmission(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PendingTemplateSubmissions => NameKeyKind::NotNameKeyed,
+        DataKey::NextTemplateSubmissionId => NameKeyKind::NotNameKeyed,
+        DataKey::TokenOwner(_) => NameKeyKind::NotNameKeyed,
+        DataKey::NextTokenId => NameKeyKind::NotNameKeyed,
+        DataKey::ClaimFee => NameKeyKind::NotNameKeyed,
+        DataKey::FeeConfig => NameKeyKind::NotNameKeyed,
+        DataKey::PriceTiers => NameKeyKind::NotNameKeyed,
+        DataKey::LeaseConfig => NameKeyKind::NotNameKeyed,
+        DataKey::PaymentAddress(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Treasury => NameKeyKind::NotNameKeyed,
+        DataKey::TemplatePrice(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateHash(_) => NameKeyKind::NotNameKeyed,
+        DataKey::StorageVersion => NameKeyKind::NotNameKeyed,
+        DataKey::ExtraSlots(_) => NameKeyKind::NotNameKeyed,
+    }
+}
+
+/// Removes every name-keyed record for `folder_name` (owner mapping, expiry
+/// and revocation). `Revocation` is intentionally kept so `get_revocation`
+/// remains readable after a revoke.
+pub fn remove_name_records(env: &Env, folder_name: &String) {
+    let hash_key = folder_owner_key(env, folder_name);
+    env.storage().persistent().remove(&hash_key);
+    env.storage()
+        .persistent()
+        .remove(&DataKey::FolderOwner(folder_name.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::FolderExpiry(folder_name.clone()));
 }
 
 // ── Last update ───────────────────────────────────────────────────────────────

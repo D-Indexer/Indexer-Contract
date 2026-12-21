@@ -7,10 +7,9 @@ use crate::events;
 use crate::identity_map;
 use crate::royalties;
 use crate::storage;
-use crate::template_registry::{
-    require_schema_supported, require_template_allowed, sync_user_template_usage,
-};
-use crate::types::{CidEntry, PortfolioNFT};
+use crate::template_registry::{require_schema_supported, require_template_allowed};
+use crate::time::Ledgers;
+use crate::types::{CidEntry, PortfolioNFT, PortfolioStatus};
 use crate::validation;
 
 /// Validated, side-effect-free description of a portfolio mint.
@@ -125,7 +124,11 @@ pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
     // single code path for usage accounting.
     sync_user_template_usage(env, owner, template_id);
     // Mint isn't rate-limited, but it starts the owner's update interval.
-    storage::set_last_update(env, owner, storage::get_min_update_interval(env));
+    storage::set_last_update(
+        env,
+        owner,
+        Ledgers::new(storage::get_min_update_interval(env)),
+    );
     events::portfolio_minted(env, owner, template_id, &plan.nft.ipfs_cid);
 }
 
@@ -373,7 +376,9 @@ pub fn get_portfolio_by_folder(
     storage::get_portfolio(env, &owner)
 }
 
-/// Returns `true` when the Folder name is valid, claimed, and has a portfolio.
+/// Returns `true` when the Folder name is valid, claimed, and has a portfolio
+/// that is not `Hidden`. A `Flagged` portfolio is still verifiable; see
+/// `verify_portfolio` for the documented moderation semantics.
 ///
 /// Lease and revocation state is applied via `identity_map::active_owner`, so
 /// this agrees with `get_portfolio_by_folder` and `verify_folder_portfolio`:
@@ -381,18 +386,35 @@ pub fn get_portfolio_by_folder(
 /// a portfolio is `false`.
 pub fn verify_folder(env: &Env, folder_name: &String) -> Result<bool, ContractError> {
     match get_portfolio_by_folder(env, folder_name) {
-        Ok(_) => Ok(true),
+        Ok(_) => Ok(storage::get_portfolio_status(env, &owner_of_folder(env, folder_name)?)
+            != PortfolioStatus::Hidden),
         Err(ContractError::PortfolioNotFound) => Ok(false),
         Err(err) => Err(err),
     }
 }
 
+/// Returns `true` when the owner has a portfolio that is not `Hidden`.
+///
+/// Moderation semantics: `Visible` and `Flagged` portfolios verify as `true`
+/// (a flag is advisory and surfaced through `get_portfolio_status`), while a
+/// `Hidden` portfolio verifies as `false` so verifiers that trust this call
+/// do not treat hidden content as valid.
 pub fn verify_portfolio(env: &Env, owner: &Address) -> Result<bool, ContractError> {
     match storage::get_portfolio(env, owner) {
-        Ok(_) => Ok(true),
+        Ok(_) => Ok(storage::get_portfolio_status(env, owner) != PortfolioStatus::Hidden),
         Err(ContractError::PortfolioNotFound) => Ok(false),
         Err(err) => Err(err),
     }
+}
+
+/// Current moderation status of the owner's portfolio. Fails with
+/// `PortfolioNotFound` when the owner has no portfolio.
+pub fn get_portfolio_status(
+    env: &Env,
+    owner: &Address,
+) -> Result<PortfolioStatus, ContractError> {
+    storage::get_portfolio(env, owner)?;
+    Ok(storage::get_portfolio_status(env, owner))
 }
 
 /// Whether `ipfs_cid` is exactly (byte for byte) the owner's current on-chain
@@ -412,7 +434,8 @@ pub fn verify_portfolio_cid(
 /// Uses `identity_map::active_owner` so lease and revocation state is applied
 /// identically to `get_portfolio_by_folder` and `verify_folder`. An unclaimed
 /// or released name is `false`; an in-grace name is `FolderExpired` and a
-/// revoked name is `FolderRevoked`.
+/// revoked name is `FolderRevoked`. A `Hidden` portfolio is also `false`,
+/// matching `verify_portfolio`.
 pub fn verify_folder_portfolio(
     env: &Env,
     folder_name: &String,
@@ -421,8 +444,17 @@ pub fn verify_folder_portfolio(
     validation::require_valid_ipfs_cid(ipfs_cid)?;
     validation::require_valid_folder_name(folder_name)?;
     match identity_map::active_owner(env, folder_name) {
-        Ok(owner) => verify_portfolio_cid(env, &owner, ipfs_cid),
-        Err(ContractError::FolderNotFound) => Ok(false),
+        Ok(owner) => {
+            if storage::get_portfolio_status(env, &owner) == PortfolioStatus::Hidden {
+                return Ok(false);
+            }
+            verify_portfolio_cid(env, &owner, ipfs_cid)
+        }
+        Err(ContractError::FolderNotFound | ContractError::FolderExpired) => Ok(false),
         Err(err) => Err(err),
     }
+}
+
+fn owner_of_folder(env: &Env, folder_name: &String) -> Result<Address, ContractError> {
+    storage::get_folder_owner(env, folder_name).ok_or(ContractError::FolderNotFound)
 }

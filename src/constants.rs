@@ -1,18 +1,11 @@
-/// Approximate number of ledgers per day at ~5 seconds per ledger.
-pub const DAY_IN_LEDGERS: u32 = 17_280;
-
-/// Persistent entries are extended to ~120 days. This stays below the
-/// testnet/mainnet `max_entry_ttl` (~180 days, 3_110_400 ledgers), so the
-/// host never has to clamp the request.
-pub const PERSISTENT_BUMP_AMOUNT: u32 = 120 * DAY_IN_LEDGERS;
-/// Persistent entries are only re-extended once their remaining TTL drops
-/// below ~90 days, i.e. at most once every ~30 days per entry.
-pub const PERSISTENT_LIFETIME_THRESHOLD: u32 = 90 * DAY_IN_LEDGERS;
-
-/// Contract instance (and code) TTL policy, applied on every state-changing call.
-pub const INSTANCE_BUMP_AMOUNT: u32 = 120 * DAY_IN_LEDGERS;
-/// Instance TTL threshold below which the instance is re-extended.
-pub const INSTANCE_LIFETIME_THRESHOLD: u32 = 90 * DAY_IN_LEDGERS;
+// Time-related constants (ledger counts, wall-clock seconds and their
+// conversions) live in `crate::time` so that the two bases cannot be mixed.
+// Re-exported here for backwards compatibility with existing imports.
+pub use crate::time::{
+    ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT,
+    INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
+    PERSISTENT_LIFETIME_THRESHOLD,
+};
 
 /// Required Folder name suffix.
 pub const FOLDER_SUFFIX: &[u8] = b".folder";
@@ -74,14 +67,29 @@ pub const MAX_CLAIM_FEE: i128 = 10_000 * 10_000_000;
 /// withdrawals must be split across calls, each emitting its own event.
 pub const MAX_WITHDRAW_PER_CALL: i128 = 100_000 * 10_000_000;
 
+/// Maximum total amount that may be withdrawn from the treasury within a
+/// rolling 24-hour window, in the token's smallest unit (500_000 XLM for a
+/// 7-decimal token). Enforced on top of `MAX_WITHDRAW_PER_CALL` so the
+/// per-call cap cannot be bypassed by calling repeatedly.
+pub const MAX_WITHDRAW_PER_DAY: i128 = 500_000 * 10_000_000;
+
+/// Withdrawals strictly above this amount (in the token's smallest unit,
+/// 10_000 XLM for a 7-decimal token) must be queued through the admin
+/// timelock instead of executing immediately. Withdrawals to addresses that
+/// are not on the destination allowlist also require the timelock.
+pub const WITHDRAW_TIMELOCK_THRESHOLD: i128 = 10_000 * 10_000_000;
+
+/// Maximum lease horizon, in seconds (10 years). A Folder's expiry may never
+/// be pushed further than this beyond the current ledger timestamp, so
+/// pricing policy stays enforceable and `quote * periods` cannot approach
+/// overflow.
+pub const MAX_LEASE_HORIZON_SECS: u64 = 10 * 365 * 24 * 60 * 60;
+
 /// Maximum number of length-based Folder pricing tiers.
 pub const MAX_PRICE_TIERS: u32 = 32;
 
 /// Maximum number of pending template submissions.
 pub const MAX_PENDING_TEMPLATE_SUBMISSIONS: u32 = 50;
-
-/// Ledger delay before a queued admin change can execute.
-pub const ADMIN_TIMELOCK_LEDGERS: u32 = 172_800;
 
 /// Ledger delay before a queued contract upgrade can execute. Longer than
 /// `ADMIN_TIMELOCK_LEDGERS` (3 days) so users and integrators have time to
@@ -90,6 +98,12 @@ pub const UPGRADE_TIMELOCK_LEDGERS: u32 = 3 * DAY_IN_LEDGERS;
 
 /// Maximum number of pending admin changes.
 pub const MAX_PENDING_ADMIN_CHANGES: u32 = 16;
+
+/// Number of guardian approvals beyond the configured recovery threshold that
+/// makes a recovery "supermajority" and therefore immune to `cancel_recovery`
+/// by the owner key. A supermajority recovery can only be cancelled by the
+/// guardians themselves (see `docs/adr/` for the escalation design).
+pub const RECOVERY_OVERRIDE_EXTRA_APPROVALS: u32 = 1;
 
 /// Minimum lease period, in days, that `set_lease_config` accepts. Prevents an
 /// admin from configuring leases so short that names expire almost immediately.
