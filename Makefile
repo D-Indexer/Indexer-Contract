@@ -122,6 +122,9 @@ events-schema:
 events-schema-check:
 	python3 scripts/events_schema.py --check
 
+network-limits:
+	python3 scripts/fetch_network_limits.py --network "$${NETWORK:?set NETWORK=testnet or mainnet}" --rpc "$${RPC_URL:?set RPC_URL}" 
+
 preflight-test:
 	./scripts/tests/test-mainnet-preflight.sh
 

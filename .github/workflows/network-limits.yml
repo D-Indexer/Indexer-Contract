@@ -1,0 +1,12 @@
+name: refresh network limits
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/fetch_network_limits.py --network testnet --rpc "${{ secrets.SOROBAN_TESTNET_RPC }}"
+      - run: git diff --exit-code || echo "Network limit fixtures changed; open a review PR."
