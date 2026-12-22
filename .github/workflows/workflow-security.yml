@@ -1,0 +1,17 @@
+name: workflow security
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get update && sudo apt-get install -y actionlint
+      - uses: actions/checkout@v4
+      - run: actionlint
+      - run: pipx run zizmor==1.32.0 --format sarif .github/workflows > zizmor.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: zizmor.sarif

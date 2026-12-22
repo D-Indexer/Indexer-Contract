@@ -58,6 +58,18 @@ jobs:
         working-directory: bindings/ts
         run: npm pack
 
+      - name: Publish provenance dry run
+        if: github.event_name != 'release'
+        working-directory: bindings/ts
+        run: npm publish --dry-run --provenance
+
+      - name: Publish package with provenance
+        if: github.event_name == 'release'
+        working-directory: bindings/ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance
+
       - uses: actions/upload-artifact@v4
         with:
           name: indexer-contract-bindings-ts
