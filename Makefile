@@ -1,4 +1,4 @@
-.PHONY: errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
+.PHONY: econ-sim econ-check errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
 
 STELLAR_CLI_VERSION ?= 28.1.0
 WASM_OUT_DIR := target/stellar
@@ -25,6 +25,8 @@ help:
 	@echo "  sdk-guard     Fail if cargo metadata resolves more than one soroban-sdk version"
 	@echo "  lockfile-check Fail if Cargo.lock is out of date with the workspace manifests"
 	@echo "  build-js      Build folder-validation-js for wasm32-unknown-unknown"
+	@echo "  econ-sim      Re-run the economic parameter sweeps and docs/ECONOMICS.md tables"
+	@echo "  econ-check    Test the economic simulator and fail when its results are stale"
 	@echo "  snapshot-list List tracked Soroban auth snapshots"
 	@echo "  mutants       Run cargo-mutants with mutants.toml"
 	@echo "  check         Run local pre-PR gates"
@@ -86,6 +88,13 @@ script-check:
 errors-json:
 	python3 scripts/errors_json.py
 
+econ-sim:
+	python3 tools/econ-sim/run_sweep.py
+
+econ-check:
+	python3 -m unittest discover -s tools/econ-sim/tests
+	python3 tools/econ-sim/run_sweep.py --check
+
 errors-lock:
 	python3 scripts/errors_json.py --lock --check
 
@@ -142,7 +151,7 @@ snapshot-check:
 		exit 1; \
 	}
 
-check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check sdk-guard lockfile-check errors-lock
+check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check sdk-guard lockfile-check errors-lock econ-check
 
 # Reproducible build in the pinned linux/amd64 image (see Dockerfile).
 docker-build:
