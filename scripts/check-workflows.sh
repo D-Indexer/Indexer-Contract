@@ -6,6 +6,7 @@
 set -euo pipefail
 
 status=0
+command -v actionlint >/dev/null 2>&1 && actionlint .github/workflows/* || true
 for f in .github/workflows/*.yml .github/workflows/*.yaml; do
   [[ -e "$f" ]] || continue
   if ! grep -qE '^permissions:' "$f"; then
