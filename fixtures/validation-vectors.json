@@ -1,0 +1,3572 @@
+[
+  {
+    "kind": "cid",
+    "input": "",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "cid",
+    "input": " bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "cid",
+    "input": "BAFKREIBM6JG3UX5QUMHCN2B3FLC3TYU6DMLB4XA7U5BF44YEGNRJHC4YEQ",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "cid",
+    "input": "Q",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "cid",
+    "input": "Qm",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0000",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0001",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0002",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0003",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0004",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0005",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0006",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0007",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\b",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\t",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\n",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u000b",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\f",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\r",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u000e",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u000f",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0010",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0011",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0012",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0013",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0014",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0015",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0016",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0017",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0018",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u0019",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u001a",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u001b",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u001c",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u001d",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u001e",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u001f",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd ",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd!",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\"",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd#",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd$",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd%",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd&",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd'",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd(",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd)",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd*",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd+",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd,",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd-",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd.",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd/",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd0",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd1",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd2",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd3",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd4",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd5",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd6",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd7",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd8",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd9",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd:",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd;",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd<",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd=",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd>",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd?",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd@",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdA",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdB",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdC",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdD",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdE",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdF",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdGa",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdH",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdI",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdJ",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdK",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdL",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdM",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdN",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdO",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdP",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdQ",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdR",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdS",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdT",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdU",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdV",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdW",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdX",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdY",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdZ",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd[",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\\",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd]",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd^",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd_",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd`",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbda",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdb",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdc",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdd",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbde",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdf",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdg",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdh",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdi",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdj",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdk",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdl",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdm",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdn",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdo",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdp",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdq",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdr",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbds",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdt",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdu",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdv",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdw",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdx",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdy",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdz",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd{",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd|",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd}",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd~",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd\u007f",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "Qmaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "b",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "cid",
+    "input": "ba",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0000",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0001",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0002",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0003",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0004",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0005",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0006",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0007",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\b",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\t",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\n",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u000b",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\f",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\r",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u000e",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u000f",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0010",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0011",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0012",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0013",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0014",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0015",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0016",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0017",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0018",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u0019",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u001a",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u001b",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u001c",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u001d",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u001e",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u001f",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye ",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye!",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\"",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye#",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye$",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye%",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye&",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye'",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye(",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye)",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye*",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye+",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye,",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye-",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye.",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye/",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye0",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye1",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye2",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye3",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye4",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye5",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye6",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye7",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye8",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye9",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye:",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye;",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye<",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye=",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye>",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye?",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye@",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeA",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeB",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeC",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeD",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeE",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeF",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeG",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeH",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeI",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeJ",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeK",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeL",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeM",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeN",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeO",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeP",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeQ",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeR",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeS",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeT",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeU",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeV",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeW",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeX",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeY",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeZ",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye[",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\\",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye]",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye^",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye_",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye`",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yea",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeb",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yec",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yed",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yee",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yef",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeg",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeh",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yei",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yej",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yek",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yel",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yem",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yen",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeo",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yep",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq ",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yer",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yes",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yet",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeu",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yev",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yew",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yex",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yey",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yez",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye{",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye|",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye}",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye~",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4ye\u007f",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4y\u00e9",
+    "reason": "CidBadChars",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafy",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "bafy_not_a_cid",
+    "reason": "CidBadLength",
+    "expected": "InvalidCID"
+  },
+  {
+    "kind": "cid",
+    "input": "fafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "cid",
+    "input": "not-a-cid",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "cid",
+    "input": "qmywapjzv5czsna625s3xf2nemtygpphdwez79ojwnpbdg",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "cid",
+    "input": "short",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "cid",
+    "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "reason": "CidBadPrefix",
+    "expected": "CidBadPrefix"
+  },
+  {
+    "kind": "folder",
+    "input": "",
+    "reason": "NameBadSuffix",
+    "expected": "InvalidFolderName"
+  },
+  {
+    "kind": "folder",
+    "input": "---.folder",
+    "reason": "NameEdgeHyphen",
+    "expected": "FolderNameBadHyphen"
+  },
+  {
+    "kind": "folder",
+    "input": "-abc.folder",
+    "reason": "NameEdgeHyphen",
+    "expected": "FolderNameBadHyphen"
+  },
+  {
+    "kind": "folder",
+    "input": ".folder",
+    "reason": "NameTooShort",
+    "expected": "FolderNameTooShort"
+  },
+  {
+    "kind": "folder",
+    "input": "0-7.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "007.folder",
+    "reason": "NameAllNumeric",
+    "expected": "InvalidFolderName"
+  },
+  {
+    "kind": "folder",
+    "input": "Bad_Name.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0000c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0001c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0002c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0003c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0004c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0005c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0006c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0007c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\bc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\tc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\nc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u000bc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\fc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\rc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u000ec.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u000fc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0010c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0011c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0012c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0013c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0014c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0015c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0016c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0017c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0018c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u0019c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u001ac.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u001bc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u001cc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u001dc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u001ec.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u001fc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a!c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\"c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a#c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a$c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a%c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a&c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a'c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a(c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a)c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a*c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a+c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a,c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a--b.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a-b-c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a-b.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a-c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a.b.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a.c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a.folder",
+    "reason": "NameTooShort",
+    "expected": "FolderNameTooShort"
+  },
+  {
+    "kind": "folder",
+    "input": "a/c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a0c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a1c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a2c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a3c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a4c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a5c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a6c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a7c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a8c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a9c.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a:c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a;c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a<c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a=c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a>c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a?c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a@c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aAc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aBc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aCc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aDc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aEc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aFc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aGc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aHc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aIc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aJc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aKc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aLc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aMc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aNc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aOc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aPc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aQc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aRc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aSc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aTc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aUc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aVc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aWc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aXc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aYc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aZc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a[c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\\c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a]c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a^c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a_c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a`c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.folder",
+    "reason": "NameTooLong",
+    "expected": "FolderNameTooLong"
+  },
+  {
+    "kind": "folder",
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "NameTooLong",
+    "expected": "FolderNameTooLong"
+  },
+  {
+    "kind": "folder",
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "NameTooLong",
+    "expected": "FolderNameTooLong"
+  },
+  {
+    "kind": "folder",
+    "input": "aac.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "ab--.folder",
+    "reason": "NameEdgeHyphen",
+    "expected": "FolderNameBadHyphen"
+  },
+  {
+    "kind": "folder",
+    "input": "ab--c.folder",
+    "reason": "NameReservedHyphens",
+    "expected": "InvalidFolderName"
+  },
+  {
+    "kind": "folder",
+    "input": "ab-.folder",
+    "reason": "NameEdgeHyphen",
+    "expected": "FolderNameBadHyphen"
+  },
+  {
+    "kind": "folder",
+    "input": "ab.folder",
+    "reason": "NameTooShort",
+    "expected": "FolderNameTooShort"
+  },
+  {
+    "kind": "folder",
+    "input": "abc--d.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "abc-.folder",
+    "reason": "NameEdgeHyphen",
+    "expected": "FolderNameBadHyphen"
+  },
+  {
+    "kind": "folder",
+    "input": "abc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "acc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "adc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "aec.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "afc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "agc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "agent007.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "ahc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "aic.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "ajc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "akc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "alc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "alice",
+    "reason": "NameBadSuffix",
+    "expected": "InvalidFolderName"
+  },
+  {
+    "kind": "folder",
+    "input": "alice.Folder",
+    "reason": "NameBadSuffix",
+    "expected": "InvalidFolderName"
+  },
+  {
+    "kind": "folder",
+    "input": "alice.fold",
+    "reason": "NameBadSuffix",
+    "expected": "InvalidFolderName"
+  },
+  {
+    "kind": "folder",
+    "input": "alice.folder ",
+    "reason": "NameBadSuffix",
+    "expected": "InvalidFolderName"
+  },
+  {
+    "kind": "folder",
+    "input": "alice.folder.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "amc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "anc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "aoc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "apc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "aqc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "arc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "asc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "atc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "auc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "avc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "awc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "axc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "ayc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "azc.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "a{c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a|c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a}c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a~c.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "a\u007fc.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "jane-doe-2.folder",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "folder",
+    "input": "xn--abc.folder",
+    "reason": "NameReservedHyphens",
+    "expected": "InvalidFolderName"
+  },
+  {
+    "kind": "folder",
+    "input": "\u00e9a.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "folder",
+    "input": "\u00e9t\u00e9.folder",
+    "reason": "NameBadChars",
+    "expected": "FolderNameBadChars"
+  },
+  {
+    "kind": "template_id",
+    "input": "0",
+    "reason": "InvalidTemplateID",
+    "expected": "InvalidTemplateID"
+  },
+  {
+    "kind": "template_id",
+    "input": "1",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "template_id",
+    "input": "17",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "template_id",
+    "input": "4294967295",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "",
+    "reason": "UriBadScheme",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "IPFS://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq",
+    "reason": "UriBadScheme",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "UriTooLong",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq",
+    "reason": "UriBadScheme",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "https://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq",
+    "reason": "UriBadScheme",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://",
+    "reason": "UriBadCid",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs:///",
+    "reason": "UriBadCid",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs:///bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq",
+    "reason": "UriBadCid",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG/1.json",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq#top",
+    "reason": "UriBadCid",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0000",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0001",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0002",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0003",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0004",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0005",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0006",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0007",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\b",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\t",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\n",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u000b",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\f",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\r",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u000e",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u000f",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0010",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0011",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0012",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0013",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0014",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0015",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0016",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0017",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0018",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u0019",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u001a",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u001b",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u001c",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u001d",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u001e",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u001f",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/ ",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/!",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\"",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/#",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/$",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/%",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/%20",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/&",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/'",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/(",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/)",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/*",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/+",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/,",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/-",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/.",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/../x",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq//",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/0",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/1",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/2",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/3",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/4",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/5",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/6",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/7",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/8",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/9",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/:",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/;",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/<",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/=",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/>",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/?",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/@",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/A",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/B",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/C",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/D",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/E",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/F",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/G",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/H",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/I",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/J",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/K",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/L",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/M",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/N",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/O",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/P",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/Q",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/R",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/S",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/T",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/U",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/V",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/W",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/X",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/Y",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/Z",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/[",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\\",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/]",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/^",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/_",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/`",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/a",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/a b",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason": "UriTooLong",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/b",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/c",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/d",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/e",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/f",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/g",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/h",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/i",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/j",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/k",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/l",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/m",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/n",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/o",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/p",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/q",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/r",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/s",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/t",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/templates/1.json",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/u",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/v",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/w",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/x",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/y",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/z",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/{",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/|",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/}",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/~",
+    "reason": "ok",
+    "expected": "ok"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u007f",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq/\u00e9",
+    "reason": "UriBadPath",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq?q=1",
+    "reason": "UriBadCid",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs://bafy_not_a_cid",
+    "reason": "UriBadCid",
+    "expected": "InvalidMetadataURI"
+  },
+  {
+    "kind": "uri",
+    "input": "ipfs:/bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq",
+    "reason": "UriBadScheme",
+    "expected": "InvalidMetadataURI"
+  }
+]

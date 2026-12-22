@@ -82,6 +82,7 @@ script-check:
 	python3 scripts/test_errors_json.py
 	python3 scripts/errors_json.py --check
 	python3 scripts/gen_readme_tables.py --check
+	python3 scripts/gen_validation_vectors.py --check
 
 errors-json:
 	python3 scripts/errors_json.py

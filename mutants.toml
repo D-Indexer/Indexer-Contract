@@ -8,8 +8,8 @@
 # code are never compiled into the contract and cannot be killed by tests).
 
 [mutants]
-# Only mutate the contract sources.
-examine_globs = ["src/**/*.rs"]
+# Only mutate the contract sources and the shared validators it runs.
+examine_globs = ["src/**/*.rs", "crates/folder-validation/src/lib.rs"]
 # Never mutate the test module or generated/build output.
 exclude_globs = ["src/test.rs", "target/**"]
 
@@ -19,11 +19,6 @@ exclude_re = [
     # purely to silence the unused-parameter lint, so replacing it with `()`
     # is behaviourally identical.
     "access_control.rs:.*: replace `let _ = env` with `()`",
-    # `starts_with`/`ends_with`/`all_bytes` loop counters: `<` vs `<=` on the
-    # final iteration is unreachable because the loop body returns early on
-    # the last index; the mutants are equivalent by construction.
-    "validation.rs:.*: replace `<` with `<=` in `while i < prefix.len\\(\\)`",
-    "validation.rs:.*: replace `<` with `<=` in `while i < suffix.len\\(\\)`",
 ]
 
 # Keep the run bounded: skip mutants that only change log/event payloads.
