@@ -1,0 +1,9 @@
+{
+  "name": "@d-indexer/folder-sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {"test": "vitest run"},
+  "dependencies": {"@stellar/stellar-base": "^14.0.0"},
+  "devDependencies": {"vitest": "^2.0.0", "typescript": "^5.0.0"}
+}
