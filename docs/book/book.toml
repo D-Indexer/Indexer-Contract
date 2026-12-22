@@ -1,0 +1,8 @@
+[book]
+title = "Indexer Contract"
+authors = ["D-Indexer"]
+language = "en"
+src = "src"
+
+[output.html]
+site-url = "/latest/"

@@ -1,0 +1,5 @@
+name: moderation
+description: Seed blocked addresses and flagged portfolios.
+actions:
+  - block_address
+  - set_portfolio_flag

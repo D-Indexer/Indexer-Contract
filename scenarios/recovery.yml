@@ -1,0 +1,5 @@
+name: recovery
+description: Seed identities used by recovery flows.
+actions:
+  - claim_folder
+  - configure_guardians

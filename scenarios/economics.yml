@@ -1,0 +1,5 @@
+name: economics
+description: Seed paid templates and royalty balances.
+actions:
+  - register_template
+  - set_claim_fee
