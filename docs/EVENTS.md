@@ -3,6 +3,9 @@
 Privacy-sensitive values should not be emitted directly. Use the digest/count guidance in
 [`docs/SECURITY.md`](SECURITY.md) and ADR 0003.
 
+Indexers should run `tools/replay/gap_check.py` on decoded fixtures and alert when a sequence is
+missing. The ledger/transaction/event tuple remains the durable idempotency key.
+
 Events are typed Soroban `#[contractevent]` structs in [`src/events.rs`](../src/events.rs). The
 backend indexer (`Indexer-Backend`) depends on this file. Update it in the same PR as any change
 to `src/events.rs`.
