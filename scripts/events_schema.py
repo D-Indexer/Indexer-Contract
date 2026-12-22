@@ -67,9 +67,9 @@ def build_schema(source: str) -> dict:
         "schema_version": SCHEMA_VERSION,
         "source": "src/events.rs",
         "encoding": {
-            "topics": "topics[0] is the event topic Symbol; no data fields are in topics",
+            "topics": "v1 events use [namespace, version, action, indexed values]; legacy events use one topic",
             "data": "ScVal::Vec of the fields below, in order (data_format = \"vec\")",
-            "compatibility": "fields are only appended; topic symbols are never renamed",
+            "compatibility": "accept legacy and namespaced topics during INDEXER_EVENT_COMPAT; fields are only appended",
         },
         "events": parse_events(source),
     }

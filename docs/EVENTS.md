@@ -11,6 +11,10 @@ committed file is stale. Do not edit the schema by hand.
 
 ## Encoding
 
+The versioned topic migration is defined in [ADR 0002](adr/0002-versioned-event-topics.md).
+Consumers should accept both the legacy single-symbol form and the namespaced `folder/v1/action`
+form while `INDEXER_EVENT_COMPAT` is enabled.
+
 Every event has:
 
 - **topics**: a single `Symbol`, the short name below (`topics[0]`). No data fields are in topics.
