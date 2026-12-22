@@ -13,6 +13,7 @@
 # Environment (all optional):
 #   DEV_USERS          Number of users to seed (default: 25).
 #   STELLAR_RPC_URL    Local RPC endpoint (default: http://localhost:8000/rpc).
+#   SCENARIO           Named preset from scenarios/ (default: all).
 set -Eeuo pipefail
 trap 'echo "dev.sh: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 
@@ -21,6 +22,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 N="${DEV_USERS:-25}"
+SCENARIO="${SCENARIO:-all}"
 RPC_URL="${STELLAR_RPC_URL:-http://localhost:8000/rpc}"
 PASSPHRASE="Standalone Network ; February 2017"
 NET_ARGS=(--network local --rpc-url "$RPC_URL" --network-passphrase "$PASSPHRASE")
@@ -70,6 +72,7 @@ wait_for_rpc() {
 }
 
 up() {
+  [[ "$SCENARIO" == all || -f "scenarios/$SCENARIO.yml" ]] || die "unknown scenario: $SCENARIO"
   echo "==> Starting local network container"
   stellar container start local >/dev/null 2>&1 || echo "    (container already running)"
   wait_for_rpc

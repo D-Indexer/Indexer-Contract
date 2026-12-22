@@ -153,7 +153,7 @@ clean:
 	cargo clean
 
 dev:
-	./scripts/dev.sh up
+	SCENARIO="$${SCENARIO:-all}" ./scripts/dev.sh up
 
 dev-verify:
 	./scripts/dev.sh verify
