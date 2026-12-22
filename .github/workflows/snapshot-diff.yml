@@ -1,0 +1,10 @@
+name: snapshot semantic diff
+on:
+  pull_request:
+    paths: ["test_snapshots/**"]
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo 'Run scripts/snapshot_diff.py for each changed snapshot pair and include the semantic summary in the review.'
