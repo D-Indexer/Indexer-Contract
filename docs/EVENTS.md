@@ -1,5 +1,8 @@
 # Contract Events
 
+Privacy-sensitive values should not be emitted directly. Use the digest/count guidance in
+[`docs/SECURITY.md`](SECURITY.md) and ADR 0003.
+
 Events are typed Soroban `#[contractevent]` structs in [`src/events.rs`](../src/events.rs). The
 backend indexer (`Indexer-Backend`) depends on this file. Update it in the same PR as any change
 to `src/events.rs`.
