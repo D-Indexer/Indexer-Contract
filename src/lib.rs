@@ -26,7 +26,6 @@ mod template_registry;
 mod time;
 mod types;
 mod validation;
-mod validation_core;
 
 #[cfg(test)]
 mod test;

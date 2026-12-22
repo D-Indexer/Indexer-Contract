@@ -176,20 +176,20 @@ describe("error decoding by numeric code", () => {
     ).toBe(ErrorCode.Unauthorized);
   });
 
-  it("InvalidCID (8)", async () => {
+  it("CidBadPrefix (39)", async () => {
     expect(
       await contractErrorCode(
         client.update_portfolio({ owner: user.publicKey(), ipfs_cid: "not-a-cid" }),
       ),
-    ).toBe(ErrorCode.InvalidCID);
+    ).toBe(ErrorCode.CidBadPrefix);
   });
 
-  it("InvalidFolderName (9)", async () => {
+  it("FolderNameTooShort (45)", async () => {
     expect(
       await contractErrorCode(
         otherClient.claim_folder({ owner: other.publicKey(), folder_name: "x.folder" }),
       ),
-    ).toBe(ErrorCode.InvalidFolderName);
+    ).toBe(ErrorCode.FolderNameTooShort);
   });
 
   it("PortfolioAlreadyMinted (13)", async () => {

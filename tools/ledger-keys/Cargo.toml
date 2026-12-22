@@ -6,6 +6,6 @@ license = "MIT"
 publish = false
 
 [dependencies]
-indexer-contract = { path = "../..", features = ["lib"] }
+indexer-contract = { path = "../.." }
 # `testutils` provides an off-chain `Env` for converting `DataKey` to XDR.
 soroban-sdk = { workspace = true, features = ["testutils"] }
