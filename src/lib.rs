@@ -39,7 +39,7 @@ use crate::constants;
 use crate::errors::ContractError;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{
-    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
+    AdminChange, AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
     PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest,
     Revocation, Template, TemplatePrice, TextRecord,
 };
@@ -129,6 +129,12 @@ impl FolderContract {
     pub fn cancel_admin_change(env: Env, admin: Address, op_id: u32) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::cancel_admin_change(&env, &admin, op_id)
+    }
+
+    /// Returns the bounded queue of timelocked admin changes. Operators use
+    /// this view to inspect ETA and operation IDs before collecting signatures.
+    pub fn get_pending_admin_changes(env: Env) -> Vec<(u32, AdminChange)> {
+        storage::get_pending_admin_changes(&env)
     }
 
     pub fn block_address(

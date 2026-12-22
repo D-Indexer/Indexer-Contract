@@ -16,6 +16,8 @@ on:
   pull_request:
     paths:
       - scripts/testnet-reset-check.sh
+      - scripts/testnet-seed.sh
+      - deployments/testnet-seed.jsonl
       - scripts/tests/test-testnet-reset-check.sh
 
 permissions:
@@ -76,6 +78,20 @@ jobs:
           body: |
             Contract `${{ steps.check.outputs.contract_id }}` no longer exists on testnet.
             Redeployed with `scripts/deploy.sh testnet` in run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
+
+      - name: Restore deterministic demo fixtures
+        if: steps.check.outputs.exists == 'false'
+        env:
+          TESTNET_SEED_SECRET: ${{ secrets.TESTNET_SEED_SECRET }}
+          STELLAR_IDENTITY: folder-deployer
+        run: ./scripts/testnet-seed.sh
+
+      - name: Verify deterministic demo fixtures
+        if: steps.check.outputs.exists == 'false'
+        env:
+          TESTNET_SEED_SECRET: ${{ secrets.TESTNET_SEED_SECRET }}
+          STELLAR_IDENTITY: folder-deployer
+        run: ./scripts/testnet-seed.sh --verify-only
 
       - name: Open issue
         if: steps.check.outputs.exists == 'false'

@@ -1,0 +1,20 @@
+services:
+  exporter:
+    build:
+      context: ../tools/exporter
+      dockerfile: Dockerfile
+    environment:
+      SOROBAN_RPC_URL: ${SOROBAN_RPC_URL:-https://soroban-testnet.stellar.org}
+      CONTRACT_ID: ${CONTRACT_ID:?set CONTRACT_ID}
+    ports: ["9108:9108"]
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+    ports: ["9090:9090"]
+  grafana:
+    image: grafana/grafana:11.3.0
+    volumes:
+      - ./grafana/dashboard.json:/var/lib/grafana/dashboards/indexer-contract.json:ro
+    ports: ["3000:3000"]
