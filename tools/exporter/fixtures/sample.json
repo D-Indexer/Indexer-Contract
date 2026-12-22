@@ -1,0 +1,12 @@
+{
+  "current_ledger": 1000,
+  "events": [
+    {"topics": ["claim"], "fee": 1000},
+    {"topics": ["mint"], "fee": 2000},
+    {"topics": ["adm_q"]}
+  ],
+  "transactions": [{"status": "success"}, {"status": "failed", "error_code": "tx_bad_auth"}],
+  "entries": [{"liveUntilLedgerSeq": 5000}],
+  "active_recoveries": 1,
+  "treasury_reconciliation_mismatch": false
+}
