@@ -516,6 +516,7 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 - [docs/EVENTS.md](docs/EVENTS.md): event schema (the backend depends on it)
 - [docs/errors-reconciliation.md](docs/errors-reconciliation.md): canonical error codes, the five-source comparison and the client migration note
 - [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
+- [docs/ECONOMICS.md](docs/ECONOMICS.md): recommended launch parameters, the simulation behind them and its assumptions
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
 - [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
 - [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md): which delays are wall-clock and which are ledger-count
