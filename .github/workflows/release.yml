@@ -53,3 +53,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" errors.json --clobber
+
+      - name: Generate release manifest
+        run: python3 scripts/release_manifest.py release-manifest.json errors.json target/stellar/indexer_contract.wasm
+
+      - name: Generate dependency SBOM
+        run: cargo install cargo-cyclonedx --locked && cargo cyclonedx --format json --output-cdx sbom.json
+
+      - name: Upload release manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" release-manifest.json --clobber
+
+      - name: Upload SBOM
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" sbom.json --clobber
