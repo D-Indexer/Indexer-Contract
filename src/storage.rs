@@ -7,13 +7,14 @@ use crate::constants::{
 use crate::errors::ContractError;
 use crate::constants::{ADMIN_LOG_SIZE, MAX_CID_HISTORY};
 use crate::types::{
-    AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT,
-    PortfolioStatus, PriceTiers, Template, TemplateSubmission,
+    AdminChange, ClaimFee, ClaimWindowConfig, DataKey, FeeConfig, FolderLease, LeaseConfig,
+    PortfolioNFT, PortfolioStatus, PriceTiers, Template, TemplateSubmission,
 };
 use crate::types::{
     AdminLogEntry, AdminSubject, CidEntry, Guardians, PaymentAddress, Recovery, Revocation,
     TemplateHash, TemplatePrice, Treasury,
 };
+use crate::constants::MAX_EXTEND_OWNERS_BATCH;
 
 // ── Initialization ────────────────────────────────────────────────────────────
 
@@ -1366,7 +1367,11 @@ pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
         DataKey::UserTemplate(_) => OwnerKeyKind::Owner,
         DataKey::PortfolioHistory(_) => OwnerKeyKind::Owner,
         DataKey::LastUpdate(_) => OwnerKeyKind::Owner,
+        DataKey::UpdateNonce(_) => OwnerKeyKind::Owner,
         DataKey::PortfolioFlag(_) => OwnerKeyKind::OwnerFlag,
+        DataKey::ClaimBucket(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::SponsorClaimBucket(_, _) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::ClaimWindowConfig => OwnerKeyKind::NotOwnerKeyed,
         DataKey::Record(_, _) => OwnerKeyKind::Owner,
         DataKey::RecordKeys(_) => OwnerKeyKind::Owner,
         DataKey::Guardians(_) => OwnerKeyKind::Owner,
@@ -1425,6 +1430,7 @@ pub fn owner_keys(owner: &Address) -> Vec<DataKey> {
         DataKey::UserTemplate(owner.clone()),
         DataKey::PortfolioHistory(owner.clone()),
         DataKey::LastUpdate(owner.clone()),
+        DataKey::UpdateNonce(owner.clone()),
         DataKey::PortfolioFlag(owner.clone()),
         DataKey::RecordKeys(owner.clone()),
         DataKey::Guardians(owner.clone()),
@@ -1452,6 +1458,7 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
             DataKey::UserTemplate(_) => DataKey::UserTemplate(new_owner.clone()),
             DataKey::PortfolioHistory(_) => DataKey::PortfolioHistory(new_owner.clone()),
             DataKey::LastUpdate(_) => DataKey::LastUpdate(new_owner.clone()),
+            DataKey::UpdateNonce(_) => DataKey::UpdateNonce(new_owner.clone()),
             DataKey::PortfolioFlag(_) => DataKey::PortfolioFlag(new_owner.clone()),
             DataKey::RecordKeys(_) => DataKey::RecordKeys(new_owner.clone()),
             DataKey::Guardians(_) => DataKey::Guardians(new_owner.clone()),
@@ -1524,7 +1531,11 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::UserTemplate(_) => NameKeyKind::NotNameKeyed,
         DataKey::PortfolioHistory(_) => NameKeyKind::NotNameKeyed,
         DataKey::LastUpdate(_) => NameKeyKind::NotNameKeyed,
+        DataKey::UpdateNonce(_) => NameKeyKind::NotNameKeyed,
         DataKey::PortfolioFlag(_) => NameKeyKind::NotNameKeyed,
+        DataKey::ClaimBucket(_) => NameKeyKind::NotNameKeyed,
+        DataKey::SponsorClaimBucket(_, _) => NameKeyKind::NotNameKeyed,
+        DataKey::ClaimWindowConfig => NameKeyKind::NotNameKeyed,
         DataKey::Record(_, _) => NameKeyKind::NotNameKeyed,
         DataKey::RecordKeys(_) => NameKeyKind::NotNameKeyed,
         DataKey::Guardians(_) => NameKeyKind::NotNameKeyed,
@@ -1592,6 +1603,111 @@ pub fn set_last_update(env: &Env, owner: &Address, at: u64) {
     let key = DataKey::LastUpdate(owner.clone());
     env.storage().persistent().set(&key, &at);
     extend_persistent(env, &key);
+}
+
+// ── Signed-update nonces ──────────────────────────────────────────────────────
+
+/// Last consumed nonce for `owner` in the signed-update path. Absent entries
+/// read as `0`, so the first accepted nonce must be `1`.
+pub fn get_update_nonce(env: &Env, owner: &Address) -> u64 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::UpdateNonce(owner.clone()))
+        .unwrap_or(0)
+}
+
+/// Stores the last consumed nonce for `owner` and bumps its TTL.
+pub fn set_update_nonce(env: &Env, owner: &Address, nonce: u64) {
+    let key = DataKey::UpdateNonce(owner.clone());
+    env.storage().persistent().set(&key, &nonce);
+    extend_persistent(env, &key);
+}
+
+// ── Claim throughput limits ───────────────────────────────────────────────────
+
+/// Reads the claim window configuration, if one has been set through the
+/// timelock. Absent means limits are disabled.
+pub fn get_claim_window_config(env: &Env) -> Option<ClaimWindowConfig> {
+    env.storage().instance().get(&DataKey::ClaimWindowConfig)
+}
+
+/// Stores the claim window configuration in instance storage.
+pub fn set_claim_window_config(env: &Env, config: &ClaimWindowConfig) {
+    env.storage()
+        .instance()
+        .set(&DataKey::ClaimWindowConfig, config);
+}
+
+/// Removes the claim window configuration, disabling the limits.
+pub fn clear_claim_window_config(env: &Env) {
+    env.storage().instance().remove(&DataKey::ClaimWindowConfig);
+}
+
+/// Current claim count for `window_id` in the global bucket. Read-only: does
+/// not extend the TTL.
+pub fn get_claim_bucket(env: &Env, window_id: u64) -> u32 {
+    env.storage()
+        .temporary()
+        .get(&DataKey::ClaimBucket(window_id))
+        .unwrap_or(0)
+}
+
+/// Increments the global claim bucket for `window_id` and returns the new
+/// count. The temporary entry's TTL is set just past the window so it expires
+/// on its own without a cleanup pass.
+pub fn bump_claim_bucket(env: &Env, window_id: u64, ttl_ledgers: u32) -> u32 {
+    let key = DataKey::ClaimBucket(window_id);
+    let next = get_claim_bucket(env, window_id).saturating_add(1);
+    env.storage().temporary().set(&key, &next);
+    env.storage()
+        .temporary()
+        .extend_ttl(&key, ttl_ledgers, ttl_ledgers);
+    next
+}
+
+/// Current claim count for `sponsor` in `window_id`. Read-only: does not
+/// extend the TTL.
+pub fn get_sponsor_claim_bucket(env: &Env, sponsor: &Address, window_id: u64) -> u32 {
+    env.storage()
+        .temporary()
+        .get(&DataKey::SponsorClaimBucket(sponsor.clone(), window_id))
+        .unwrap_or(0)
+}
+
+/// Increments the per-sponsor claim bucket for `window_id` and returns the new
+/// count. The temporary entry's TTL is set just past the window.
+pub fn bump_sponsor_claim_bucket(
+    env: &Env,
+    sponsor: &Address,
+    window_id: u64,
+    ttl_ledgers: u32,
+) -> u32 {
+    let key = DataKey::SponsorClaimBucket(sponsor.clone(), window_id);
+    let next = get_sponsor_claim_bucket(env, sponsor, window_id).saturating_add(1);
+    env.storage().temporary().set(&key, &next);
+    env.storage()
+        .temporary()
+        .extend_ttl(&key, ttl_ledgers, ttl_ledgers);
+    next
+}
+
+// ── Batched owner TTL extension ───────────────────────────────────────────────
+
+/// Extends the TTL of every persistent key belonging to each owner in
+/// `owners`, returning the number of owners that had at least one key
+/// extended. The batch is bounded by `MAX_EXTEND_OWNERS_BATCH`; a larger
+/// vector is rejected with `BatchTooLarge`.
+pub fn extend_owners_ttl(env: &Env, owners: &Vec<Address>) -> Result<u32, ContractError> {
+    if owners.len() > MAX_EXTEND_OWNERS_BATCH {
+        return Err(ContractError::BatchTooLarge);
+    }
+    let mut extended = 0u32;
+    for owner in owners.iter() {
+        if extend_owner_ttl(env, &owner) > 0 {
+            extended += 1;
+        }
+    }
+    Ok(extended)
 }
 
 // ── Treasury ──────────────────────────────────────────────────────────────────

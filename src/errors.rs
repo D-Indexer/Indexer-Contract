@@ -209,6 +209,21 @@ pub enum ContractError {
     /// The recovery escalation cooldown has not elapsed yet.
     /// User message: The recovery cooldown has not elapsed yet. Please try again later.
     RecoveryCooldownActive = 68,
+    /// The off-chain signature does not verify against the owner's public key.
+    /// User message: The portfolio update signature is not valid.
+    InvalidSignature = 69,
+    /// The signed update's deadline ledger has already passed.
+    /// User message: This signed portfolio update has expired.
+    SignatureExpired = 70,
+    /// The signed update's nonce has already been used by this owner.
+    /// User message: This signed portfolio update has already been used.
+    NonceAlreadyUsed = 71,
+    /// The signed update batch is empty or exceeds the maximum batch size.
+    /// User message: That batch of signed updates is not valid.
+    InvalidSignedBatch = 72,
+    /// The claim throughput limit for the current ledger window has been reached.
+    /// User message: Too many claims have been made recently. Please try again later.
+    ClaimLimitExceeded = 73,
 }
 
 #[cfg(test)]
@@ -286,6 +301,11 @@ mod tests {
         ("DailyWithdrawLimitExceeded", 66),
         ("RecoveryNotCancellable", 67),
         ("RecoveryCooldownActive", 68),
+        ("InvalidSignature", 69),
+        ("SignatureExpired", 70),
+        ("NonceAlreadyUsed", 71),
+        ("InvalidSignedBatch", 72),
+        ("ClaimLimitExceeded", 73),
     ];
 
     #[test]
@@ -360,6 +380,11 @@ mod tests {
                 "DailyWithdrawLimitExceeded" => ContractError::DailyWithdrawLimitExceeded,
                 "RecoveryNotCancellable" => ContractError::RecoveryNotCancellable,
                 "RecoveryCooldownActive" => ContractError::RecoveryCooldownActive,
+                "InvalidSignature" => ContractError::InvalidSignature,
+                "SignatureExpired" => ContractError::SignatureExpired,
+                "NonceAlreadyUsed" => ContractError::NonceAlreadyUsed,
+                "InvalidSignedBatch" => ContractError::InvalidSignedBatch,
+                "ClaimLimitExceeded" => ContractError::ClaimLimitExceeded,
                 other => panic!("unknown variant in table: {other}"),
             };
             assert_eq!(variant as u32, *code, "code mismatch for {name}");

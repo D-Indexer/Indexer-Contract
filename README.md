@@ -155,6 +155,9 @@ interface. CI runs `scripts/gen_readme_tables.py --check` and fails on drift.
 | `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
 | `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6 |
 | `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
+| `update_portfolio_signed` | `owner_pubkey: BytesN<32>, ipfs_cid: String, nonce: u64, deadline_ledger: u32, sig: BytesN<64>` | none (any relayer; the owner's ed25519 signature over the domain-separated payload) | `port_upd` | 2, 8, 5, 20, `InvalidSignature` (42), `NonceAlreadyUsed` (43), `SignatureExpired` (44) |
+| `batch_update_signed` | `updates: Vec<SignedUpdate>` | none (any relayer) | `port_upd` per entry | as `update_portfolio_signed`; at most `MAX_SIGNED_BATCH` (10) entries |
+| `extend_owners_ttl` | `owners: Vec<Address>` | none (anyone) | — | 2; at most `MAX_TTL_BATCH` (20) owners; returns the `u32` count extended |
 <!-- END GENERATED:functions -->
 
 Notes:
@@ -354,6 +357,30 @@ Notes:
   intend to claim after the deadline. A call submitted at or after `deadline_ledger` fails with
   `SponsorshipExpired` (38). Clients must also set a short `signatureExpirationLedger` on the
   owner's auth entry; see [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md).
+- **Relayed (gasless) portfolio updates.** `update_portfolio_signed` lets any relayer submit a
+  portfolio update the owner signed off-chain, so the owner needs no XLM for fees. The payload is
+  `(contract_id, network_passphrase_hash, owner_pubkey, ipfs_cid, nonce, deadline_ledger)`, hashed
+  with SHA-256 and verified with `ed25519_verify` against `owner_pubkey`; the owner `Address` is
+  derived from the pubkey. Nonces are per-owner and strictly increasing (`NonceAlreadyUsed` (43)),
+  `deadline_ledger` is a ledger sequence (`SignatureExpired` (44)), and a signature for another
+  contract or network fails with `InvalidSignature` (42). `batch_update_signed` applies up to
+  `MAX_SIGNED_BATCH` (10) such updates in one transaction. Native auth-entry relaying remains the
+  default path; the trade-offs are in
+  [docs/adr/0002-signed-portfolio-updates.md](docs/adr/0002-signed-portfolio-updates.md).
+- **Claim throughput limits.** `set_claim_limits` (timelocked via `queue_admin_change`) sets
+  `max_claims_per_window` and `window_ledgers` (0 = off, the default), globally and per sponsor.
+  Counters live in temporary storage under `ClaimBucket(window_id)` keys with a TTL just past the
+  window, so writes spread across keys and expire on their own. Exceeding a limit fails with
+  `ClaimLimitExceeded` (45). See [docs/STORAGE.md](docs/STORAGE.md) for the footprint and
+  contention analysis.
+- **Treasury-funded TTL pool.** `extend_owners_ttl` extends the persistent entries of up to
+  `MAX_TTL_BATCH` (20) owners in one call and returns how many were extended. It is permissionless
+  so a keeper bot can call it in batches; the budget policy is in
+  [docs/STORAGE.md](docs/STORAGE.md) and the keeper is `scripts/ttl_keeper.py`.
+- **Archived entries.** When a `Portfolio` or `FolderOwnerHash` entry is archived, writes that
+  touch it fail in simulation with a `restorePreamble`. The TS client wrapper can restore and
+  retry transparently (opt-in), and `scripts/restore-owner.sh <owner>` restores every owner key.
+  See [docs/STORAGE.md](docs/STORAGE.md#when-entries-are-archived).
 
 ### Reads
 
@@ -383,6 +410,8 @@ Notes:
 | `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_at }>` (`initiated_at` is a ledger timestamp in seconds) | — |
 | `get_user_template` | `owner: Address` | `Option<u32>` | — |
 | `get_min_update_interval` | — | `u32` ledgers between updates per owner (0 = no limit) | — |
+| `get_claim_limits` | — | `Option<ClaimLimits { max_claims_per_window, window_ledgers, max_sponsor_claims_per_window }>` | — |
+| `get_signed_update_nonce` | `owner_pubkey: BytesN<32>` | `u64` next expected nonce for signed updates | — |
 | `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at }` | `PortfolioNotFound` (5) |
 | `get_portfolio_status` | `owner: Address` | `PortfolioStatus` (`Visible`, `Flagged` or `Hidden`) | `PortfolioNotFound` (5) |
 | `get_portfolio_history` | `owner: Address` | `Vec<CidEntry { cid, at }>`: the last 10 CIDs with ledger timestamps, oldest first (empty if never minted) | — |
@@ -424,7 +453,9 @@ fixture, `errors.json`, this README and `src/errors.rs`) is in
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
 | 37 | `AlreadyApproved` | 38 | `SponsorshipExpired` |
 | 39 | `WithdrawDestinationNotAllowed` | 40 | `WithdrawTimelockRequired` |
-| 41 | `DailyWithdrawLimitExceeded` | | |
+| 41 | `DailyWithdrawLimitExceeded` | 42 | `InvalidSignature` |
+| 43 | `NonceAlreadyUsed` | 44 | `SignatureExpired` |
+| 45 | `ClaimLimitExceeded` | | |
 <!-- END GENERATED:errors -->
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
@@ -477,7 +508,7 @@ that changes `src/events.rs` must update it.
 | `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |
 | `src/events.rs`, `src/errors.rs`, `src/types.rs` | Events, error codes, stored types |
 | `src/test.rs`, `test_snapshots/` | Unit tests and tracked auth snapshots |
-| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py` |
+| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `restore-owner.sh`, `ttl_keeper.py`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py` |
 | `templates/` | Template metadata JSON and its CID manifest |
 | `deployments/` | Deployment records per network |
 
@@ -508,6 +539,7 @@ Locally: `make build-optimized bindings && cd bindings/ts && npm install && npm 
 | `template-pinning.yml` | weekly | `scripts/pin-templates.sh --verify-only`: fetches each template CID from two gateways and compares sha256; manual runs can pin first | `PIN_TOKEN` (pinning only), optional `PIN_PROVIDER` variable |
 | `testnet-reset.yml` | every 6h | `scripts/testnet-reset-check.sh`; if the contract is gone, redeploys, opens a PR updating `deployments/testnet.json` and an issue | `TESTNET_DEPLOYER_SECRET`, `BOT_TOKEN` |
 | `smoke-scheduled.yml` | daily | Runs `scripts/smoke-testnet.sh`; on failure opens or comments on one `smoke-failure` issue, closes it on the next green run | none |
+| `ttl-keeper.yml` | daily | Runs `scripts/ttl_keeper.py` to extend active owners' entries from the treasury-funded pool, capped by a per-run budget; alerts when the cap is hit | `TTL_KEEPER_SECRET` |
 
 Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 
@@ -520,6 +552,7 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 - [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
 - [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md): which delays are wall-clock and which are ledger-count
 - [docs/adr/0001-recovery-cancel-escalation.md](docs/adr/0001-recovery-cancel-escalation.md): recovery cancel escalation design
+- [docs/adr/0002-signed-portfolio-updates.md](docs/adr/0002-signed-portfolio-updates.md): native auth-entry relaying vs. off-chain signed portfolio updates
 - [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md): sponsored claim deadlines and wallet requirements
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): deploying and redeploying
 - [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md): pre-release gates

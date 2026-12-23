@@ -68,6 +68,10 @@ Compatibility rules:
 | `rec_cxl_ref` | `RecoveryCancelRefused` | `owner: Address`, `new_owner: Address`, `approvals: u32`, `override_threshold: u32` | `cancel_recovery` |
 | `migrated` | `Migrated` | `admin: Address`, `from_version: u32`, `to_version: u32` | `migrate` |
 | `tok_backfill` | `TokenIdBackfilled` | `admin: Address`, `owner: Address`, `token_id: u32` | `backfill_token_id` |
+| `port_upd_sig` | `PortfolioUpdatedSigned` | `owner: Address`, `ipfs_cid: String`, `previous_cid: String`, `nonce: u64`, `relayer: Address` | `update_portfolio_signed`, `batch_update_signed` |
+| `claim_lim` | `ClaimLimitConfigSet` | `admin: Address`, `max_claims_per_window: u32`, `window_ledgers: u32` | `set_claim_limits` |
+| `claim_spon_lim` | `SponsorClaimLimitSet` | `admin: Address`, `sponsor: Address`, `max_claims_per_window: u32` | `set_sponsor_claim_limit` |
+| `ttl_ext` | `OwnerTtlExtended` | `admin: Address`, `owner: Address`, `extended_to: u32` | `extend_owners_ttl` |
 
 ### Fee mode on `fee_set` (#324)
 
@@ -212,6 +216,43 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
   burn or revoke. `get_portfolio` exposes the status, `get_portfolio_status` reads it directly,
   and `verify_portfolio` returns `false` for `Hidden`. Flag changes are appended to the admin log.
 
+### Changes for #349 (relayed signed portfolio updates)
+
+- **New:** `port_upd_sig` is emitted by `update_portfolio_signed` and by each applied entry of
+  `batch_update_signed`. It carries the same `owner` / `ipfs_cid` / `previous_cid` fields as
+  `port_upd`, plus the consumed `nonce` and the `relayer` address that submitted the transaction.
+  Indexers that already handle `port_upd` should apply `port_upd_sig` identically (including the
+  `previous_cid` gap check) and additionally record the relayer and the consumed nonce.
+- **Semantics:** the owner is derived from the 32-byte ed25519 public key in the signed payload;
+  the signature covers the contract ID, the network passphrase hash, the owner, the CID, the
+  nonce and the deadline ledger. Nonces are per-owner and strictly monotonic, so a replayed or
+  out-of-order payload fails and emits nothing. A payload whose deadline ledger has passed fails
+  and emits nothing. `batch_update_signed` applies entries in order and stops at the first
+  invalid one; entries already applied before the failure keep their `port_upd_sig` events.
+- **Indexer:** treat `port_upd_sig.nonce` as the owner's new expected nonce. If a nonce is lower
+  than or equal to the last one seen for that owner, flag the event as a replay attempt.
+
+### Changes for #350 (claim throughput limits)
+
+- **New:** `claim_lim` reports the global claim limit configuration
+  (`max_claims_per_window`, `window_ledgers`; `window_ledgers == 0` means limits are disabled).
+  `claim_spon_lim` reports a per-sponsor override.
+- **Semantics:** when enabled, claims are counted in temporary `ClaimBucket(window_id)` entries
+  keyed by `ledger / window_ledgers`, so counters expire on their own just past the window. A
+  claim over the global or per-sponsor limit fails with `ClaimLimitExceeded` and emits no
+  `folder_cl`. Limits are disabled by default.
+- **Indexer:** cache the limit configuration from `claim_lim` / `claim_spon_lim`; do not try to
+  derive counters from events, since the buckets are temporary storage.
+
+### Changes for #351 (treasury-funded rent pool)
+
+- **New:** `ttl_ext` is emitted once per owner whose persistent entries were extended by
+  `extend_owners_ttl`. `extended_to` is the new TTL ledger for the owner's entries.
+- **Semantics:** `extend_owners_ttl` takes a bounded batch of owners, extends the TTL of each
+  qualifying owner's entries, and returns the number of owners extended. Owners that do not
+  qualify (for example, flagged portfolios) are skipped without emitting `ttl_ext`.
+- **Indexer:** on `ttl_ext`, update the cached expiry for `owner` to `extended_to`.
+
 ### Changes in `feat/testnet-deploy`
 
 - **New:** `init`, `adm_add`, `adm_rm`. Before this, admin changes emitted nothing.
@@ -270,6 +311,10 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `commit` | Record that `owner` has a pending claim commitment (no hash is published) |
 | `migrated` | Record the contract state version (`from_version → to_version`) |
 | `tok_backfill` | Set the owner's `token_id` to the backfilled value |
+| `port_upd_sig` | Apply like `port_upd` (update `ipfs_cid`, append to CID history, check `previous_cid`), record `relayer`, and store `nonce` as the owner's last consumed nonce |
+| `claim_lim` | Cache the global claim limit (`max_claims_per_window`, `window_ledgers`); `window_ledgers == 0` disables limits |
+| `claim_spon_lim` | Cache the per-sponsor claim limit for `sponsor` |
+| `ttl_ext` | Update the cached expiry for `owner` to `extended_to` |
 
 ### Revocation and recovery escalation
 
@@ -382,6 +427,30 @@ the current accrued balance.
   `port_mint` / `port_upd` and performs no token transfer.
 - An expired reveal window is reported with a dedicated error rather than `CommitmentNotFound`,
   so indexers and frontends can distinguish "too late" from "unknown commitment".
+
+## Relayed signed updates (#349)
+
+`update_portfolio_signed(owner_pubkey, cid, nonce, deadline, sig)` lets any relayer submit a
+portfolio update on behalf of an owner who signed the payload off-chain. The owner `Address` is
+derived from `owner_pubkey`. The signed message is domain-separated with the contract ID and the
+network passphrase hash, so a signature valid on one network or contract is rejected on another.
+`nonce` is per-owner and strictly monotonic; `deadline` is a ledger sequence after which the
+payload is rejected. `batch_update_signed` applies a bounded list of such payloads in one
+transaction.
+
+## Claim throughput limits (#350)
+
+When `window_ledgers` is non-zero, claims are limited per ledger window, globally and per
+sponsor. Counters live in temporary storage keyed by `window_id = ledger / window_ledgers` and
+expire just past the window, so no cleanup call is needed. Exceeding a limit fails with
+`ClaimLimitExceeded` and emits no events. Limits are disabled by default.
+
+## Treasury-funded TTL extensions (#351)
+
+`extend_owners_ttl(owners)` extends the persistent-entry TTL for a bounded batch of qualifying
+owners and returns the number extended. Each extended owner emits `ttl_ext` with the new TTL
+ledger. The keeper script (`scripts/ttl_keeper.py`) and its scheduled workflow call this entry
+point within a per-epoch budget.
 
 ## Known limitations
 

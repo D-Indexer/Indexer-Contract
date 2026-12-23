@@ -333,6 +333,44 @@
           "type": "u32"
         }
       ]
+    },
+    {
+      "topic": "port_sig",
+      "struct": "PortfolioUpdatedSigned",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "ipfs_cid",
+          "type": "String"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "topic": "claim_lim",
+      "struct": "ClaimLimitExceeded",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "sponsor",
+          "type": "Address"
+        },
+        {
+          "name": "window_id",
+          "type": "u64"
+        },
+        {
+          "name": "limit",
+          "type": "u32"
+        }
+      ]
     }
   ]
 }

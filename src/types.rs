@@ -191,6 +191,32 @@ pub struct WithdrawDailyTotal {
     pub amount: i128,
 }
 
+/// A portfolio update authorised off-chain by the owner's ed25519 key and
+/// submitted by any relayer.
+///
+/// The signed payload is domain-separated by the contract ID and the network
+/// passphrase hash, and includes the owner's monotonic `nonce` and a
+/// `deadline` ledger sequence after which the signature is no longer valid.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedUpdate {
+    pub owner_pubkey: BytesN<32>,
+    pub cid: String,
+    pub nonce: u64,
+    pub deadline: u32,
+    pub sig: BytesN<64>,
+}
+
+/// Maximum number of [`SignedUpdate`] entries accepted by
+/// `batch_update_signed` in a single call.
+pub const MAX_SIGNED_UPDATE_BATCH: u32 = 10;
+
+/// Domain-separation tag prefixed to the signed portfolio-update payload.
+pub const SIGNED_UPDATE_DOMAIN: &[u8] = b"portfolio_update_signed_v1";
+
+/// Domain-separation tag prefixed to the per-network passphrase hash input.
+pub const SIGNED_UPDATE_NETWORK_DOMAIN: &[u8] = b"stellar_network_passphrase";
+
 /// Protocol limits exposed through `get_limits`.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,6 +346,8 @@ pub enum DataKey {
     FolderRecord(String),
     // per-folder payment address: folder_name -> payment address
     FolderPayment(String),
+    // signed updates: owner -> last consumed nonce
+    SignedUpdateNonce(Address),
 }
 
 /// Classification of a [`DataKey`] for the per-owner / per-name key registries.
@@ -356,7 +384,8 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::PaymentAddress(_)
         | DataKey::Record(_)
         | DataKey::RecordKeys(_)
-        | DataKey::ExtraSlots(_) => KeyScope::Owner,
+        | DataKey::ExtraSlots(_)
+        | DataKey::SignedUpdateNonce(_) => KeyScope::Owner,
 
         // name-keyed variants
         DataKey::FolderOwner(_)
@@ -426,6 +455,7 @@ pub const OWNER_KEYS: &[fn(&Address) -> DataKey] = &[
     |a| DataKey::Record(a.clone()),
     |a| DataKey::RecordKeys(a.clone()),
     |a| DataKey::ExtraSlots(a.clone()),
+    |a| DataKey::SignedUpdateNonce(a.clone()),
 ];
 
 /// Registry of every per-name `DataKey` constructor, used when revoking a folder.

@@ -39,9 +39,9 @@ use crate::constants;
 use crate::errors::ContractError;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{
-    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
-    PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest,
-    Revocation, Template, TemplatePrice, TextRecord,
+    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, ClaimLimits, GuardianConfig,
+    LeaseConfig, Limits, PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery,
+    RecoveryRequest, Revocation, SignedUpdate, Template, TemplatePrice, TextRecord,
 };
 
 #[contract]
@@ -849,6 +849,40 @@ impl FolderContract {
         nft_mint::update_portfolio(&env, &owner, &ipfs_cid)
     }
 
+    /// Updates the portfolio of the owner derived from `owner_pubkey` using an
+    /// off-chain ed25519 signature over `(contract, network, owner, cid,
+    /// nonce, deadline)`. Any relayer may submit; the owner pays no fees.
+    /// `nonce` must be the owner's next monotonic nonce and `deadline` is a
+    /// ledger sequence after which the signature is rejected.
+    pub fn update_portfolio_signed(
+        env: Env,
+        owner_pubkey: BytesN<32>,
+        ipfs_cid: String,
+        nonce: u64,
+        deadline: u32,
+        sig: BytesN<64>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::update_portfolio_signed(
+            &env,
+            &owner_pubkey,
+            &ipfs_cid,
+            nonce,
+            Ledgers::new(deadline),
+            &sig,
+        )
+    }
+
+    /// Applies a bounded batch of signed portfolio updates atomically. The
+    /// batch size is capped at `MAX_SIGNED_UPDATE_BATCH`.
+    pub fn batch_update_signed(
+        env: Env,
+        updates: Vec<SignedUpdate>,
+    ) -> Result<u32, ContractError> {
+        require_initialized(&env)?;
+        nft_mint::batch_update_signed(&env, &updates)
+    }
+
     /// Sets the minimum number of ledgers between portfolio updates per owner
     /// (0 disables the limit, max `MAX_UPDATE_INTERVAL_LEDGERS`). The delay is
     /// ledger-count based. Emits `upd_int [admin, ledgers]`.
@@ -865,6 +899,30 @@ impl FolderContract {
     /// premium tiers). Pure read: no state is written.
     pub fn get_fee_mode(env: Env) -> u32 {
         storage::get_fee_mode(&env)
+    }
+
+    /// Configures the global and per-sponsor claim throughput limits.
+    /// `window_ledgers == 0` disables limiting. Queued behind the admin
+    /// timelock and applied by `execute_admin_change`.
+    pub fn set_claim_limits(
+        env: Env,
+        admin: Address,
+        max_claims_per_window: u32,
+        window_ledgers: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::require_admin(&env, &admin)?;
+        access_control::queue_claim_limits(
+            &env,
+            &admin,
+            max_claims_per_window,
+            window_ledgers,
+        )
+    }
+
+    /// Returns the active claim throughput limits, if configured.
+    pub fn get_claim_limits(env: Env) -> Option<ClaimLimits> {
+        storage::get_claim_limits(&env)
     }
 
     /// Minimum number of ledgers between portfolio updates (0 = unlimited).
@@ -960,6 +1018,15 @@ impl FolderContract {
     /// extended (missing keys are skipped).
     pub fn extend_owner_ttl(env: Env, owner: Address) -> u32 {
         storage::extend_owner_ttl(&env, &owner)
+    }
+
+    /// Extends the TTL of all persistent keys for each owner in `owners`,
+    /// skipping missing keys. The batch is capped at
+    /// `MAX_EXTEND_OWNERS_BATCH`. Callable without auth; returns the number of
+    /// keys extended.
+    pub fn extend_owners_ttl(env: Env, owners: Vec<Address>) -> Result<u32, ContractError> {
+        require_initialized(&env)?;
+        storage::extend_owners_ttl(&env, &owners)
     }
 
     /// Extends the TTL of the template entry and the template list. Callable

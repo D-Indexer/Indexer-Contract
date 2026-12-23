@@ -54,3 +54,83 @@ jobs:
             --threshold-days "$THRESHOLD_DAYS" \
             --extend-days "$EXTEND_DAYS" \
             --source ttl-monitor
+
+  # Treasury-funded rent pool for user entries (#351). Extends owner entries
+  # that are about to be archived, in bounded batches, and refuses to spend
+  # more than the per-epoch budget cap.
+  ttl-keeper:
+    name: extend owner TTLs (treasury rent pool)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Stellar CLI ${{ env.STELLAR_CLI_VERSION }}
+        run: |
+          curl -sSfL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar xz -C "$RUNNER_TEMP" stellar
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # The keeper pays from the treasury identity, which must be provided as a
+      # repository secret. Without it the job only reports (dry-run).
+      - name: Configure treasury identity
+        id: treasury
+        env:
+          TREASURY_SECRET: ${{ secrets.TTL_TREASURY_SECRET }}
+        run: |
+          if [ -n "$TREASURY_SECRET" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            printf '%s' "$TREASURY_SECRET" > "$RUNNER_TEMP/treasury.key"
+            chmod 600 "$RUNNER_TEMP/treasury.key"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::TTL_TREASURY_SECRET is not set; running keeper in dry-run mode"
+          fi
+
+      - name: Run TTL keeper
+        id: keeper
+        env:
+          THRESHOLD_DAYS: ${{ inputs.threshold_days || '30' }}
+          EXTEND_DAYS: ${{ inputs.extend_days || '90' }}
+          BUDGET_CAP_XLM: ${{ inputs.budget_cap_xlm || '50' }}
+          BATCH_SIZE: ${{ inputs.batch_size || '20' }}
+          DRY_RUN: ${{ steps.treasury.outputs.configured == 'true' && 'false' || 'true' }}
+        run: |
+          set -o pipefail
+          python3 scripts/ttl_keeper.py \
+            --deployment deployments/testnet.json \
+            --threshold-days "$THRESHOLD_DAYS" \
+            --extend-days "$EXTEND_DAYS" \
+            --budget-cap-xlm "$BUDGET_CAP_XLM" \
+            --batch-size "$BATCH_SIZE" \
+            --source ttl-treasury \
+            --key-file "$RUNNER_TEMP/treasury.key" \
+            $([ "$DRY_RUN" = "true" ] && echo --dry-run) \
+            | tee "$RUNNER_TEMP/keeper-report.txt"
+
+      - name: Enforce budget cap
+        if: always()
+        run: |
+          # The keeper exits non-zero when the estimated cost exceeds the cap;
+          # surface that as an alert rather than a silent failure.
+          if [ ! -f "$RUNNER_TEMP/keeper-report.txt" ]; then
+            echo "::error::TTL keeper produced no report"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/keeper-report.txt"
+
+      - name: Alert on failure
+        if: failure()
+        env:
+          ALERT_WEBHOOK: ${{ secrets.TTL_ALERT_WEBHOOK }}
+        run: |
+          if [ -n "$ALERT_WEBHOOK" ]; then
+            curl -sSfL -X POST -H 'Content-Type: application/json' \
+              -d "{\"text\":\"TTL keeper failed for ${{ github.repository }} run ${{ github.run_id }}\"}" \
+              "$ALERT_WEBHOOK" || true
+          fi
+          echo "::error::TTL keeper failed; see the job log for the cost report"

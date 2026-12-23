@@ -1009,3 +1009,94 @@ pub fn template_price_set(
     }
     .publish(env);
 }
+
+/// Emitted when a portfolio update is applied from an off-chain signed
+/// payload submitted by a relayer. `owner_pubkey` is the 32-byte ed25519 key
+/// the signature was verified against; `nonce` is the consumed per-owner
+/// nonce; `relayer` is the account that submitted the transaction.
+#[contractevent(topics = ["port_sig"], data_format = "vec")]
+pub struct PortfolioUpdatedSigned {
+    pub owner: Address,
+    pub owner_pubkey: BytesN<32>,
+    pub ipfs_cid: String,
+    pub nonce: u64,
+    pub relayer: Address,
+}
+
+/// Emits `port_sig` with fields
+/// `(owner, owner_pubkey, ipfs_cid, nonce, relayer)`.
+pub fn portfolio_updated_signed(
+    env: &Env,
+    owner: &Address,
+    owner_pubkey: &BytesN<32>,
+    ipfs_cid: &String,
+    nonce: u64,
+    relayer: &Address,
+) {
+    PortfolioUpdatedSigned {
+        owner: owner.clone(),
+        owner_pubkey: owner_pubkey.clone(),
+        ipfs_cid: ipfs_cid.clone(),
+        nonce,
+        relayer: relayer.clone(),
+    }
+    .publish(env);
+}
+
+/// Emitted when the claim throughput limit configuration changes.
+/// `window_ledgers == 0` disables the limits.
+#[contractevent(topics = ["clm_lim"], data_format = "vec")]
+pub struct ClaimLimitSet {
+    pub admin: Address,
+    pub max_claims_per_window: u32,
+    pub window_ledgers: u32,
+    pub max_claims_per_sponsor: u32,
+}
+
+/// Emits `clm_lim` with fields
+/// `(admin, max_claims_per_window, window_ledgers, max_claims_per_sponsor)`.
+pub fn claim_limit_set(
+    env: &Env,
+    admin: &Address,
+    max_claims_per_window: u32,
+    window_ledgers: u32,
+    max_claims_per_sponsor: u32,
+) {
+    ClaimLimitSet {
+        admin: admin.clone(),
+        max_claims_per_window,
+        window_ledgers,
+        max_claims_per_sponsor,
+    }
+    .publish(env);
+}
+
+/// Emitted when a claim is rejected by the global or per-sponsor throughput
+/// limit. `sponsor` is `None` for the global limit.
+#[contractevent(topics = ["clm_deny"], data_format = "vec")]
+pub struct ClaimLimitExceeded {
+    pub owner: Address,
+    pub sponsor: Option<Address>,
+    pub window_id: u64,
+    pub count: u32,
+    pub limit: u32,
+}
+
+/// Emits `clm_deny` with fields `(owner, sponsor, window_id, count, limit)`.
+pub fn claim_limit_exceeded(
+    env: &Env,
+    owner: &Address,
+    sponsor: Option<&Address>,
+    window_id: u64,
+    count: u32,
+    limit: u32,
+) {
+    ClaimLimitExceeded {
+        owner: owner.clone(),
+        sponsor: sponsor.cloned(),
+        window_id,
+        count,
+        limit,
+    }
+    .publish(env);
+}
