@@ -840,6 +840,30 @@ impl FolderContract {
         nft_mint::claim_and_mint(&env, &owner, &folder_name, template_id, &ipfs_cid)
     }
 
+    /// Like `claim_and_mint`, but lets the caller prepay a longer rent
+    /// horizon: `ttl_ledgers` is the number of ledgers every persistent entry
+    /// created by the claim should stay live for. `None` keeps the default
+    /// horizon (`PERSISTENT_BUMP_AMOUNT`). Values above the host's
+    /// `max_entry_ttl` are rejected with `InvalidTtl`.
+    pub fn claim_and_mint_v2(
+        env: Env,
+        owner: Address,
+        folder_name: String,
+        template_id: u32,
+        ipfs_cid: String,
+        ttl_ledgers: Option<u32>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::claim_and_mint_v2(
+            &env,
+            &owner,
+            &folder_name,
+            template_id,
+            &ipfs_cid,
+            ttl_ledgers,
+        )
+    }
+
     pub fn update_portfolio(
         env: Env,
         owner: Address,
@@ -960,6 +984,19 @@ impl FolderContract {
     /// extended (missing keys are skipped).
     pub fn extend_owner_ttl(env: Env, owner: Address) -> u32 {
         storage::extend_owner_ttl(&env, &owner)
+    }
+
+    /// Extends the TTL of all persistent keys belonging to `owner` to
+    /// `ledgers` ledgers from now, bounded by the host's `max_entry_ttl`.
+    /// Callable without auth; does not modify any data. Returns the number of
+    /// keys extended (missing keys are skipped). Fails with `InvalidTtl` when
+    /// `ledgers` is zero or exceeds `max_entry_ttl`.
+    pub fn extend_owner_ttl_to(
+        env: Env,
+        owner: Address,
+        ledgers: u32,
+    ) -> Result<u32, ContractError> {
+        storage::extend_owner_ttl_to(&env, &owner, ledgers)
     }
 
     /// Extends the TTL of the template entry and the template list. Callable

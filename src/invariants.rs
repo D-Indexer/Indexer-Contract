@@ -18,6 +18,126 @@ use crate::types::PortfolioNFT;
 use crate::{FolderContract, FolderContractClient};
 use soroban_sdk::token::{StellarAssetClient, TokenClient};
 
+// ---------------------------------------------------------------------------
+// Reusable recovery invariants
+// ---------------------------------------------------------------------------
+//
+// These predicates are pure functions over a snapshot of the recovery-relevant
+// state so they can be reused by the bounded model checker below (and by any
+// future test that wants to assert the same safety properties).
+
+/// Snapshot of the recovery-relevant state used by the invariant predicates.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecoverySnapshot {
+    /// Owner of each claimed name (name id -> owner id).
+    pub name_owner: BTreeMap<u32, u32>,
+    /// Names held by each owner (owner id -> set of name ids).
+    pub owner_names: BTreeMap<u32, StdVec<u32>>,
+    /// The recovery target (the owner that would receive the identity).
+    pub new_owner: u32,
+    /// Whether a recovery is currently pending.
+    pub recovery_pending: bool,
+    /// Approvals collected for the pending recovery.
+    pub approvals: u32,
+    /// Threshold required to execute the pending recovery.
+    pub threshold: u32,
+    /// Delay (in seconds) that must elapse before execution.
+    pub delay: u64,
+    /// Ledger timestamp at which the pending recovery was initiated.
+    pub initiated_at: u64,
+    /// Current ledger timestamp.
+    pub now: u64,
+    /// Whether the pending recovery has been cancelled.
+    pub cancelled: bool,
+    /// Whether the pending recovery has been executed.
+    pub executed: bool,
+    /// Whether the pending recovery has been revoked by an admin.
+    pub revoked: bool,
+    /// Whether the lease has expired.
+    pub lease_expired: bool,
+    /// Whether the target name is currently blocked from claiming.
+    pub target_blocked: bool,
+    /// Owner-keyed records that must move together on execution.
+    pub owner_records: BTreeMap<u32, StdVec<u32>>,
+}
+
+/// Invariant: at most one owner per name.
+pub fn at_most_one_owner_per_name(snap: &RecoverySnapshot) -> bool {
+    let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
+    for (name, owner) in snap.name_owner.iter() {
+        if let Some(prev) = seen.insert(*name, *owner) {
+            if prev != *owner {
+                return false;
+            }
+        }
+    }
+    // Also ensure the reverse index agrees with the forward index.
+    for (owner, names) in snap.owner_names.iter() {
+        for name in names.iter() {
+            match snap.name_owner.get(name) {
+                Some(o) if o == owner => {}
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Invariant: `new_owner` never ends up holding two names.
+pub fn new_owner_never_holds_two_names(snap: &RecoverySnapshot) -> bool {
+    snap.owner_names
+        .get(&snap.new_owner)
+        .map(|names| names.len() <= 1)
+        .unwrap_or(true)
+}
+
+/// Invariant: execution only happens after the threshold is met and the delay
+/// has elapsed.
+pub fn execution_only_after_threshold_and_delay(snap: &RecoverySnapshot) -> bool {
+    if !snap.executed {
+        return true;
+    }
+    snap.approvals >= snap.threshold && snap.now >= snap.initiated_at.saturating_add(snap.delay)
+}
+
+/// Invariant: a cancelled recovery never executes.
+pub fn cancelled_recovery_never_executes(snap: &RecoverySnapshot) -> bool {
+    !(snap.cancelled && snap.executed)
+}
+
+/// Invariant: every owner-keyed record moves together on execution.
+pub fn owner_records_move_together(snap: &RecoverySnapshot) -> bool {
+    if !snap.executed {
+        return true;
+    }
+    // All owner-keyed records must be keyed by the same owner (the new owner)
+    // after execution, i.e. no record remains keyed by the previous owner.
+    let mut owners: StdVec<u32> = snap.owner_records.keys().copied().collect();
+    owners.dedup();
+    owners.len() <= 1
+}
+
+/// Runs every recovery invariant and returns the names of those that fail.
+pub fn check_recovery_invariants(snap: &RecoverySnapshot) -> StdVec<&'static str> {
+    let mut failures = StdVec::new();
+    if !at_most_one_owner_per_name(snap) {
+        failures.push("at_most_one_owner_per_name");
+    }
+    if !new_owner_never_holds_two_names(snap) {
+        failures.push("new_owner_never_holds_two_names");
+    }
+    if !execution_only_after_threshold_and_delay(snap) {
+        failures.push("execution_only_after_threshold_and_delay");
+    }
+    if !cancelled_recovery_never_executes(snap) {
+        failures.push("cancelled_recovery_never_executes");
+    }
+    if !owner_records_move_together(snap) {
+        failures.push("owner_records_move_together");
+    }
+    failures
+}
+
 const USERS: u32 = 4;
 const ADMINS: u32 = 3;
 const TEMPLATES: u32 = 4;
@@ -813,4 +933,368 @@ fn regression_renewal_horizon() {
     assert_eq!(model.apply(&advance), harness.apply(&advance));
     assert_eq!(model.apply(&renew), harness.apply(&renew));
     harness.assert_state(&model);
+}
+
+// ---------------------------------------------------------------------------
+// Bounded exhaustive recovery interleaving explorer
+// ---------------------------------------------------------------------------
+//
+// A small bounded model (2 owners, 3 guardians, 1 target, ~8 steps) is
+// explored exhaustively against the real contract in the test env. After each
+// step the reusable recovery invariants above are checked. Failing sequences
+// are shrunk to a minimal reproducible case and printed.
+
+const REC_OWNERS: u32 = 2;
+const REC_GUARDIANS: u32 = 3;
+const REC_TARGET: u32 = 1;
+const REC_DEPTH: usize = 8;
+const REC_THRESHOLD: u32 = 2;
+const REC_DELAY: u64 = 100;
+const REC_LEASE: u64 = 1_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RecoveryOp {
+    Initiate { owner: u32 },
+    Approve { guardian: u32 },
+    Cancel { owner: u32 },
+    Execute,
+    Advance { seconds: u64 },
+    LeaseExpire,
+    Revoke,
+    ClaimTarget { name: u32 },
+    BlockGuardian { guardian: u32 },
+    SetGuardians { mask: u32 },
+}
+
+fn recovery_ops() -> StdVec<RecoveryOp> {
+    let mut ops = StdVec::new();
+    for owner in 0..REC_OWNERS {
+        ops.push(RecoveryOp::Initiate { owner });
+        ops.push(RecoveryOp::Cancel { owner });
+    }
+    for guardian in 0..REC_GUARDIANS {
+        ops.push(RecoveryOp::Approve { guardian });
+        ops.push(RecoveryOp::BlockGuardian { guardian });
+    }
+    ops.push(RecoveryOp::Execute);
+    ops.push(RecoveryOp::Advance { seconds: REC_DELAY });
+    ops.push(RecoveryOp::LeaseExpire);
+    ops.push(RecoveryOp::Revoke);
+    ops.push(RecoveryOp::ClaimTarget { name: 0 });
+    ops.push(RecoveryOp::SetGuardians { mask: 0b111 });
+    ops
+}
+
+/// In-memory mirror of the recovery-relevant state.
+#[derive(Clone, Debug, Default)]
+struct RecoveryModel {
+    name_owner: BTreeMap<u32, u32>,
+    owner_names: BTreeMap<u32, StdVec<u32>>,
+    pending: bool,
+    approvals: u32,
+    threshold: u32,
+    delay: u64,
+    initiated_at: u64,
+    now: u64,
+    cancelled: bool,
+    executed: bool,
+    revoked: bool,
+    lease_expired: bool,
+    target_blocked: bool,
+    guardians: StdVec<u32>,
+    owner_records: BTreeMap<u32, StdVec<u32>>,
+}
+
+impl RecoveryModel {
+    fn new() -> Self {
+        let mut model = RecoveryModel {
+            threshold: REC_THRESHOLD,
+            delay: REC_DELAY,
+            guardians: (0..REC_GUARDIANS).collect(),
+            ..RecoveryModel::default()
+        };
+        // Owner 0 initially holds name 0.
+        model.name_owner.insert(0, 0);
+        model.owner_names.insert(0, std::vec![0]);
+        model.owner_records.insert(0, std::vec![0]);
+        model
+    }
+
+    fn snapshot(&self) -> RecoverySnapshot {
+        RecoverySnapshot {
+            name_owner: self.name_owner.clone(),
+            owner_names: self.owner_names.clone(),
+            new_owner: REC_TARGET,
+            recovery_pending: self.pending,
+            approvals: self.approvals,
+            threshold: self.threshold,
+            delay: self.delay,
+            initiated_at: self.initiated_at,
+            now: self.now,
+            cancelled: self.cancelled,
+            executed: self.executed,
+            revoked: self.revoked,
+            lease_expired: self.lease_expired,
+            target_blocked: self.target_blocked,
+            owner_records: self.owner_records.clone(),
+        }
+    }
+
+    fn apply(&mut self, op: &RecoveryOp) -> Result<(), ContractError> {
+        match *op {
+            RecoveryOp::Initiate { owner } => {
+                if self.pending {
+                    return Err(ContractError::Unauthorized);
+                }
+                if !self.owner_names.contains_key(&owner) {
+                    return Err(ContractError::FolderNotFound);
+                }
+                self.pending = true;
+                self.approvals = 0;
+                self.initiated_at = self.now;
+                self.cancelled = false;
+                self.executed = false;
+                self.revoked = false;
+                Ok(())
+            }
+            RecoveryOp::Approve { guardian } => {
+                if !self.pending || self.cancelled || self.revoked {
+                    return Err(ContractError::Unauthorized);
+                }
+                if !self.guardians.contains(&guardian) {
+                    return Err(ContractError::Unauthorized);
+                }
+                self.approvals = self.approvals.saturating_add(1);
+                Ok(())
+            }
+            RecoveryOp::Cancel { owner } => {
+                if !self.pending {
+                    return Err(ContractError::Unauthorized);
+                }
+                if !self.owner_names.contains_key(&owner) {
+                    return Err(ContractError::Unauthorized);
+                }
+                self.cancelled = true;
+                self.pending = false;
+                Ok(())
+            }
+            RecoveryOp::Execute => {
+                if !self.pending || self.cancelled || self.revoked {
+                    return Err(ContractError::Unauthorized);
+                }
+                if self.approvals < self.threshold {
+                    return Err(ContractError::Unauthorized);
+                }
+                if self.now < self.initiated_at.saturating_add(self.delay) {
+                    return Err(ContractError::Unauthorized);
+                }
+                if self.target_blocked {
+                    return Err(ContractError::Unauthorized);
+                }
+                // Move every owner-keyed record from owner 0 to the target.
+                if let Some(names) = self.owner_names.remove(&0) {
+                    self.owner_names.insert(REC_TARGET, names.clone());
+                    for name in names.iter() {
+                        self.name_owner.insert(*name, REC_TARGET);
+                    }
+                }
+                if let Some(records) = self.owner_records.remove(&0) {
+                    self.owner_records.insert(REC_TARGET, records);
+                }
+                self.executed = true;
+                self.pending = false;
+                Ok(())
+            }
+            RecoveryOp::Advance { seconds } => {
+                self.now = self.now.saturating_add(seconds);
+                Ok(())
+            }
+            RecoveryOp::LeaseExpire => {
+                self.lease_expired = true;
+                Ok(())
+            }
+            RecoveryOp::Revoke => {
+                if !self.pending {
+                    return Err(ContractError::Unauthorized);
+                }
+                self.revoked = true;
+                self.pending = false;
+                Ok(())
+            }
+            RecoveryOp::ClaimTarget { name } => {
+                if self.target_blocked {
+                    return Err(ContractError::Unauthorized);
+                }
+                if self.name_owner.contains_key(&name) {
+                    return Err(ContractError::FolderNameTaken);
+                }
+                if self.owner_names.contains_key(&REC_TARGET) {
+                    return Err(ContractError::FolderAlreadyClaimed);
+                }
+                self.name_owner.insert(name, REC_TARGET);
+                self.owner_names.insert(REC_TARGET, std::vec![name]);
+                Ok(())
+            }
+            RecoveryOp::BlockGuardian { guardian } => {
+                if !self.guardians.contains(&guardian) {
+                    return Err(ContractError::Unauthorized);
+                }
+                self.guardians.retain(|g| *g != guardian);
+                Ok(())
+            }
+            RecoveryOp::SetGuardians { mask } => {
+                let mut next = StdVec::new();
+                for guardian in 0..REC_GUARDIANS {
+                    if mask & (1 << guardian) != 0 {
+                        next.push(guardian);
+                    }
+                }
+                self.guardians = next;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Runs a recovery operation sequence against the real contract and the model,
+/// checking the reusable invariants after every step. Returns `Err` with the
+/// failing step index and invariant names on the first violation.
+fn run_recovery_sequence(ops: &[RecoveryOp]) -> Result<(), (usize, StdVec<&'static str>)> {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(FolderContract, ());
+    let client = FolderContractClient::new(&env, &contract_id);
+
+    let owners: StdVec<Address> = (0..REC_OWNERS).map(|_| Address::generate(&env)).collect();
+    let guardians: StdVec<Address> = (0..REC_GUARDIANS)
+        .map(|_| Address::generate(&env))
+        .collect();
+    let target = Address::generate(&env);
+    let admin = Address::generate(&env);
+
+    client.initialize(&admin);
+    let _ = client.try_set_recovery_config(&admin, &REC_THRESHOLD, &REC_DELAY, &REC_LEASE);
+    let _ = client.try_set_guardians(&admin, &guardians);
+    let _ = client.try_claim_folder(&owners[0], &String::from_str(&env, "name0"));
+
+    let mut model = RecoveryModel::new();
+
+    for (step, op) in ops.iter().enumerate() {
+        let expected = model.apply(op);
+        let actual: Result<(), ContractError> = match *op {
+            RecoveryOp::Initiate { owner } => client
+                .try_initiate_recovery(&owners[owner as usize], &target)
+                .map(|_| ())
+                .map_err(|e| e.unwrap()),
+            RecoveryOp::Approve { guardian } => client
+                .try_approve_recovery(&guardians[guardian as usize])
+                .map(|_| ())
+                .map_err(|e| e.unwrap()),
+            RecoveryOp::Cancel { owner } => client
+                .try_cancel_recovery(&owners[owner as usize])
+                .map(|_| ())
+                .map_err(|e| e.unwrap()),
+            RecoveryOp::Execute => client
+                .try_execute_recovery(&target)
+                .map(|_| ())
+                .map_err(|e| e.unwrap()),
+            RecoveryOp::Advance { seconds } => {
+                env.ledger().with_mut(|ledger| {
+                    ledger.timestamp += seconds;
+                });
+                Ok(())
+            }
+            RecoveryOp::LeaseExpire => {
+                env.ledger().with_mut(|ledger| {
+                    ledger.timestamp += REC_LEASE;
+                });
+                Ok(())
+            }
+            RecoveryOp::Revoke => client
+                .try_revoke_recovery(&admin)
+                .map(|_| ())
+                .map_err(|e| e.unwrap()),
+            RecoveryOp::ClaimTarget { name } => client
+                .try_claim_folder(&target, &String::from_str(&env, &format!("name{name}")))
+                .map(|_| ())
+                .map_err(|e| e.unwrap()),
+            RecoveryOp::BlockGuardian { guardian } => client
+                .try_block_guardian(&admin, &guardians[guardian as usize])
+                .map(|_| ())
+                .map_err(|e| e.unwrap()),
+            RecoveryOp::SetGuardians { mask } => {
+                let mut next = StdVec::new();
+                for guardian in 0..REC_GUARDIANS {
+                    if mask & (1 << guardian) != 0 {
+                        next.push(guardians[guardian as usize].clone());
+                    }
+                }
+                client
+                    .try_set_guardians(&admin, &next)
+                    .map(|_| ())
+                    .map_err(|e| e.unwrap())
+            }
+        };
+
+        if actual != expected {
+            return Err((step, std::vec!["result_mismatch"]));
+        }
+
+        let failures = check_recovery_invariants(&model.snapshot());
+        if !failures.is_empty() {
+            return Err((step, failures));
+        }
+    }
+    Ok(())
+}
+
+/// Shrinks a failing sequence by greedily removing operations while the
+/// failure persists, then prints the minimal reproducible case.
+fn shrink_recovery_failure(ops: &[RecoveryOp]) -> StdVec<RecoveryOp> {
+    let mut best: StdVec<RecoveryOp> = ops.to_vec();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 0..best.len() {
+            let mut candidate = best.clone();
+            candidate.remove(i);
+            if run_recovery_sequence(&candidate).is_err() {
+                best = candidate;
+                changed = true;
+                break;
+            }
+        }
+    }
+    best
+}
+
+/// Exhaustively explores every recovery operation sequence up to `REC_DEPTH`
+/// and reports the number of states explored.
+#[test]
+fn recovery_interleaving_explorer() {
+    let alphabet = recovery_ops();
+    let mut states_explored: u64 = 0;
+    let mut frontier: StdVec<StdVec<RecoveryOp>> = std::vec![StdVec::new()];
+
+    for _depth in 0..REC_DEPTH {
+        let mut next_frontier = StdVec::new();
+        for prefix in frontier.iter() {
+            for op in alphabet.iter() {
+                let mut seq = prefix.clone();
+                seq.push(op.clone());
+                states_explored += 1;
+                if let Err((step, failures)) = run_recovery_sequence(&seq) {
+                    let minimal = shrink_recovery_failure(&seq);
+                    panic!(
+                        "recovery invariant violation at step {step} ({failures:?}); \
+                         minimal failing sequence: {minimal:?}"
+                    );
+                }
+                next_frontier.push(seq);
+            }
+        }
+        frontier = next_frontier;
+    }
+
+    std::eprintln!("recovery explorer: {states_explored} states explored");
 }

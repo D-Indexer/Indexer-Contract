@@ -137,6 +137,39 @@ Constants are in [`src/constants.rs`](../src/constants.rs). One day is about 17,
   `stellar contract restore`; it is not lost.
 - Read-only calls that are only simulated, never submitted, don't persist extensions.
 
+### Prepaid horizon (`ttl_ledgers`)
+
+`claim_and_mint_v2` accepts an optional `ttl_ledgers` argument, and
+`extend_owner_ttl_to(owner, ledgers)` lets an existing owner top up the horizon of their
+entries. Both are bounded by the network maximum: a request above `max_entry_ttl` (read from
+the host, about 180 days / 3,110,400 ledgers) is rejected rather than silently clamped, and a
+request below the default 120-day horizon is rejected as well, since it would shorten the
+entry. Omitting the argument keeps the default 120-day policy.
+
+What a user is buying with a longer horizon is **rent, not ownership**. The TTL is the number
+of ledgers an entry stays live before the network archives it; it says nothing about who owns
+the Folder, the portfolio or the template. Ownership is recorded separately (`FolderOwner`,
+`OwnerFolder`, `Portfolio`) and is unaffected by TTL. A longer horizon simply means the entry
+does not need to be touched or restored for that many ledgers, and the user pays the
+corresponding storage rent up front. Extending past `max_entry_ttl` is not possible in one
+call; the rent pool or a keeper can keep extending the entry afterwards.
+
+### Reading the rent cost from a `can_claim` preview
+
+`can_claim` returns the claim quote (price tier, fee, etc.) but not the resource fee: the
+resource fee depends on the simulated footprint and is computed by the host, not by the
+contract. Clients should simulate the claim (or `extend_owner_ttl_to`) call with the desired
+`ttl_ledgers` and read the estimate from the simulation result:
+
+- Soroban RPC `simulateTransaction` returns `minResourceFee` (in stroops) alongside the
+  footprint; that is the total resource fee for the transaction, including the storage rent
+  for the extended entries.
+- With the Rust SDK, `env.cost_estimate().resources()` inside a test gives `write_bytes`,
+  `read_bytes` and the entry counts; the fee is derived from those by the host.
+- The difference between simulating with the default horizon and with a custom `ttl_ledgers`
+  is the extra rent the user prepays.
+=======
+
 ## Upgrades
 
 `upgrade(admin, new_wasm_hash)` is admin-only and calls

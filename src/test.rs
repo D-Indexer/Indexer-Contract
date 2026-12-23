@@ -3629,6 +3629,450 @@ fn test_usage_counters_stay_consistent_across_random_switches() {
     );
 }
 
+// ── #362: lease state-machine matrix harness ────────────────────────────────
+
+/// Exhaustive time-travel matrix over the lease state machine.
+///
+/// The expected outcome for every `(state, operation, actor)` combination is
+/// checked in at `tests/lease_matrix.csv`. The harness drives the real
+/// contract through exact boundary timestamps (`expiry - 1`, `expiry`,
+/// `expiry + grace - 1`, `expiry + grace`) and fails on any combination that
+/// is not listed in the table, so adding a new name-related entry point
+/// requires registering it in the CSV.
+mod lease_matrix {
+    use super::*;
+    use crate::constants::{DAY_IN_LEDGERS, MIN_GRACE_DAYS, MIN_LEASE_PERIOD_DAYS};
+
+    /// The four lease states exercised by the matrix.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum LeaseState {
+        Active,
+        GraceStart,
+        GraceEnd,
+        Released,
+    }
+
+    impl LeaseState {
+        fn from_csv(s: &str) -> Self {
+            match s {
+                "Active" => LeaseState::Active,
+                "GraceStart" => LeaseState::GraceStart,
+                "GraceEnd" => LeaseState::GraceEnd,
+                "Released" => LeaseState::Released,
+                other => panic!("unknown lease state in lease_matrix.csv: {other}"),
+            }
+        }
+
+        fn as_str(self) -> &'static str {
+            match self {
+                LeaseState::Active => "Active",
+                LeaseState::GraceStart => "GraceStart",
+                LeaseState::GraceEnd => "GraceEnd",
+                LeaseState::Released => "Released",
+            }
+        }
+    }
+
+    /// Every name-related entry point covered by the matrix.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum NameOp {
+        Claim,
+        Renew,
+        Resolve,
+        Records,
+        PaymentAddress,
+        Recovery,
+        Revoke,
+        Mint,
+        Update,
+    }
+
+    impl NameOp {
+        const ALL: [NameOp; 9] = [
+            NameOp::Claim,
+            NameOp::Renew,
+            NameOp::Resolve,
+            NameOp::Records,
+            NameOp::PaymentAddress,
+            NameOp::Recovery,
+            NameOp::Revoke,
+            NameOp::Mint,
+            NameOp::Update,
+        ];
+
+        fn from_csv(s: &str) -> Self {
+            match s {
+                "claim" => NameOp::Claim,
+                "renew" => NameOp::Renew,
+                "resolve" => NameOp::Resolve,
+                "records" => NameOp::Records,
+                "payment_address" => NameOp::PaymentAddress,
+                "recovery" => NameOp::Recovery,
+                "revoke" => NameOp::Revoke,
+                "mint" => NameOp::Mint,
+                "update" => NameOp::Update,
+                other => panic!("unknown operation in lease_matrix.csv: {other}"),
+            }
+        }
+
+        fn as_str(self) -> &'static str {
+            match self {
+                NameOp::Claim => "claim",
+                NameOp::Renew => "renew",
+                NameOp::Resolve => "resolve",
+                NameOp::Records => "records",
+                NameOp::PaymentAddress => "payment_address",
+                NameOp::Recovery => "recovery",
+                NameOp::Revoke => "revoke",
+                NameOp::Mint => "mint",
+                NameOp::Update => "update",
+            }
+        }
+    }
+
+    /// The actors that may attempt an operation.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Actor {
+        Holder,
+        NewClaimant,
+        Guardian,
+        Admin,
+    }
+
+    impl Actor {
+        const ALL: [Actor; 4] = [
+            Actor::Holder,
+            Actor::NewClaimant,
+            Actor::Guardian,
+            Actor::Admin,
+        ];
+
+        fn from_csv(s: &str) -> Self {
+            match s {
+                "holder" => Actor::Holder,
+                "new_claimant" => Actor::NewClaimant,
+                "guardian" => Actor::Guardian,
+                "admin" => Actor::Admin,
+                other => panic!("unknown actor in lease_matrix.csv: {other}"),
+            }
+        }
+
+        fn as_str(self) -> &'static str {
+            match self {
+                Actor::Holder => "holder",
+                Actor::NewClaimant => "new_claimant",
+                Actor::Guardian => "guardian",
+                Actor::Admin => "admin",
+            }
+        }
+    }
+
+    /// The expected outcome of one matrix cell.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Outcome {
+        Ok,
+        Err(ContractError),
+    }
+
+    impl Outcome {
+        fn from_csv(s: &str) -> Self {
+            if s == "ok" {
+                return Outcome::Ok;
+            }
+            let code = s
+                .strip_prefix("err:")
+                .unwrap_or_else(|| panic!("malformed outcome in lease_matrix.csv: {s}"));
+            Outcome::Err(ContractError::from_code(
+                code.parse::<u32>()
+                    .unwrap_or_else(|_| panic!("non-numeric error code in lease_matrix.csv: {s}")),
+            ))
+        }
+    }
+
+    /// One row of `tests/lease_matrix.csv`.
+    struct MatrixRow {
+        state: LeaseState,
+        op: NameOp,
+        actor: Actor,
+        outcome: Outcome,
+    }
+
+    fn matrix_csv_path() -> std::string::String {
+        std::format!("{}/../tests/lease_matrix.csv", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn load_matrix() -> std::vec::Vec<MatrixRow> {
+        let raw = std::fs::read_to_string(matrix_csv_path())
+            .expect("tests/lease_matrix.csv must exist");
+        let mut rows = std::vec::Vec::new();
+        for (i, line) in raw.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with("state,") {
+                continue;
+            }
+            let cols: std::vec::Vec<&str> = line.split(',').map(|c| c.trim()).collect();
+            assert_eq!(
+                cols.len(),
+                4,
+                "tests/lease_matrix.csv line {} must have 4 columns",
+                i + 1
+            );
+            rows.push(MatrixRow {
+                state: LeaseState::from_csv(cols[0]),
+                op: NameOp::from_csv(cols[1]),
+                actor: Actor::from_csv(cols[2]),
+                outcome: Outcome::from_csv(cols[3]),
+            });
+        }
+        assert!(!rows.is_empty(), "tests/lease_matrix.csv must not be empty");
+        rows
+    }
+
+    fn lookup<'a>(
+        rows: &'a [MatrixRow],
+        state: LeaseState,
+        op: NameOp,
+        actor: Actor,
+    ) -> Option<&'a MatrixRow> {
+        rows.iter()
+            .find(|r| r.state == state && r.op == op && r.actor == actor)
+    }
+
+    /// The lease configuration used by the matrix: the shortest allowed
+    /// period and grace so the boundary timestamps stay small.
+    const PERIOD_DAYS: u32 = MIN_LEASE_PERIOD_DAYS;
+    const GRACE_DAYS: u32 = MIN_GRACE_DAYS;
+
+    fn period_seconds() -> u64 {
+        PERIOD_DAYS as u64 * 86_400
+    }
+
+    fn grace_seconds() -> u64 {
+        GRACE_DAYS as u64 * 86_400
+    }
+
+    /// The exact timestamp for a state boundary.
+    fn boundary_timestamp(state: LeaseState) -> u64 {
+        match state {
+            LeaseState::Active => period_seconds() - 1,
+            LeaseState::GraceStart => period_seconds(),
+            LeaseState::GraceEnd => period_seconds() + grace_seconds() - 1,
+            LeaseState::Released => period_seconds() + grace_seconds(),
+        }
+    }
+
+    /// The `LeaseState` the contract reports at a boundary timestamp.
+    fn expected_lease_state(state: LeaseState) -> crate::types::LeaseState {
+        match state {
+            LeaseState::Active => crate::types::LeaseState::Active,
+            LeaseState::GraceStart | LeaseState::GraceEnd => crate::types::LeaseState::Grace,
+            LeaseState::Released => crate::types::LeaseState::Released,
+        }
+    }
+
+    struct MatrixEnv {
+        t: TestEnv,
+        holder: Address,
+        new_claimant: Address,
+        guardian: Address,
+        name: String,
+    }
+
+    /// Builds a claimed, leased, minted name and moves the ledger to the exact
+    /// boundary timestamp for `state`.
+    fn prepare(state: LeaseState) -> MatrixEnv {
+        let t = TestEnv::new();
+        let holder = Address::generate(&t.env);
+        let new_claimant = Address::generate(&t.env);
+        let guardian = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "matrix.folder");
+
+        t.client()
+            .register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client().set_lease_config(&t.admin, &PERIOD_DAYS, &GRACE_DAYS);
+        t.client().claim_folder(&holder, &name);
+        t.client().lease_folder(&holder, &name, &period_seconds());
+        t.client()
+            .mint_portfolio(&holder, &1u32, &portfolio_cid(&t.env));
+
+        let guardians = Vec::from_slice(&t.env, &[&guardian]);
+        t.client().set_guardians(&holder, &guardians);
+
+        // Move the wall clock to the exact boundary timestamp.
+        let target = boundary_timestamp(state);
+        let now = t.env.ledger().timestamp();
+        assert!(target >= now, "boundary timestamp must be in the future");
+        t.env.ledger().with_mut(|l| {
+            l.timestamp = target;
+        });
+
+        // Assert the contract agrees with the state we are testing.
+        let actual = t.env.as_contract(&t.contract_id, || {
+            crate::identity_map::lease_state(&t.env, &holder)
+        });
+        assert_eq!(
+            actual,
+            expected_lease_state(state),
+            "lease_state mismatch at boundary for {:?}",
+            state
+        );
+
+        MatrixEnv {
+            t,
+            holder,
+            new_claimant,
+            guardian,
+            name,
+        }
+    }
+
+    fn actor_address(env: &MatrixEnv, actor: Actor) -> Address {
+        match actor {
+            Actor::Holder => env.holder.clone(),
+            Actor::NewClaimant => env.new_claimant.clone(),
+            Actor::Guardian => env.guardian.clone(),
+            Actor::Admin => env.t.admin.clone(),
+        }
+    }
+
+    /// Runs one matrix cell and reduces the result to an `Outcome`.
+    fn run_op(env: &MatrixEnv, op: NameOp, actor: Actor) -> Outcome {
+        let t = &env.t;
+        let who = actor_address(env, actor);
+        let client = t.client();
+        let cid = portfolio_cid(&t.env);
+
+        let result: Result<(), Result<ContractError, soroban_sdk::InvokeError>> = match op {
+            NameOp::Claim => client
+                .try_claim_folder(&who, &env.name)
+                .map(|_| ()),
+            NameOp::Renew => client
+                .try_lease_folder(&who, &env.name, &period_seconds())
+                .map(|_| ()),
+            NameOp::Resolve => client.try_get_folder(&env.name).map(|_| ()),
+            NameOp::Records => client.try_get_identity(&who).map(|_| ()),
+            NameOp::PaymentAddress => client
+                .try_set_payment_address(&who, &env.new_claimant)
+                .map(|_| ()),
+            NameOp::Recovery => client
+                .try_initiate_recovery(&who, &env.holder, &env.new_claimant)
+                .map(|_| ()),
+            NameOp::Revoke => client
+                .try_revoke_folder(&who, &env.name, &1u32)
+                .map(|_| ()),
+            NameOp::Mint => client
+                .try_mint_portfolio(&who, &1u32, &cid)
+                .map(|_| ()),
+            NameOp::Update => client
+                .try_update_portfolio(&who, &cid)
+                .map(|_| ()),
+        };
+
+        match result {
+            Ok(_) => Outcome::Ok,
+            Err(Ok(e)) => Outcome::Err(e),
+            Err(_) => panic!("unexpected host error for {:?}/{:?}", op, actor),
+        }
+    }
+
+    #[test]
+    fn lease_matrix_covers_every_state_op_actor_combination() {
+        let rows = load_matrix();
+        for state in [
+            LeaseState::Active,
+            LeaseState::GraceStart,
+            LeaseState::GraceEnd,
+            LeaseState::Released,
+        ] {
+            for op in NameOp::ALL {
+                for actor in Actor::ALL {
+                    assert!(
+                        lookup(&rows, state, op, actor).is_some(),
+                        "tests/lease_matrix.csv is missing ({}, {}, {}); \
+                         register the new combination in the table",
+                        state.as_str(),
+                        op.as_str(),
+                        actor.as_str()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lease_matrix_matches_contract_behaviour() {
+        let rows = load_matrix();
+        for state in [
+            LeaseState::Active,
+            LeaseState::GraceStart,
+            LeaseState::GraceEnd,
+            LeaseState::Released,
+        ] {
+            for op in NameOp::ALL {
+                for actor in Actor::ALL {
+                    let row = lookup(&rows, state, op, actor).unwrap_or_else(|| {
+                        panic!(
+                            "tests/lease_matrix.csv is missing ({}, {}, {})",
+                            state.as_str(),
+                            op.as_str(),
+                            actor.as_str()
+                        )
+                    });
+                    let env = prepare(state);
+                    let actual = run_op(&env, op, actor);
+                    assert_eq!(
+                        actual,
+                        row.outcome,
+                        "lease matrix mismatch for ({}, {}, {})",
+                        state.as_str(),
+                        op.as_str(),
+                        actor.as_str()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lease_config_transitions_mid_lease() {
+        let t = TestEnv::new();
+        let holder = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "config.folder");
+        t.client()
+            .register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client().set_lease_config(&t.admin, &PERIOD_DAYS, &GRACE_DAYS);
+        t.client().claim_folder(&holder, &name);
+        t.client().lease_folder(&holder, &name, &period_seconds());
+
+        // Disable leases mid-lease: the name stays resolvable past expiry.
+        t.client().set_lease_config(&t.admin, &0u32, &0u32);
+        t.env.ledger().with_mut(|l| {
+            l.timestamp = period_seconds() + grace_seconds() + 1;
+        });
+        assert_eq!(t.client().get_folder(&name), holder);
+
+        // Re-enable leases: the original expiry applies again.
+        t.client().set_lease_config(&t.admin, &PERIOD_DAYS, &GRACE_DAYS);
+        assert!(t.client().try_get_folder(&name).is_err());
+
+        // Grace changed mid-lease is honoured at the new boundary.
+        let t2 = TestEnv::new();
+        let holder2 = Address::generate(&t2.env);
+        let name2 = String::from_str(&t2.env, "grace-change.folder");
+        t2.client()
+            .register_template(&t2.admin, &1u32, &template_uri(&t2.env));
+        t2.client().set_lease_config(&t2.admin, &PERIOD_DAYS, &GRACE_DAYS);
+        t2.client().claim_folder(&holder2, &name2);
+        t2.client().lease_folder(&holder2, &name2, &period_seconds());
+        t2.client().set_lease_config(&t2.admin, &PERIOD_DAYS, &(GRACE_DAYS + 1));
+        t2.env.ledger().with_mut(|l| {
+            l.timestamp = period_seconds() + grace_seconds();
+        });
+        // Still inside the extended grace window.
+        assert_eq!(t2.client().get_folder(&name2), holder2);
+    }
+}
+
 // ── #323: name-based reads agree across lease and revocation states ─────────
 
 mod name_read_consistency {

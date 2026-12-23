@@ -134,6 +134,8 @@ interface. CI runs `scripts/gen_readme_tables.py --check` and fails on drift.
 | `cancel_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_cx` | 2, 7, 22 |
 | `upgrade` | `admin: Address, new_wasm_hash: BytesN<32>` | `admin` (must be an admin) | `upgraded` | 2, 7 |
 | `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3); fee token transfer failure aborts the call |
+| `claim_and_mint_v2` | `owner: Address, folder_name: String, template_id: u32, ipfs_cid: String, ttl_ledgers: Option<u32>` | `owner` (also covers the fee transfer) | `folder_cl`, `port_mint` | as `claim_folder` and `mint_portfolio`, plus `InvalidTtl` (42) when `ttl_ledgers` exceeds `max_entry_ttl` |
+| `extend_owner_ttl_to` | `owner: Address, ledgers: u32` | `owner` | `ttl_ext` | 2, `FolderNotFound` (4), `InvalidTtl` (42) |
 | `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2 |
 | `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `CommitmentMismatch` (30), then as `claim_folder` |
 | `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String, deadline_ledger: u32` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder`, `SponsorshipExpired` (38) |
@@ -163,6 +165,26 @@ Notes:
 - `claim_and_mint` is the one-transaction onboarding path: it runs every check of `claim_folder`
   and `mint_portfolio` before writing anything, so a failure leaves no partial state. Both paths
   share the same check and apply code, so they cannot diverge.
+- **Prepaid storage horizon.** `claim_and_mint_v2` takes an optional `ttl_ledgers` and
+  `extend_owner_ttl_to(owner, ledgers)` raises the TTL of every persistent entry owned by
+  `owner` to at least `ledgers` from the current ledger. Both are bounded by the network's
+  `max_entry_ttl` (read from the host); a larger value fails with `InvalidTtl` (42). The default
+  horizon is the ~120 days described in [docs/STORAGE.md](docs/STORAGE.md), and the network
+  maximum is ~180 days per extension, so a longer horizon is reached by calling
+  `extend_owner_ttl_to` again before the current TTL lapses.
+  - **What you are buying:** the right for your Folder, portfolio and other persistent records to
+    stay readable on-chain without anyone having to extend them. It is a storage rent prepayment,
+    not a subscription and not a guarantee of permanence: if the TTL runs out the entries are
+    archived and reads fail until they are restored.
+  - **TTL is not ownership.** Extending a TTL never changes who owns the Folder, never transfers
+    it, and never prevents an admin revoke or a guardian recovery. Ownership is the
+    `FolderOwner`/`OwnerFolder` mapping and the portfolio token; TTL only controls how long the
+    stored bytes remain live.
+  - **Cost preview.** `can_claim` previews include the resource fee estimate for the requested
+    horizon. The fee is not stored on-chain: read it from a simulation of the call
+    (`stellar contract invoke --send=no` or `simulateTransaction`) and look at the
+    `minResourceFee`/`resourceFee` field of the result. The rent component grows with
+    `ttl_ledgers`, so simulate with the exact value you intend to submit.
 - `set_user_template` also updates `template_id` on an existing portfolio.
 - **Mint and update are two-phase.** Every validation, including the royalty quote and the
   min-update-interval check, runs before any write or token transfer. A failed validation never
@@ -374,6 +396,7 @@ Notes:
 | `get_lease_config` | — | `Option<LeaseConfig { period_secs, grace_secs }>` | — |
 | `get_folder_expiry` | `folder_name: String` | `Option<u64>` lease expiry timestamp | — |
 | `get_limits` | — | `Limits` with the unit of every delay: `min_reveal_delay_ledgers`, `reveal_window_ledgers`, `recovery_delay_secs`, `admin_timelock_secs`, `min_update_interval_ledgers`, `max_lease_horizon_secs`, `max_withdraw_per_call`, `max_withdraw_per_day` | — |
+| `get_ttl` | `owner: Address` | `Option<u32>` remaining TTL in ledgers of the owner's persistent entries | — |
 | `get_royalty_balance` | `designer: Address, token: Address` | `i128` accrued, unclaimed royalty balance | — |
 | `get_withdraw_destinations` | — | `Vec<Address>` allowlisted withdrawal destinations | — |
 | `version` | — | `u32` contract version | — |
@@ -424,7 +447,7 @@ fixture, `errors.json`, this README and `src/errors.rs`) is in
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
 | 37 | `AlreadyApproved` | 38 | `SponsorshipExpired` |
 | 39 | `WithdrawDestinationNotAllowed` | 40 | `WithdrawTimelockRequired` |
-| 41 | `DailyWithdrawLimitExceeded` | | |
+| 41 | `DailyWithdrawLimitExceeded` | 42 | `InvalidTtl` |
 <!-- END GENERATED:errors -->
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
@@ -447,7 +470,7 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
    `tmpl_set`, `port_mint`, `port_upd`, `port_burn`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`,
    `rec_appr`, `rec_exec`, `rec_cancel`, `roy_claim`, `wd_dest_q`, `wd_dest_ex`, `wd_dest_cx`,
-   `folder_rv`, `pay_set`, `rec_set`. This list is kept in sync with
+   `folder_rv`, `pay_set`, `rec_set`, `ttl_ext`. This list is kept in sync with
    [docs/EVENTS.md](docs/EVENTS.md) by a test that fails on any emitted-but-undocumented or
    documented-but-unemitted topic.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
@@ -515,7 +538,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 
 - [docs/EVENTS.md](docs/EVENTS.md): event schema (the backend depends on it)
 - [docs/errors-reconciliation.md](docs/errors-reconciliation.md): canonical error codes, the five-source comparison and the client migration note
-- [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
+- [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy, including the prepaid
+  horizon (`ttl_ledgers`, `extend_owner_ttl_to`) and why TTL is not ownership
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
 - [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
 - [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md): which delays are wall-clock and which are ledger-count
