@@ -846,4 +846,24 @@ mod tests {
         assert_eq!(h.balance(&owner), 700);
         assert_eq!(h.balance(&h.treasury), 300);
     }
+
+    #[test]
+    fn contract_sponsor_pays_sponsored_claim() {
+        let env = Env::default();
+        let h = setup(&env);
+        h.set_fee(250);
+        let sponsor = env.register(crate::test_smart_wallet::SmartWallet, ());
+        let owner = Address::generate(&env);
+        h.mint(&sponsor, 1_000);
+        let n = name(&env, "alice");
+        let deadline = env.ledger().sequence() + 100;
+        let result = env.as_contract(&h.contract, || {
+            sponsored_claim(&env, &sponsor, &owner, &n, 250, deadline)
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(h.owner_of(&n), Some(owner.clone()));
+        assert_eq!(h.name_of(&owner), Some(n));
+        assert_eq!(h.balance(&sponsor), 750);
+        assert_eq!(h.balance(&h.treasury), 250);
+    }
 }

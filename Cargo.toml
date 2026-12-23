@@ -20,6 +20,10 @@ resolver = "2"
 # with `soroban-sdk = { workspace = true }` so the contract, the validation
 # crates and the spike crates all build against the same host interface.
 soroban-sdk = { version = "=29.0.1", features = ["alloc"] }
+# Event-schema validation for the test suite (#375). The validator in
+# `src/test.rs` is embedded (no runtime dependency); `jsonschema` is only
+# available to tests that want full draft-2020-12 semantics.
+jsonschema = { version = "0.17", default-features = false }
 
 [package]
 name = "indexer-contract"
@@ -35,6 +39,7 @@ soroban-sdk = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+jsonschema = { workspace = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

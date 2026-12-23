@@ -329,10 +329,71 @@ def validate_meta(
         errors = entry.get("errors")
         if errors is not None and not isinstance(errors, list):
             problems.append(f"meta entry for `{name}`: `errors` must be a list")
+        problems.extend(_validate_kind_and_signers(name, entry))
 
     if problems:
         raise MetaError("\n".join(problems))
     return entries
+
+
+def _validate_kind_and_signers(name: str, entry: dict[str, Any]) -> list[str]:
+    """Validate the `kind` / `signers` fields shared with the auth tests.
+
+    Every entry must declare `kind: read|write`.  Writes must declare the
+    argument names that must authorize the call (`signers: [arg, ...]`), and
+    reads must declare `signers: none` (or an empty list) since they take no
+    authorization.
+    """
+    problems: list[str] = []
+    kind = entry.get("kind")
+    if kind not in ("read", "write"):
+        problems.append(
+            f"meta entry for `{name}`: `kind` must be `read` or `write` "
+            f"(got {kind!r})"
+        )
+        return problems
+
+    signers = entry.get("signers")
+    if kind == "write":
+        if signers is None:
+            problems.append(
+                f"meta entry for `{name}`: write entries must declare `signers`"
+            )
+        elif signers == "none":
+            problems.append(
+                f"meta entry for `{name}`: write entries must declare at least "
+                "one signer argument"
+            )
+        elif not isinstance(signers, list) or not signers:
+            problems.append(
+                f"meta entry for `{name}`: `signers` must be a non-empty list "
+                "of argument names for write entries"
+            )
+        elif not all(isinstance(s, str) and s for s in signers):
+            problems.append(
+                f"meta entry for `{name}`: `signers` entries must be non-empty "
+                "strings"
+            )
+    else:  # read
+        if signers not in (None, "none", []):
+            problems.append(
+                f"meta entry for `{name}`: read entries must declare "
+                "`signers: none` (got {signers!r})"
+            )
+    return problems
+
+
+def declared_signers(entry: dict[str, Any]) -> list[str]:
+    """Return the declared signer argument names for a meta entry.
+
+    Reads (and entries declaring `signers: none`) return an empty list.
+    """
+    signers = entry.get("signers")
+    if signers in (None, "none"):
+        return []
+    if isinstance(signers, list):
+        return [str(s) for s in signers]
+    return [str(signers)]
 
 
 # ---------------------------------------------------------------------------
@@ -359,6 +420,8 @@ def render_functions_table(
     for fn in functions:
         entry = meta_entries[fn["name"]]
         signer = _escape_cell(str(entry.get("signer", "")))
+        if not signer:
+            signer = _escape_cell(", ".join(declared_signers(entry)))
         event = _escape_cell(str(entry.get("event", "")))
         errors = entry.get("errors") or []
         errors_cell = _escape_cell(", ".join(str(e) for e in errors)) or "—"

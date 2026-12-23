@@ -1,4 +1,4 @@
-.PHONY: errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
+.PHONY: errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build auth-matrix auth-matrix-check auth-matrix-test events-schema events-schema-check
 
 STELLAR_CLI_VERSION ?= 28.1.0
 WASM_OUT_DIR := target/stellar
@@ -26,6 +26,11 @@ help:
 	@echo "  lockfile-check Fail if Cargo.lock is out of date with the workspace manifests"
 	@echo "  build-js      Build folder-validation-js for wasm32-unknown-unknown"
 	@echo "  snapshot-list List tracked Soroban auth snapshots"
+	@echo "  auth-matrix   Regenerate the generated auth matrix tests from docs/functions.meta.yaml"
+	@echo "  auth-matrix-check Fail when docs/functions.meta.yaml is missing an exported function or the generated tests are stale"
+	@echo "  auth-matrix-test Run the generated auth matrix tests"
+	@echo "  events-schema Regenerate events.schema.json from the contract sources"
+	@echo "  events-schema-check Fail when events.schema.json is stale"
 	@echo "  mutants       Run cargo-mutants with mutants.toml"
 	@echo "  check         Run local pre-PR gates"
 	@echo "  docker-build  Build optimized WASM in the pinned container -> $(DOCKER_WASM)"
@@ -82,6 +87,8 @@ script-check:
 	python3 scripts/test_errors_json.py
 	python3 scripts/errors_json.py --check
 	python3 scripts/gen_readme_tables.py --check
+	python3 scripts/auth_matrix.py --check
+	python3 scripts/events_schema.py --check
 
 errors-json:
 	python3 scripts/errors_json.py
@@ -122,6 +129,18 @@ events-schema:
 events-schema-check:
 	python3 scripts/events_schema.py --check
 
+# Regenerate the generated auth matrix tests from docs/functions.meta.yaml.
+auth-matrix:
+	python3 scripts/auth_matrix.py
+
+# Fail when an exported function has no meta entry or the generated tests drift.
+auth-matrix-check:
+	python3 scripts/auth_matrix.py --check
+
+# Run only the generated auth matrix tests.
+auth-matrix-test:
+	cargo test --locked auth_matrix
+
 preflight-test:
 	./scripts/tests/test-mainnet-preflight.sh
 
@@ -142,7 +161,7 @@ snapshot-check:
 		exit 1; \
 	}
 
-check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check sdk-guard lockfile-check errors-lock
+check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check sdk-guard lockfile-check errors-lock auth-matrix-check events-schema-check
 
 # Reproducible build in the pinned linux/amd64 image (see Dockerfile).
 docker-build:

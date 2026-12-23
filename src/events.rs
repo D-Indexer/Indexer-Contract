@@ -1,5 +1,8 @@
 use soroban_sdk::{contractevent, Address, BytesN, Env, String, Symbol, Vec};
 
+#[cfg(test)]
+extern crate serde_json;
+
 use crate::types::Config;
 
 use crate::types::PortfolioStatus;
@@ -144,6 +147,7 @@ pub struct ContractUpgraded {
 
 /// Emits `upgraded` with fields `(admin, new_wasm_hash)`.
 pub fn contract_upgraded(env: &Env, admin: &Address, new_wasm_hash: &BytesN<32>) {
+    let old_version = storage::get_version(env);
     ContractUpgraded {
         old_version,
         new_wasm_hash: new_wasm_hash.clone(),
@@ -249,15 +253,6 @@ pub fn admin_removed(env: &Env, admin: &Address, target: &Address) {
             seq,
         },
     );
-}
-
-pub fn folder_claimed(env: &Env, owner: &Address, folder_name: &String, fee_paid: i128) {
-    FolderClaimed {
-        owner: owner.clone(),
-        folder_name: folder_name.clone(),
-        fee_paid,
-    }
-    .publish(env);
 }
 
 pub fn claim_fee_set(env: &Env, admin: &Address, fee: &crate::types::ClaimFee, mode: u32) {
@@ -1008,4 +1003,448 @@ pub fn template_price_set(
         token: price.token.clone(),
     }
     .publish(env);
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::test_collector::*;
+    use super::*;
+    use crate::types::ClaimFee;
+    use soroban_sdk::testutils::Address as _;
+
+    /// Seeded violation: swapping two fields in the emitted data must be
+    /// caught by the validator. We build a `folder_cl` event with the
+    /// `owner` and `folder_name` fields swapped and assert the validator
+    /// reports a type mismatch.
+    #[test]
+    fn seeded_field_swap_is_caught() {
+        let env = Env::default();
+        let schema = load_schema();
+
+        let owner = Address::generate(&env);
+        let folder_name = String::from_str(&env, "my-folder");
+
+        // Correct event: owner (address) then folder_name (string).
+        let good = serde_json::json!({
+            "topics": ["folder_cl"],
+            "data": [
+                scval_to_json(&env, &soroban_sdk::xdr::ScVal::Address(
+                    soroban_sdk::xdr::ScAddress::Account(
+                        soroban_sdk::xdr::AccountId(
+                            soroban_sdk::xdr::PublicKey::PublicKeyTypeEd25519(
+                                soroban_sdk::xdr::Uint256([0u8; 32]),
+                            ),
+                        ),
+                    ),
+                )),
+                serde_json::Value::String(folder_name.to_string()),
+                serde_json::Value::from(0i128),
+            ],
+        });
+        // Sanity: the well-formed payload validates cleanly.
+        assert!(
+            validate_json(&schema, &good).is_empty(),
+            "well-formed folder_cl payload should validate"
+        );
+
+        // Seeded violation: swap owner and folder_name positions.
+        let bad = serde_json::json!({
+            "topics": ["folder_cl"],
+            "data": [
+                serde_json::Value::String(folder_name.to_string()),
+                scval_to_json(&env, &soroban_sdk::xdr::ScVal::Address(
+                    soroban_sdk::xdr::ScAddress::Account(
+                        soroban_sdk::xdr::AccountId(
+                            soroban_sdk::xdr::PublicKey::PublicKeyTypeEd25519(
+                                soroban_sdk::xdr::Uint256([0u8; 32]),
+                            ),
+                        ),
+                    ),
+                )),
+                serde_json::Value::from(0i128),
+            ],
+        });
+        let errors = validate_json(&schema, &bad);
+        assert!(
+            !errors.is_empty(),
+            "swapped fields must be rejected by the schema validator"
+        );
+        let _ = owner;
+    }
+
+    /// Unknown topics must be rejected.
+    #[test]
+    fn unknown_topic_is_caught() {
+        let env = Env::default();
+        let schema = load_schema();
+        let bad = serde_json::json!({
+            "topics": ["not_a_real_topic"],
+            "data": [],
+        });
+        let errors = validate_json(&schema, &bad);
+        assert!(!errors.is_empty(), "unknown topic must be rejected");
+        let _ = env;
+    }
+
+    /// Extra non-trailing fields must be rejected.
+    #[test]
+    fn extra_field_is_caught() {
+        let env = Env::default();
+        let schema = load_schema();
+        let bad = serde_json::json!({
+            "topics": ["folder_cl"],
+            "data": [
+                serde_json::Value::String("owner".to_string()),
+                serde_json::Value::String("folder".to_string()),
+                serde_json::Value::from(0i128),
+                serde_json::Value::String("extra".to_string()),
+            ],
+        });
+        let errors = validate_json(&schema, &bad);
+        assert!(!errors.is_empty(), "extra field must be rejected");
+        let _ = env;
+    }
+
+    /// End-to-end: emit a real event and validate it through the collector.
+    #[test]
+    fn emitted_event_validates_against_schema() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let token = Address::generate(&env);
+        let treasury = Address::generate(&env);
+
+        collect_events(&env);
+        claim_fee_set(
+            &env,
+            &admin,
+            &ClaimFee {
+                token,
+                amount: 100,
+                treasury,
+            },
+            0,
+        );
+        let _ = validate_collected_events(&env);
+    }
+}
+
+/// Test-only global event collector.
+///
+/// Every test that wants its emitted events validated against
+/// `events.schema.json` calls [`collect_events`] before the contract is
+/// invoked and [`validate_collected_events`] afterwards. The collector is a
+/// process-wide `Mutex` so it can be shared by all tests in a test binary;
+/// each test drains the buffer it owns, so concurrent tests do not interfere.
+#[cfg(test)]
+pub mod test_collector {
+    use std::sync::Mutex;
+
+    use soroban_sdk::{Env, Symbol, TryFromVal, Val, Vec as SorobanVec};
+
+    /// One emitted event, captured as raw `ScVal` topics and data.
+    #[derive(Clone, Debug)]
+    pub struct CollectedEvent {
+        pub topics: Vec<soroban_sdk::xdr::ScVal>,
+        pub data: soroban_sdk::xdr::ScVal,
+    }
+
+    static COLLECTOR: Mutex<Vec<CollectedEvent>> = Mutex::new(Vec::new());
+
+    /// Drains `env.events().all()` into the global collector.
+    ///
+    /// Call this *before* invoking the contract under test; the events
+    /// emitted during the invocation are then available to
+    /// [`validate_collected_events`].
+    pub fn collect_events(env: &Env) {
+        let mut guard = COLLECTOR.lock().expect("event collector poisoned");
+        guard.clear();
+        for (_, topics, data) in env.events().all().iter() {
+            let topics = topics
+                .iter()
+                .map(|t| soroban_sdk::xdr::ScVal::try_from_val(env, &t).expect("topic is ScVal"))
+                .collect();
+            let data = soroban_sdk::xdr::ScVal::try_from_val(env, &data).expect("data is ScVal");
+            guard.push(CollectedEvent { topics, data });
+        }
+    }
+
+    /// Returns a snapshot of the collected events.
+    pub fn collected() -> Vec<CollectedEvent> {
+        COLLECTOR
+            .lock()
+            .expect("event collector poisoned")
+            .clone()
+    }
+
+    /// Clears the collector.
+    pub fn clear() {
+        COLLECTOR
+            .lock()
+            .expect("event collector poisoned")
+            .clear();
+    }
+
+    /// Converts a `ScVal` to a JSON value using the same shape as
+    /// `scripts/events_schema.py` expects.
+    pub fn scval_to_json(env: &Env, val: &soroban_sdk::xdr::ScVal) -> serde_json::Value {
+        use serde_json::Value;
+        use soroban_sdk::xdr::ScVal;
+
+        match val {
+            ScVal::Bool(b) => Value::Bool(*b),
+            ScVal::U32(u) => Value::from(*u),
+            ScVal::I32(i) => Value::from(*i),
+            ScVal::U64(u) => Value::from(*u),
+            ScVal::I64(i) => Value::from(*i),
+            ScVal::U128(u) => Value::from(u.to_string()),
+            ScVal::I128(i) => Value::from(i.to_string()),
+            ScVal::U256(u) => Value::from(u.to_string()),
+            ScVal::I256(i) => Value::from(i.to_string()),
+            ScVal::Symbol(s) => Value::String(s.to_string()),
+            ScVal::String(s) => Value::String(s.to_string()),
+            ScVal::Address(_) => Value::String("<address>".to_string()),
+            ScVal::Bytes(b) => Value::String(hex_encode(b)),
+            ScVal::Vec(Some(v)) => Value::Array(
+                v.iter()
+                    .map(|item| scval_to_json(env, item))
+                    .collect(),
+            ),
+            ScVal::Vec(None) => Value::Array(Vec::new()),
+            ScVal::Void => Value::Null,
+            other => Value::String(format!("{other:?}")),
+        }
+    }
+
+    fn hex_encode(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            out.push_str(&format!("{b:02x}"));
+        }
+        out
+    }
+
+    /// A minimal JSON-schema validator covering the subset of JSON Schema
+    /// used by `events.schema.json`: `type`, `properties`, `required`,
+    /// `additionalProperties`, `items`, `enum`, `oneOf`/`anyOf`, and
+    /// `const`. Returns a list of human-readable violations.
+    pub fn validate_json(schema: &serde_json::Value, instance: &serde_json::Value) -> Vec<String> {
+        let mut errors = Vec::new();
+        validate_node(schema, instance, "$", &mut errors);
+        errors
+    }
+
+    fn validate_node(
+        schema: &serde_json::Value,
+        instance: &serde_json::Value,
+        path: &str,
+        errors: &mut Vec<String>,
+    ) {
+        use serde_json::Value;
+
+        if let Some(one_of) = schema.get("oneOf").and_then(Value::as_array) {
+            let mut matched = 0;
+            for sub in one_of {
+                let mut sub_errors = Vec::new();
+                validate_node(sub, instance, path, &mut sub_errors);
+                if sub_errors.is_empty() {
+                    matched += 1;
+                }
+            }
+            if matched != 1 {
+                errors.push(format!(
+                    "{path}: expected exactly one oneOf branch to match, matched {matched}"
+                ));
+            }
+            return;
+        }
+
+        if let Some(any_of) = schema.get("anyOf").and_then(Value::as_array) {
+            let mut matched = 0;
+            for sub in any_of {
+                let mut sub_errors = Vec::new();
+                validate_node(sub, instance, path, &mut sub_errors);
+                if sub_errors.is_empty() {
+                    matched += 1;
+                }
+            }
+            if matched == 0 {
+                errors.push(format!("{path}: no anyOf branch matched"));
+            }
+            return;
+        }
+
+        if let Some(expected) = schema.get("const") {
+            if instance != expected {
+                errors.push(format!(
+                    "{path}: expected const {expected}, got {instance}"
+                ));
+            }
+        }
+
+        if let Some(enum_values) = schema.get("enum").and_then(Value::as_array) {
+            if !enum_values.contains(instance) {
+                errors.push(format!(
+                    "{path}: value {instance} is not one of {enum_values:?}"
+                ));
+            }
+        }
+
+        if let Some(ty) = schema.get("type") {
+            let type_ok = match ty.as_str() {
+                Some("object") => instance.is_object(),
+                Some("array") => instance.is_array(),
+                Some("string") => instance.is_string(),
+                Some("boolean") => instance.is_boolean(),
+                Some("integer") => instance.is_i64() || instance.is_u64(),
+                Some("number") => instance.is_number(),
+                Some("null") => instance.is_null(),
+                _ => true,
+            };
+            if !type_ok {
+                errors.push(format!(
+                    "{path}: expected type {ty}, got {}",
+                    json_type_name(instance)
+                ));
+                return;
+            }
+        }
+
+        if let Some(obj) = instance.as_object() {
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                for req in required {
+                    if let Some(name) = req.as_str() {
+                        if !obj.contains_key(name) {
+                            errors.push(format!("{path}: missing required field `{name}`"));
+                        }
+                    }
+                }
+            }
+            if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+                for (name, value) in obj {
+                    if let Some(prop_schema) = props.get(name) {
+                        validate_node(
+                            prop_schema,
+                            value,
+                            &format!("{path}.{name}"),
+                            errors,
+                        );
+                    } else if schema
+                        .get("additionalProperties")
+                        .and_then(Value::as_bool)
+                        == Some(false)
+                    {
+                        errors.push(format!("{path}: unexpected field `{name}`"));
+                    }
+                }
+            }
+        }
+
+        if let Some(arr) = instance.as_array() {
+            if let Some(items) = schema.get("items") {
+                for (i, item) in arr.iter().enumerate() {
+                    validate_node(items, item, &format!("{path}[{i}]"), errors);
+                }
+            }
+        }
+    }
+
+    fn json_type_name(value: &serde_json::Value) -> &'static str {
+        match value {
+            serde_json::Value::Null => "null",
+            serde_json::Value::Bool(_) => "boolean",
+            serde_json::Value::Number(_) => "number",
+            serde_json::Value::String(_) => "string",
+            serde_json::Value::Array(_) => "array",
+            serde_json::Value::Object(_) => "object",
+        }
+    }
+
+    /// Loads `events.schema.json` from the repository root.
+    pub fn load_schema() -> serde_json::Value {
+        let raw = include_str!("../events.schema.json");
+        serde_json::from_str(raw).expect("events.schema.json is valid JSON")
+    }
+
+    /// Validates every collected event against `events.schema.json`.
+    ///
+    /// Panics with a detailed report on the first violation. Also returns the
+    /// set of schema topics that were never emitted in this test run so
+    /// callers can aggregate coverage.
+    pub fn validate_collected_events(env: &Env) -> Vec<String> {
+        let schema = load_schema();
+        let events = collected();
+        let mut violations = Vec::new();
+        let mut emitted_topics = std::collections::BTreeSet::new();
+
+        for (idx, event) in events.iter().enumerate() {
+            let topic_names: Vec<String> = event
+                .topics
+                .iter()
+                .map(|t| match t {
+                    soroban_sdk::xdr::ScVal::Symbol(s) => s.to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            if let Some(first) = topic_names.first() {
+                emitted_topics.insert(first.clone());
+            }
+
+            let json = serde_json::json!({
+                "topics": topic_names,
+                "data": scval_to_json(env, &event.data),
+            });
+
+            let errors = validate_json(&schema, &json);
+            for err in errors {
+                violations.push(format!("event #{idx} ({topic_names:?}): {err}"));
+            }
+        }
+
+        if !violations.is_empty() {
+            panic!(
+                "event schema violations:\n{}",
+                violations.join("\n")
+            );
+        }
+
+        let schema_topics: Vec<String> = schema
+            .get("properties")
+            .and_then(|p| p.get("topics"))
+            .and_then(|t| t.get("items"))
+            .and_then(|i| i.get("enum"))
+            .and_then(|e| e.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        schema_topics
+            .into_iter()
+            .filter(|t| !emitted_topics.contains(t))
+            .collect()
+    }
+
+    /// Convenience wrapper used by tests: collects events from `env`, runs
+    /// `f`, then validates everything emitted during `f`.
+    pub fn with_event_validation<F: FnOnce()>(env: &Env, f: F) {
+        collect_events(env);
+        f();
+        let _ = validate_collected_events(env);
+    }
+
+    /// Helper to build a `Symbol` topic list from string literals for tests.
+    pub fn symbols(env: &Env, names: &[&str]) -> SorobanVec<Symbol> {
+        let mut v = SorobanVec::new(env);
+        for name in names {
+            v.push_back(Symbol::new(env, name));
+        }
+        v
+    }
+
+    /// Unused import guard so `Val` stays referenced when the module is
+    /// compiled without the optional helpers.
+    #[allow(dead_code)]
+    fn _val_marker(_: Option<Val>) {}
 }

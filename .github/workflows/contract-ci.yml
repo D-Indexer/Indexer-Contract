@@ -81,6 +81,9 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+      - name: Generated auth matrix tests
+        run: cargo test --workspace --locked -- auth_matrix
+
       - name: Replay crate tests
         run: cargo test -p replay --locked
 
@@ -105,6 +108,17 @@ jobs:
 
       - name: events.schema.json matches src/events.rs
         run: python3 scripts/events_schema.py --check
+
+      - name: Auth matrix meta covers every exported function
+        run: python3 scripts/auth_matrix.py --check
+
+      - name: Generated auth matrix tests are up to date
+        run: python3 scripts/auth_matrix.py --check-generated
+
+      - name: Event schema validation and topic coverage
+        run: |
+          python3 scripts/events_schema.py --check
+          python3 scripts/events_schema.py --coverage-report
 
       - name: README constant tables match src/constants.rs
         run: python3 scripts/constants_docs.py --check
