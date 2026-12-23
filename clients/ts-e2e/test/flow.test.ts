@@ -15,15 +15,44 @@ import {
   waitForLedger,
 } from "../src/env";
 import { contractErrorCode, ErrorCode } from "../src/errors";
+import {
+  buildMerkleTree,
+  merkleProof,
+  sectionLeaf,
+  verifyMerkleProof,
+} from "../src/merkle";
+import {
+  deriveViewerKeypair,
+  unwrapKey,
+  wrapKey,
+} from "../src/keywrap";
 
 const CID_1 = "bafkreicu2xn7aesolgx3umlcnw3tozt4xibpu42wa2i34dg3bz6kxgy7y4";
 const CID_2 = "QmU3p6RJzZsp4ZTsi6JWeCDxD3JPinVgsZB2uRUS6APEce";
 const TEMPLATE_ID = deployment.templates[0]?.template_id ?? 1;
+const MAX_PROOF_LEN = 16;
+const MAX_WRAPPED_KEY_LEN = 128;
+const MAX_GRANTS_PER_OWNER = deployment.max_grants_per_owner ?? 8;
+const REFERRAL_CAP_PER_PERIOD = deployment.referral_cap_per_period ?? 10_000n;
+const REFERRAL_PERIOD_LEDGERS = deployment.referral_period_ledgers ?? 100;
+const ORACLE_MAX_STALENESS_SECS = deployment.oracle_max_staleness_secs ?? 300;
+const ORACLE_MAX_DEVIATION_BPS = deployment.oracle_max_deviation_bps ?? 500;
+const ORACLE_DECIMALS = deployment.oracle_decimals ?? 7;
+const PAYMENT_TOKEN_DECIMALS = deployment.payment_token_decimals ?? 7;
+const REFERENCE_PRICE = deployment.reference_price ?? 1_000_000n;
+const ORACLE_PRICE = deployment.oracle_price ?? 1_000_000n;
+const SAMPLE_SECTIONS = [
+  { id: "degree", title: "BSc Computer Science", year: 2021 },
+  { id: "job", title: "Backend Engineer", year: 2023 },
+  { id: "project", title: "Stellar Portfolio", year: 2024 },
+];
+const SAMPLE_SALT = "e2e-salt-0001";
 
 let user: Keypair;
 let client: Client;
 let folder: string;
 let startLedger: number;
+let referrerFolderName: string;
 
 beforeAll(async () => {
   user = await fundedAccount();
@@ -274,5 +303,433 @@ describe("sponsored claims", () => {
 
     const holder = (await ownerClient.get_folder({ folder_name: name })).result;
     expect(holder.unwrap()).toBe(owner.publicKey());
+  });
+});
+
+describe("oracle-priced claim fees", () => {
+  let payer: Keypair;
+  let payerClient: Client;
+
+  beforeAll(async () => {
+    payer = await fundedAccount();
+    payerClient = clientFor(payer);
+  });
+
+  it("quotes a claim in an allowlisted token through the mock oracle", async () => {
+    const quote = (
+      await payerClient.quote_claim_in({
+        folder_name: `quote${Date.now().toString(36)}.folder`,
+        token: deployment.payment_token,
+      })
+    ).result;
+    expect(typeof quote).toBe("bigint");
+    expect(quote).toBeGreaterThan(0n);
+  });
+
+  it("rejects a stale oracle price", async () => {
+    await deployment.setOraclePrice({
+      price: ORACLE_PRICE,
+      timestamp: Math.floor(Date.now() / 1000) - ORACLE_MAX_STALENESS_SECS - 60,
+      decimals: ORACLE_DECIMALS,
+    });
+    expect(
+      await contractErrorCode(
+        payerClient.quote_claim_in({
+          folder_name: `stale${Date.now().toString(36)}.folder`,
+          token: deployment.payment_token,
+        }),
+      ),
+    ).toBe(ErrorCode.OraclePriceStale);
+  });
+
+  it("rejects a deviating oracle price", async () => {
+    await deployment.setOraclePrice({
+      price: ORACLE_PRICE * 2n,
+      timestamp: Math.floor(Date.now() / 1000),
+      decimals: ORACLE_DECIMALS,
+    });
+    expect(
+      await contractErrorCode(
+        payerClient.quote_claim_in({
+          folder_name: `dev${Date.now().toString(36)}.folder`,
+          token: deployment.payment_token,
+        }),
+      ),
+    ).toBe(ErrorCode.OraclePriceDeviation);
+  });
+
+  it("rejects a zero oracle price", async () => {
+    await deployment.setOraclePrice({
+      price: 0n,
+      timestamp: Math.floor(Date.now() / 1000),
+      decimals: ORACLE_DECIMALS,
+    });
+    expect(
+      await contractErrorCode(
+        payerClient.quote_claim_in({
+          folder_name: `zero${Date.now().toString(36)}.folder`,
+          token: deployment.payment_token,
+        }),
+      ),
+    ).toBe(ErrorCode.OraclePriceInvalid);
+  });
+
+  it("rejects a decimal mismatch between oracle and token", async () => {
+    await deployment.setOraclePrice({
+      price: ORACLE_PRICE,
+      timestamp: Math.floor(Date.now() / 1000),
+      decimals: ORACLE_DECIMALS + 1,
+    });
+    expect(
+      await contractErrorCode(
+        payerClient.quote_claim_in({
+          folder_name: `dec${Date.now().toString(36)}.folder`,
+          token: deployment.payment_token,
+        }),
+      ),
+    ).toBe(ErrorCode.OracleDecimalMismatch);
+  });
+
+  it("enforces the max_amount slippage guard", async () => {
+    await deployment.setOraclePrice({
+      price: ORACLE_PRICE,
+      timestamp: Math.floor(Date.now() / 1000),
+      decimals: ORACLE_DECIMALS,
+    });
+    const name = `slip${Date.now().toString(36)}.folder`;
+    const quote = (
+      await payerClient.quote_claim_in({
+        folder_name: name,
+        token: deployment.payment_token,
+      })
+    ).result;
+    expect(
+      await contractErrorCode(
+        payerClient.claim_folder_in({
+          owner: payer.publicKey(),
+          folder_name: name,
+          token: deployment.payment_token,
+          max_amount: quote - 1n,
+        }),
+      ),
+    ).toBe(ErrorCode.SlippageExceeded);
+  });
+
+  it("accepts a claim within the slippage guard", async () => {
+    await deployment.setOraclePrice({
+      price: ORACLE_PRICE,
+      timestamp: Math.floor(Date.now() / 1000),
+      decimals: ORACLE_DECIMALS,
+    });
+    const name = `slipok${Date.now().toString(36)}.folder`;
+    const quote = (
+      await payerClient.quote_claim_in({
+        folder_name: name,
+        token: deployment.payment_token,
+      })
+    ).result;
+    const { result } = await payerClient.claim_folder_in({
+      owner: payer.publicKey(),
+      folder_name: name,
+      token: deployment.payment_token,
+      max_amount: quote,
+    });
+    expect(result.isOk()).toBe(true);
+  });
+});
+
+describe("referral rebates", () => {
+  let referrer: Keypair;
+  let referee: Keypair;
+  let referrerClient: Client;
+  let refereeClient: Client;
+
+  beforeAll(async () => {
+    referrer = await fundedAccount();
+    referee = await fundedAccount();
+    referrerClient = clientFor(referrer);
+    refereeClient = clientFor(referee);
+    const referrerFolder = `ref${Date.now().toString(36)}.folder`;
+    await (
+      await referrerClient.claim_folder({
+        owner: referrer.publicKey(),
+        folder_name: referrerFolder,
+      })
+    ).signAndSend();
+    referrerFolderName = referrerFolder;
+  });
+
+  it("rejects self-referral", async () => {
+    expect(
+      await contractErrorCode(
+        refereeClient.claim_folder_ref({
+          owner: referrer.publicKey(),
+          folder_name: `self${Date.now().toString(36)}.folder`,
+          referrer_name: referrerFolderName,
+        }),
+      ),
+    ).toBe(ErrorCode.SelfReferral);
+  });
+
+  it("rejects an inactive referrer", async () => {
+    expect(
+      await contractErrorCode(
+        refereeClient.claim_folder_ref({
+          owner: referee.publicKey(),
+          folder_name: `inact${Date.now().toString(36)}.folder`,
+          referrer_name: `missing${Date.now().toString(36)}.folder`,
+        }),
+      ),
+    ).toBe(ErrorCode.ReferrerNotFound);
+  });
+
+  it("accrues a claimable rebate for the referrer", async () => {
+    const name = `refd${Date.now().toString(36)}.folder`;
+    const { result } = await refereeClient.claim_folder_ref({
+      owner: referee.publicKey(),
+      folder_name: name,
+      referrer_name: referrerFolderName,
+    });
+    expect(result.isOk()).toBe(true);
+
+    const accrued = (
+      await referrerClient.get_referral_accrual({ referrer: referrer.publicKey() })
+    ).result;
+    expect(accrued).toBeGreaterThan(0n);
+
+    const before = await deployment.tokenBalance(referrer.publicKey());
+    await (await referrerClient.claim_referral_rewards()).signAndSend();
+    const after = await deployment.tokenBalance(referrer.publicKey());
+    expect(after - before).toBe(accrued);
+  });
+
+  it("enforces the per-period referral cap", async () => {
+    const start = (await server.getLatestLedger()).sequence;
+    let capped = false;
+    for (let i = 0; i < 25 && !capped; i++) {
+      const name = `cap${i}${Date.now().toString(36)}.folder`;
+      const code = await contractErrorCode(
+        refereeClient.claim_folder_ref({
+          owner: referee.publicKey(),
+          folder_name: name,
+          referrer_name: referrerFolderName,
+        }),
+      );
+      capped = code === ErrorCode.ReferralCapExceeded;
+    }
+    expect(capped).toBe(true);
+    expect((await server.getLatestLedger()).sequence - start).toBeLessThan(
+      REFERRAL_PERIOD_LEDGERS * 2,
+    );
+    expect(REFERRAL_CAP_PER_PERIOD).toBeGreaterThan(0n);
+  });
+});
+
+describe("portfolio Merkle root and selective disclosure", () => {
+  let owner: Keypair;
+  let ownerClient: Client;
+  let root: Uint8Array;
+  let proofs: Uint8Array[][];
+
+  beforeAll(async () => {
+    owner = await fundedAccount();
+    ownerClient = clientFor(owner);
+    const folderName = `merkle${Date.now().toString(36)}.folder`;
+    await (
+      await ownerClient.claim_folder({
+        owner: owner.publicKey(),
+        folder_name: folderName,
+      })
+    ).signAndSend();
+    await (
+      await ownerClient.mint_portfolio({
+        owner: owner.publicKey(),
+        template_id: TEMPLATE_ID,
+        ipfs_cid: CID_1,
+      })
+    ).signAndSend();
+
+    const leaves = SAMPLE_SECTIONS.map((section) =>
+      sectionLeaf(section, SAMPLE_SALT),
+    );
+    const tree = buildMerkleTree(leaves);
+    root = tree.root;
+    proofs = leaves.map((_, i) => merkleProof(tree, i));
+
+    // The shared vectors must agree with the reference implementation.
+    for (let i = 0; i < leaves.length; i++) {
+      expect(verifyMerkleProof(leaves[i], proofs[i], i, root)).toBe(true);
+    }
+
+    const { result } = await ownerClient.update_portfolio_v2({
+      owner: owner.publicKey(),
+      ipfs_cid: CID_2,
+      root: Buffer.from(root),
+    });
+    expect(result.isOk()).toBe(true);
+  });
+
+  it("stores the root atomically with the portfolio update", async () => {
+    const stored = (await ownerClient.get_portfolio_root({ owner: owner.publicKey() }))
+      .result;
+    expect(Buffer.from(stored).equals(Buffer.from(root))).toBe(true);
+    const nft = (await ownerClient.get_portfolio({ owner: owner.publicKey() }))
+      .result.unwrap();
+    expect(nft.ipfs_cid).toBe(CID_2);
+  });
+
+  it("verifies a valid section inclusion proof", async () => {
+    const leaf = sectionLeaf(SAMPLE_SECTIONS[1], SAMPLE_SALT);
+    expect(
+      (
+        await ownerClient.verify_section({
+          owner: owner.publicKey(),
+          leaf: Buffer.from(leaf),
+          proof: proofs[1].map((p) => Buffer.from(p)),
+          index: 1,
+        })
+      ).result.unwrap(),
+    ).toBe(true);
+  });
+
+  it("rejects a tampered proof and a wrong index", async () => {
+    const leaf = sectionLeaf(SAMPLE_SECTIONS[0], SAMPLE_SALT);
+    const tampered = proofs[0].map((p) => Buffer.from(p));
+    tampered[0][0] ^= 0xff;
+    expect(
+      (
+        await ownerClient.verify_section({
+          owner: owner.publicKey(),
+          leaf: Buffer.from(leaf),
+          proof: tampered,
+          index: 0,
+        })
+      ).result.unwrap(),
+    ).toBe(false);
+    expect(
+      (
+        await ownerClient.verify_section({
+          owner: owner.publicKey(),
+          leaf: Buffer.from(leaf),
+          proof: proofs[0].map((p) => Buffer.from(p)),
+          index: 2,
+        })
+      ).result.unwrap(),
+    ).toBe(false);
+  });
+
+  it("rejects an oversized proof", async () => {
+    const leaf = sectionLeaf(SAMPLE_SECTIONS[0], SAMPLE_SALT);
+    const oversized = Array.from({ length: MAX_PROOF_LEN + 1 }, () =>
+      Buffer.alloc(32, 0x01),
+    );
+    expect(
+      await contractErrorCode(
+        ownerClient.verify_section({
+          owner: owner.publicKey(),
+          leaf: Buffer.from(leaf),
+          proof: oversized,
+          index: 0,
+        }),
+      ),
+    ).toBe(ErrorCode.ProofTooLong);
+  });
+});
+
+describe("private portfolio key grants", () => {
+  let owner: Keypair;
+  let viewer: Keypair;
+  let ownerClient: Client;
+  let viewerClient: Client;
+  let wrappedKey: Uint8Array;
+
+  beforeAll(async () => {
+    owner = await fundedAccount();
+    viewer = await fundedAccount();
+    ownerClient = clientFor(owner);
+    viewerClient = clientFor(viewer);
+    const folderName = `priv${Date.now().toString(36)}.folder`;
+    await (
+      await ownerClient.claim_folder({
+        owner: owner.publicKey(),
+        folder_name: folderName,
+      })
+    ).signAndSend();
+    await (
+      await ownerClient.mint_portfolio({
+        owner: owner.publicKey(),
+        template_id: TEMPLATE_ID,
+        ipfs_cid: CID_1,
+      })
+    ).signAndSend();
+  });
+
+  it("round-trips a wrapped key through the contract", async () => {
+    const contentKey = new Uint8Array(32).fill(0x2a);
+    const viewerKeys = deriveViewerKeypair(viewer);
+    wrappedKey = wrapKey(contentKey, viewerKeys.publicKey);
+    expect(wrappedKey.length).toBeLessThanOrEqual(MAX_WRAPPED_KEY_LEN);
+
+    const { result } = await ownerClient.grant_access({
+      owner: owner.publicKey(),
+      viewer: viewer.publicKey(),
+      wrapped_key: Buffer.from(wrappedKey),
+    });
+    expect(result.isOk()).toBe(true);
+
+    const stored = (
+      await viewerClient.get_grant({
+        owner: owner.publicKey(),
+        viewer: viewer.publicKey(),
+      })
+    ).result.unwrap();
+    expect(Buffer.from(stored).equals(Buffer.from(wrappedKey))).toBe(true);
+
+    const unwrapped = unwrapKey(Buffer.from(stored), viewerKeys.secretKey);
+    expect(Buffer.from(unwrapped).equals(Buffer.from(contentKey))).toBe(true);
+  });
+
+  it("revokes access and reports no grant", async () => {
+    const { result } = await ownerClient.revoke_access({
+      owner: owner.publicKey(),
+      viewer: viewer.publicKey(),
+    });
+    expect(result.isOk()).toBe(true);
+    expect(
+      (
+        await viewerClient.get_grant({
+          owner: owner.publicKey(),
+          viewer: viewer.publicKey(),
+        })
+      ).result.isNone(),
+    ).toBe(true);
+  });
+
+  it("rejects an oversized wrapped key", async () => {
+    expect(
+      await contractErrorCode(
+        ownerClient.grant_access({
+          owner: owner.publicKey(),
+          viewer: viewer.publicKey(),
+          wrapped_key: Buffer.alloc(MAX_WRAPPED_KEY_LEN + 1, 0x01),
+        }),
+      ),
+    ).toBe(ErrorCode.WrappedKeyTooLarge);
+  });
+
+  it("enforces the per-owner grant cap", async () => {
+    let capped = false;
+    for (let i = 0; i < MAX_GRANTS_PER_OWNER + 2 && !capped; i++) {
+      const other = Keypair.random();
+      const code = await contractErrorCode(
+        ownerClient.grant_access({
+          owner: owner.publicKey(),
+          viewer: other.publicKey(),
+          wrapped_key: Buffer.from(wrappedKey),
+        }),
+      );
+      capped = code === ErrorCode.TooManyGrants;
+    }
+    expect(capped).toBe(true);
   });
 });

@@ -172,6 +172,50 @@ pub const MAX_CID_HISTORY: u32 = 10;
 /// of the persistent log returned by the admin log query. Unit: count.
 pub const ADMIN_LOG_SIZE: u32 = 50;
 
+/// Maximum referral rebate share, in basis points (10% = 1_000 bps). Bounds
+/// the admin-configured `referral_bps` so a referral can never consume the
+/// whole claim fee. Unit: basis points.
+pub const MAX_REFERRAL_BPS: u32 = 1_000;
+
+/// Length of the referral accrual period, in seconds (1 day). The per-period
+/// cap resets once this much wall-clock time has elapsed. Unit: seconds.
+pub const REFERRAL_PERIOD_SECS: u64 = SECONDS_PER_DAY;
+
+/// Maximum referral rebate accrued to a single referrer within one
+/// `REFERRAL_PERIOD_SECS` window, in the fee token's smallest unit
+/// (1_000 XLM for a 7-decimal token). Caps sybil farming. Unit: smallest unit.
+pub const MAX_REFERRAL_PER_PERIOD: i128 = 1_000 * 10_000_000;
+
+/// Maximum number of encrypted key grants a single portfolio owner may hold
+/// at once. Bounds persistent storage per owner. Unit: count.
+pub const MAX_GRANTS_PER_OWNER: u32 = 32;
+
+/// Lifetime of a key grant, in seconds (30 days). Grants are extended on
+/// write and expire if not refreshed. Unit: seconds.
+pub const GRANT_TTL_SECS: u64 = 30 * SECONDS_PER_DAY;
+
+/// Maximum accepted length, in bytes, of a wrapped symmetric key blob stored
+/// by `grant_access`. Bounds the persistent record size. Unit: bytes.
+pub const MAX_WRAPPED_KEY_LEN: u32 = 128;
+
+/// Maximum number of sibling hashes accepted in a Merkle inclusion proof.
+/// Bounds the work done by `verify_section` and the proof size. Unit: count.
+pub const MAX_MERKLE_PROOF_LEN: u32 = 16;
+
+/// Maximum accepted oracle price staleness, in seconds (1 day). Bounds the
+/// admin-configured `max_staleness_secs` so a price can never be trusted
+/// indefinitely. Unit: seconds.
+pub const MAX_ORACLE_STALENESS_SECS: u64 = SECONDS_PER_DAY;
+
+/// Maximum accepted oracle price deviation, in basis points (50% = 5_000 bps).
+/// Bounds the admin-configured `max_deviation_bps` used to reject manipulated
+/// prices. Unit: basis points.
+pub const MAX_ORACLE_DEVIATION_BPS: u32 = 5_000;
+
+/// Maximum number of allowlisted payment tokens accepted for claim fees.
+/// Bounds the size of the persistent allowlist. Unit: count.
+pub const MAX_PAYMENT_TOKENS: u32 = 16;
+
 // Compile-time invariants between the protocol constants. These encode the
 // security relationships documented above so a future edit cannot silently
 // weaken the protocol.
@@ -191,3 +235,13 @@ const _: () = assert!(DAY_IN_LEDGERS == (SECONDS_PER_DAY / 5) as u32);
 const _: () = assert!(PERSISTENT_BUMP_AMOUNT < 3_110_400);
 const _: () = assert!(PERSISTENT_LIFETIME_THRESHOLD < PERSISTENT_BUMP_AMOUNT);
 const _: () = assert!(INSTANCE_LIFETIME_THRESHOLD < INSTANCE_BUMP_AMOUNT);
+const _: () = assert!(MAX_REFERRAL_BPS <= MAX_BPS);
+const _: () = assert!(REFERRAL_PERIOD_SECS > 0);
+const _: () = assert!(MAX_REFERRAL_PER_PERIOD > 0);
+const _: () = assert!(MAX_GRANTS_PER_OWNER > 0);
+const _: () = assert!(GRANT_TTL_SECS > 0);
+const _: () = assert!(MAX_WRAPPED_KEY_LEN > 0);
+const _: () = assert!(MAX_MERKLE_PROOF_LEN > 0);
+const _: () = assert!(MAX_ORACLE_STALENESS_SECS > 0);
+const _: () = assert!(MAX_ORACLE_DEVIATION_BPS <= MAX_BPS);
+const _: () = assert!(MAX_PAYMENT_TOKENS > 0);

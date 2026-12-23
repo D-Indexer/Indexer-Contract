@@ -1,7 +1,10 @@
-use soroban_sdk::{Address, Env, String, Vec};
+use soroban_sdk::{Address, Bytes, BytesN, Env, String, Vec};
 
 use crate::access_control::{require_admin, require_owner};
-use crate::constants::{MAX_CID_HISTORY, MAX_UPDATE_INTERVAL_LEDGERS};
+use crate::constants::{
+    GRANT_TTL_SECS, MAX_CID_HISTORY, MAX_GRANTS_PER_OWNER, MAX_MERKLE_PROOF_LEN,
+    MAX_UPDATE_INTERVAL_LEDGERS, MAX_WRAPPED_KEY_LEN,
+};
 use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
@@ -9,8 +12,33 @@ use crate::royalties;
 use crate::storage;
 use crate::template_registry::{require_schema_supported, require_template_allowed};
 use crate::time::Ledgers;
-use crate::types::{CidEntry, PortfolioNFT, PortfolioStatus};
+use crate::types::{CidEntry, PortfolioNFT, PortfolioStatus, PortfolioVisibility};
 use crate::validation;
+
+/// Domain separator for Merkle leaves: `sha256(0x00 || leaf)`.
+const MERKLE_LEAF_PREFIX: u8 = 0x00;
+/// Domain separator for Merkle internal nodes: `sha256(0x01 || left || right)`.
+const MERKLE_NODE_PREFIX: u8 = 0x01;
+
+/// Hashes a leaf with the `0x00` domain prefix. The prefix makes a leaf hash
+/// distinguishable from an internal node hash, preventing second-preimage
+/// attacks where a crafted leaf is presented as an internal node (or vice
+/// versa).
+fn hash_leaf(env: &Env, leaf: &Bytes) -> BytesN<32> {
+    let mut buf = Bytes::new(env);
+    buf.push_back(MERKLE_LEAF_PREFIX);
+    buf.append(leaf);
+    env.crypto().sha256(&buf).into()
+}
+
+/// Hashes two child nodes with the `0x01` domain prefix.
+fn hash_node(env: &Env, left: &BytesN<32>, right: &BytesN<32>) -> BytesN<32> {
+    let mut buf = Bytes::new(env);
+    buf.push_back(MERKLE_NODE_PREFIX);
+    buf.append(&Bytes::from_array(env, &left.to_array()));
+    buf.append(&Bytes::from_array(env, &right.to_array()));
+    env.crypto().sha256(&buf).into()
+}
 
 /// Validated, side-effect-free description of a portfolio mint.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +131,7 @@ fn check_mint(
             template_id,
             ipfs_cid: ipfs_cid.clone(),
             minted_at: env.ledger().timestamp(),
+            visibility: PortfolioVisibility::Public,
         },
         royalty,
     })
@@ -202,6 +231,140 @@ pub fn update_portfolio(
     Ok(())
 }
 
+/// Atomically updates the portfolio CID and commits a Merkle root over the
+/// canonical portfolio sections. The root is stored under `PortfolioRoot(owner)`
+/// and is used by `verify_section` for selective disclosure.
+///
+/// Validation, rate limiting and events are identical to `update_portfolio`;
+/// the root is written in the same invocation so a verifier can never observe
+/// a CID and a root from different revisions.
+pub fn update_portfolio_v2(
+    env: &Env,
+    owner: &Address,
+    ipfs_cid: &String,
+    root: &BytesN<32>,
+) -> Result<(), ContractError> {
+    let plan = plan_update_portfolio(env, owner, ipfs_cid)?;
+    apply_update_portfolio(env, &plan);
+    storage::set_portfolio_root(env, owner, root);
+    Ok(())
+}
+
+/// Committed Merkle root of the owner's portfolio sections, if any.
+pub fn get_portfolio_root(env: &Env, owner: &Address) -> Option<BytesN<32>> {
+    storage::get_portfolio_root(env, owner)
+}
+
+/// Verifies that `leaf` is included in the owner's committed Merkle root at
+/// position `index`, using `proof` (sibling hashes from the leaf upwards).
+///
+/// Hashing is domain separated: leaves are `sha256(0x00 || leaf)` and internal
+/// nodes are `sha256(0x01 || left || right)`. This prevents second-preimage
+/// attacks where a leaf is presented as an internal node or vice versa.
+///
+/// Returns `false` (never panics) when the owner has no committed root, when
+/// the proof is longer than `MAX_MERKLE_PROOF_LEN`, or when the recomputed
+/// root does not match. `index` selects the left/right ordering at each level.
+pub fn verify_section(
+    env: &Env,
+    owner: &Address,
+    leaf: &Bytes,
+    proof: &Vec<BytesN<32>>,
+    index: u32,
+) -> bool {
+    if proof.len() > MAX_MERKLE_PROOF_LEN {
+        return false;
+    }
+    let Some(root) = storage::get_portfolio_root(env, owner) else {
+        return false;
+    };
+
+    let mut computed = hash_leaf(env, leaf);
+    let mut idx = index;
+    for sibling in proof.iter() {
+        computed = if idx % 2 == 0 {
+            hash_node(env, &computed, &sibling)
+        } else {
+            hash_node(env, &sibling, &computed)
+        };
+        idx /= 2;
+    }
+    computed == root
+}
+
+/// Grants `viewer` access to the owner's private portfolio by storing a
+/// wrapped symmetric key. The contract never sees the plaintext key.
+///
+/// Bounds: `wrapped_key` must be non-empty and at most `MAX_WRAPPED_KEY_LEN`
+/// bytes; each owner may hold at most `MAX_GRANTS_PER_OWNER` live grants. The
+/// grant expires after `GRANT_TTL_SECS`. The emitted event deliberately omits
+/// the wrapped key so it is not leaked to indexers.
+pub fn grant_access(
+    env: &Env,
+    owner: &Address,
+    viewer: &Address,
+    wrapped_key: &Bytes,
+) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    if storage::is_blocked(env, owner) {
+        return Err(ContractError::AddressBlocked);
+    }
+    storage::get_portfolio(env, owner)?;
+
+    let len = wrapped_key.len();
+    if len == 0 || len > MAX_WRAPPED_KEY_LEN {
+        return Err(ContractError::InvalidWrappedKey);
+    }
+
+    // Count live grants; expired entries are pruned lazily by the storage layer.
+    let now = env.ledger().timestamp();
+    let existing = storage::get_grant(env, owner, viewer);
+    let is_new = existing.is_none() || existing.is_some_and(|g| g.expires_at <= now);
+    if is_new && storage::count_grants(env, owner, now) >= MAX_GRANTS_PER_OWNER {
+        return Err(ContractError::GrantLimitReached);
+    }
+
+    storage::set_grant(env, owner, viewer, wrapped_key, now.saturating_add(GRANT_TTL_SECS));
+    events::access_granted(env, owner, viewer);
+    Ok(())
+}
+
+/// Revokes `viewer`'s grant. Revocation does not un-share content already
+/// downloaded; key rotation is the real revocation mechanism.
+pub fn revoke_access(env: &Env, owner: &Address, viewer: &Address) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    storage::remove_grant(env, owner, viewer);
+    events::access_revoked(env, owner, viewer);
+    Ok(())
+}
+
+/// Returns the wrapped key for `viewer`, if a live grant exists.
+pub fn get_grant(
+    env: &Env,
+    owner: &Address,
+    viewer: &Address,
+) -> Result<Bytes, ContractError> {
+    let now = env.ledger().timestamp();
+    match storage::get_grant(env, owner, viewer) {
+        Some(grant) if grant.expires_at > now => Ok(grant.wrapped_key),
+        _ => Err(ContractError::GrantNotFound),
+    }
+}
+
+/// Sets the visibility of the owner's portfolio. Private portfolios require a
+/// grant for `verify_portfolio` to return `true`.
+pub fn set_portfolio_visibility(
+    env: &Env,
+    owner: &Address,
+    visibility: PortfolioVisibility,
+) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    let mut nft = storage::get_portfolio(env, owner)?;
+    nft.visibility = visibility;
+    storage::save_portfolio(env, &nft);
+    Ok(())
+}
+
 /// Token ID of the owner's portfolio.
 pub fn token_of(env: &Env, owner: &Address) -> Result<u64, ContractError> {
     storage::get_owner_token(env, owner).ok_or(ContractError::TokenNotFound)
@@ -280,6 +443,7 @@ mod tests {
                 template_id: 1,
                 ipfs_cid: cid.clone(),
                 minted_at: env.ledger().timestamp(),
+                visibility: PortfolioVisibility::Public,
             },
             royalty: royalties::RoyaltyQuote::zero(),
         };
@@ -316,6 +480,7 @@ mod tests {
                 template_id: 1,
                 ipfs_cid: cid.clone(),
                 minted_at: env.ledger().timestamp(),
+                visibility: PortfolioVisibility::Public,
             },
             royalty: royalties::RoyaltyQuote::zero(),
         };
@@ -401,7 +566,14 @@ pub fn verify_folder(env: &Env, folder_name: &String) -> Result<bool, ContractEr
 /// do not treat hidden content as valid.
 pub fn verify_portfolio(env: &Env, owner: &Address) -> Result<bool, ContractError> {
     match storage::get_portfolio(env, owner) {
-        Ok(_) => Ok(storage::get_portfolio_status(env, owner) != PortfolioStatus::Hidden),
+        Ok(nft) => {
+            if nft.visibility == PortfolioVisibility::Private {
+                // Private portfolios are not publicly verifiable; a viewer must
+                // present a live grant via `get_grant` / `verify_section`.
+                return Ok(false);
+            }
+            Ok(storage::get_portfolio_status(env, owner) != PortfolioStatus::Hidden)
+        }
         Err(ContractError::PortfolioNotFound) => Ok(false),
         Err(err) => Err(err),
     }

@@ -1,4 +1,17 @@
-use soroban_sdk::{contracttype, Address, BytesN, String, Vec};
+use soroban_sdk::{contracttype, Address, Bytes, BytesN, String, Vec};
+
+/// Visibility of an owner's portfolio.
+///
+/// - `Public`: the portfolio content is readable by anyone and passes
+///   `verify_portfolio`.
+/// - `Private`: the content is encrypted off-chain; readers need an access
+///   grant (see `AccessGrant`) to decrypt it.
+#[contracttype]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortfolioVisibility {
+    Public,
+    Private,
+}
 
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -7,6 +20,16 @@ pub struct PortfolioNFT {
     pub template_id: u32,
     pub ipfs_cid: String,
     pub minted_at: u64,
+    pub visibility: PortfolioVisibility,
+}
+
+/// An encrypted symmetric key wrapped for a single viewer of a private
+/// portfolio. The contract never sees the plaintext key.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessGrant {
+    pub wrapped_key: Bytes,
+    pub expires_at: u64,
 }
 
 /// One entry of an owner's portfolio CID history: the CID and the ledger
@@ -41,6 +64,62 @@ pub struct FeeConfig {
     pub token: Address,
     pub treasury: Address,
     pub base_fee: i128,
+}
+
+/// Unit in which claim fees are priced.
+///
+/// - `Fixed`: fees are charged in the single configured fee token.
+/// - `Usd`: fees are priced in USD and converted to the payment token through
+///   a SEP-40 price oracle (e.g. Reflector). `max_staleness_secs` bounds the
+///   age of the oracle price and `max_deviation_bps` bounds its deviation
+///   from the reference price.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PricingUnit {
+    Fixed,
+    Usd {
+        oracle: Address,
+        max_staleness_secs: u64,
+        max_deviation_bps: u32,
+    },
+}
+
+/// An allowlisted payment token together with its decimal precision.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentToken {
+    pub token: Address,
+    pub decimals: u32,
+}
+
+/// A price read from a SEP-40 oracle (`lastprice`).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OraclePrice {
+    pub price: i128,
+    pub timestamp: u64,
+    pub decimals: u32,
+}
+
+/// Referral rebate configuration.
+///
+/// `bps` is the share of the claim fee paid to the referrer (0 = off),
+/// `period_secs` is the length of the accrual period and `cap` is the maximum
+/// amount a referrer can accrue per period.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferralConfig {
+    pub bps: u32,
+    pub period_secs: u64,
+    pub cap: i128,
+}
+
+/// Rolling per-period referral accrual for a referrer.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferralAccrual {
+    pub period_start: u64,
+    pub accrued: i128,
 }
 
 #[contracttype]
@@ -320,6 +399,18 @@ pub enum DataKey {
     FolderRecord(String),
     // per-folder payment address: folder_name -> payment address
     FolderPayment(String),
+    // portfolio: owner -> Merkle root of canonical portfolio sections
+    PortfolioRoot(Address),
+    // portfolio: (owner, viewer) -> encrypted key grant
+    AccessGrant(Address, Address),
+    // growth: referral rebate configuration
+    ReferralConfig,
+    // growth: referrer -> rolling per-period accrual
+    ReferralAccrual(Address),
+    // economics: allowlisted payment token -> decimals
+    PaymentToken(Address),
+    // economics: pricing unit for claim fees
+    PricingUnit,
 }
 
 /// Classification of a [`DataKey`] for the per-owner / per-name key registries.
@@ -356,7 +447,9 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::PaymentAddress(_)
         | DataKey::Record(_)
         | DataKey::RecordKeys(_)
-        | DataKey::ExtraSlots(_) => KeyScope::Owner,
+        | DataKey::ExtraSlots(_)
+        | DataKey::PortfolioRoot(_)
+        | DataKey::ReferralAccrual(_) => KeyScope::Owner,
 
         // name-keyed variants
         DataKey::FolderOwner(_)
@@ -401,7 +494,11 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::TemplateHash(_)
         | DataKey::AdminLog(_)
         | DataKey::AdminLogHead
-        | DataKey::StorageVersion => KeyScope::Global,
+        | DataKey::StorageVersion
+        | DataKey::AccessGrant(_, _)
+        | DataKey::ReferralConfig
+        | DataKey::PaymentToken(_)
+        | DataKey::PricingUnit => KeyScope::Global,
     }
 }
 
@@ -426,6 +523,8 @@ pub const OWNER_KEYS: &[fn(&Address) -> DataKey] = &[
     |a| DataKey::Record(a.clone()),
     |a| DataKey::RecordKeys(a.clone()),
     |a| DataKey::ExtraSlots(a.clone()),
+    |a| DataKey::PortfolioRoot(a.clone()),
+    |a| DataKey::ReferralAccrual(a.clone()),
 ];
 
 /// Registry of every per-name `DataKey` constructor, used when revoking a folder.

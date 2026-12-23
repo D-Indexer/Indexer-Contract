@@ -1,8 +1,8 @@
 use soroban_sdk::{Address, Env, String, Symbol, Vec};
 
 use crate::constants::{
-    CLAIM_COMMIT_TTL, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
-    PERSISTENT_LIFETIME_THRESHOLD,
+    CLAIM_COMMIT_TTL, GRANT_TTL_SECS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
+    PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
 };
 use crate::errors::ContractError;
 use crate::constants::{ADMIN_LOG_SIZE, MAX_CID_HISTORY};
@@ -11,7 +11,8 @@ use crate::types::{
     PortfolioStatus, PriceTiers, Template, TemplateSubmission,
 };
 use crate::types::{
-    AdminLogEntry, AdminSubject, CidEntry, Guardians, PaymentAddress, Recovery, Revocation,
+    AdminLogEntry, AdminSubject, AccessGrant, CidEntry, Guardians, PaymentAddress, PaymentToken,
+    PortfolioVisibility, PricingUnit, Recovery, ReferralAccrual, ReferralConfig, Revocation,
     TemplateHash, TemplatePrice, Treasury,
 };
 
@@ -492,6 +493,24 @@ pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
             continue;
         }
         if extend_if_present(env, &key) {
+            count += 1;
+        }
+    }
+
+    // Grants live in temporary storage and are refreshed with the grant TTL.
+    let grant_list_key = DataKey::AccessGrantList(owner.clone());
+    if env.storage().temporary().has(&grant_list_key) {
+        env.storage()
+            .temporary()
+            .extend_ttl(&grant_list_key, GRANT_TTL_SECS, GRANT_TTL_SECS);
+        count += 1;
+    }
+    for viewer in list_access_grants(env, owner).iter() {
+        let grant_key = DataKey::AccessGrant(owner.clone(), viewer);
+        if env.storage().temporary().has(&grant_key) {
+            env.storage()
+                .temporary()
+                .extend_ttl(&grant_key, GRANT_TTL_SECS, GRANT_TTL_SECS);
             count += 1;
         }
     }
@@ -1307,6 +1326,17 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
         save_portfolio(env, &moved);
     }
 
+    if let Some(root) = get_portfolio_root(env, old_owner) {
+        remove_portfolio_root(env, old_owner);
+        set_portfolio_root(env, new_owner, &root);
+    }
+
+    let visibility = get_portfolio_visibility(env, old_owner);
+    if visibility != PortfolioVisibility::Public {
+        set_portfolio_visibility(env, old_owner, PortfolioVisibility::Public);
+        set_portfolio_visibility(env, new_owner, visibility);
+    }
+
     if let Some(token_id) = get_owner_token(env, old_owner) {
         env.storage()
             .persistent()
@@ -1367,6 +1397,11 @@ pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
         DataKey::PortfolioHistory(_) => OwnerKeyKind::Owner,
         DataKey::LastUpdate(_) => OwnerKeyKind::Owner,
         DataKey::PortfolioFlag(_) => OwnerKeyKind::OwnerFlag,
+        DataKey::PortfolioRoot(_) => OwnerKeyKind::Owner,
+        DataKey::PortfolioVisibility(_) => OwnerKeyKind::Owner,
+        DataKey::AccessGrant(_, _) => OwnerKeyKind::Owner,
+        DataKey::AccessGrantList(_) => OwnerKeyKind::Owner,
+        DataKey::ReferralAccrual(_, _) => OwnerKeyKind::Owner,
         DataKey::Record(_, _) => OwnerKeyKind::Owner,
         DataKey::RecordKeys(_) => OwnerKeyKind::Owner,
         DataKey::Guardians(_) => OwnerKeyKind::Owner,
@@ -1409,6 +1444,9 @@ pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
         DataKey::TemplateHash(_) => OwnerKeyKind::NotOwnerKeyed,
         DataKey::StorageVersion => OwnerKeyKind::NotOwnerKeyed,
         DataKey::ExtraSlots(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PricingUnit => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::PaymentToken(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::ReferralConfig => OwnerKeyKind::NotOwnerKeyed,
     }
 }
 
@@ -1426,6 +1464,9 @@ pub fn owner_keys(owner: &Address) -> Vec<DataKey> {
         DataKey::PortfolioHistory(owner.clone()),
         DataKey::LastUpdate(owner.clone()),
         DataKey::PortfolioFlag(owner.clone()),
+        DataKey::PortfolioRoot(owner.clone()),
+        DataKey::PortfolioVisibility(owner.clone()),
+        DataKey::AccessGrantList(owner.clone()),
         DataKey::RecordKeys(owner.clone()),
         DataKey::Guardians(owner.clone()),
         DataKey::Recovery(owner.clone()),
@@ -1453,6 +1494,9 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
             DataKey::PortfolioHistory(_) => DataKey::PortfolioHistory(new_owner.clone()),
             DataKey::LastUpdate(_) => DataKey::LastUpdate(new_owner.clone()),
             DataKey::PortfolioFlag(_) => DataKey::PortfolioFlag(new_owner.clone()),
+            DataKey::PortfolioRoot(_) => DataKey::PortfolioRoot(new_owner.clone()),
+            DataKey::PortfolioVisibility(_) => DataKey::PortfolioVisibility(new_owner.clone()),
+            DataKey::AccessGrantList(_) => DataKey::AccessGrantList(new_owner.clone()),
             DataKey::RecordKeys(_) => DataKey::RecordKeys(new_owner.clone()),
             DataKey::Guardians(_) => DataKey::Guardians(new_owner.clone()),
             DataKey::Recovery(_) => DataKey::Recovery(new_owner.clone()),
@@ -1497,6 +1541,14 @@ pub fn remove_owner_records(env: &Env, owner: &Address) {
             .persistent()
             .remove(&DataKey::TokenOwner(token_id));
     }
+
+    // Drop every encrypted key grant and the viewer index for this owner.
+    for viewer in list_access_grants(env, owner).iter() {
+        remove_access_grant(env, owner, &viewer);
+    }
+    env.storage()
+        .temporary()
+        .remove(&DataKey::AccessGrantList(owner.clone()));
 }
 
 // ── Name-keyed record registry ────────────────────────────────────────────────
@@ -1525,6 +1577,11 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::PortfolioHistory(_) => NameKeyKind::NotNameKeyed,
         DataKey::LastUpdate(_) => NameKeyKind::NotNameKeyed,
         DataKey::PortfolioFlag(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PortfolioRoot(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PortfolioVisibility(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AccessGrant(_, _) => NameKeyKind::NotNameKeyed,
+        DataKey::AccessGrantList(_) => NameKeyKind::NotNameKeyed,
+        DataKey::ReferralAccrual(_, _) => NameKeyKind::NotNameKeyed,
         DataKey::Record(_, _) => NameKeyKind::NotNameKeyed,
         DataKey::RecordKeys(_) => NameKeyKind::NotNameKeyed,
         DataKey::Guardians(_) => NameKeyKind::NotNameKeyed,
@@ -1562,6 +1619,14 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::TemplateHash(_) => NameKeyKind::NotNameKeyed,
         DataKey::StorageVersion => NameKeyKind::NotNameKeyed,
         DataKey::ExtraSlots(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PricingUnit => NameKeyKind::NotNameKeyed,
+        DataKey::PaymentToken(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PortfolioRoot(_) => NameKeyKind::NotNameKeyed,
+        DataKey::PortfolioVisibility(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AccessGrant(_, _) => NameKeyKind::NotNameKeyed,
+        DataKey::AccessGrantList(_) => NameKeyKind::NotNameKeyed,
+        DataKey::ReferralConfig => NameKeyKind::NotNameKeyed,
+        DataKey::ReferralAccrual(_, _) => NameKeyKind::NotNameKeyed,
     }
 }
 
@@ -1669,4 +1734,172 @@ pub fn remove_extra_slot(env: &Env, slot: u32) {
     env.storage()
         .persistent()
         .remove(&DataKey::ExtraSlots(slot));
+}
+
+// ── Pricing unit and payment token allowlist ──────────────────────────────────
+
+/// Active pricing unit. `None` means the legacy fixed-token fee mode.
+pub fn get_pricing_unit(env: &Env) -> Option<PricingUnit> {
+    env.storage().instance().get(&DataKey::PricingUnit)
+}
+
+pub fn set_pricing_unit(env: &Env, unit: &PricingUnit) {
+    env.storage().instance().set(&DataKey::PricingUnit, unit);
+}
+
+pub fn remove_pricing_unit(env: &Env) {
+    env.storage().instance().remove(&DataKey::PricingUnit);
+}
+
+/// Allowlisted payment token and its decimals. Read-only getter: does not
+/// extend the TTL.
+pub fn get_payment_token(env: &Env, token: &Address) -> Option<PaymentToken> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::PaymentToken(token.clone()))
+}
+
+pub fn set_payment_token(env: &Env, token: &Address, entry: &PaymentToken) {
+    let key = DataKey::PaymentToken(token.clone());
+    env.storage().persistent().set(&key, entry);
+    extend_persistent(env, &key);
+}
+
+pub fn remove_payment_token(env: &Env, token: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::PaymentToken(token.clone()));
+}
+
+// ── Portfolio Merkle root and visibility ──────────────────────────────────────
+
+/// Merkle root over the canonical portfolio sections. Read-only getter: does
+/// not extend the TTL.
+pub fn get_portfolio_root(env: &Env, owner: &Address) -> Option<soroban_sdk::BytesN<32>> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::PortfolioRoot(owner.clone()))
+}
+
+pub fn set_portfolio_root(env: &Env, owner: &Address, root: &soroban_sdk::BytesN<32>) {
+    let key = DataKey::PortfolioRoot(owner.clone());
+    env.storage().persistent().set(&key, root);
+    extend_persistent(env, &key);
+}
+
+pub fn remove_portfolio_root(env: &Env, owner: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::PortfolioRoot(owner.clone()));
+}
+
+/// Visibility of a portfolio, defaulting to `Public` when unset.
+pub fn get_portfolio_visibility(env: &Env, owner: &Address) -> PortfolioVisibility {
+    env.storage()
+        .persistent()
+        .get(&DataKey::PortfolioVisibility(owner.clone()))
+        .unwrap_or(PortfolioVisibility::Public)
+}
+
+/// Stores the visibility for `owner`. `Public` is the default and is stored by
+/// removing the key, so the common case costs no persistent entry.
+pub fn set_portfolio_visibility(env: &Env, owner: &Address, visibility: PortfolioVisibility) {
+    let key = DataKey::PortfolioVisibility(owner.clone());
+    if visibility == PortfolioVisibility::Public {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &visibility);
+        extend_persistent(env, &key);
+    }
+}
+
+// ── Encrypted key grants ──────────────────────────────────────────────────────
+
+/// Wrapped key grant for `(owner, viewer)`. Grants live in temporary storage
+/// with `GRANT_TTL_SECS`, so they expire unless refreshed.
+pub fn get_access_grant(env: &Env, owner: &Address, viewer: &Address) -> Option<AccessGrant> {
+    env.storage()
+        .temporary()
+        .get(&DataKey::AccessGrant(owner.clone(), viewer.clone()))
+}
+
+pub fn set_access_grant(env: &Env, owner: &Address, viewer: &Address, grant: &AccessGrant) {
+    let key = DataKey::AccessGrant(owner.clone(), viewer.clone());
+    env.storage().temporary().set(&key, grant);
+    env.storage()
+        .temporary()
+        .extend_ttl(&key, GRANT_TTL_SECS, GRANT_TTL_SECS);
+}
+
+pub fn remove_access_grant(env: &Env, owner: &Address, viewer: &Address) {
+    env.storage()
+        .temporary()
+        .remove(&DataKey::AccessGrant(owner.clone(), viewer.clone()));
+}
+
+/// Bounded list of viewers that hold a grant for `owner`. Read-only getter:
+/// does not extend the TTL.
+pub fn list_access_grants(env: &Env, owner: &Address) -> Vec<Address> {
+    env.storage()
+        .temporary()
+        .get(&DataKey::AccessGrantList(owner.clone()))
+        .unwrap_or(Vec::new(env))
+}
+
+pub fn set_access_grant_list(env: &Env, owner: &Address, viewers: &Vec<Address>) {
+    let key = DataKey::AccessGrantList(owner.clone());
+    if viewers.is_empty() {
+        env.storage().temporary().remove(&key);
+    } else {
+        env.storage().temporary().set(&key, viewers);
+        env.storage()
+            .temporary()
+            .extend_ttl(&key, GRANT_TTL_SECS, GRANT_TTL_SECS);
+    }
+}
+
+// ── Referral configuration and accruals ───────────────────────────────────────
+
+/// Referral configuration lives in instance storage. `None` means referrals
+/// are disabled.
+pub fn get_referral_config(env: &Env) -> Option<ReferralConfig> {
+    env.storage().instance().get(&DataKey::ReferralConfig)
+}
+
+pub fn set_referral_config(env: &Env, config: &ReferralConfig) {
+    env.storage().instance().set(&DataKey::ReferralConfig, config);
+}
+
+pub fn remove_referral_config(env: &Env) {
+    env.storage().instance().remove(&DataKey::ReferralConfig);
+}
+
+/// Accrued referral reward for `(referrer, token)`. Read-only getter: does not
+/// extend the TTL.
+pub fn get_referral_accrual(env: &Env, referrer: &Address, token: &Address) -> ReferralAccrual {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ReferralAccrual(referrer.clone(), token.clone()))
+        .unwrap_or(ReferralAccrual {
+            claimable: 0,
+            period_start: 0,
+            period_accrued: 0,
+        })
+}
+
+/// Overwrites the referral accrual for `(referrer, token)`. An all-zero record
+/// removes the entry so the ledger does not keep empty keys.
+pub fn set_referral_accrual(
+    env: &Env,
+    referrer: &Address,
+    token: &Address,
+    accrual: &ReferralAccrual,
+) {
+    let key = DataKey::ReferralAccrual(referrer.clone(), token.clone());
+    if accrual.claimable == 0 && accrual.period_accrued == 0 && accrual.period_start == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, accrual);
+        extend_persistent(env, &key);
+    }
 }

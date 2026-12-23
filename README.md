@@ -155,6 +155,19 @@ interface. CI runs `scripts/gen_readme_tables.py --check` and fails on drift.
 | `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
 | `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6 |
 | `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
+| `update_portfolio_v2` | `owner: Address, ipfs_cid: String, root: BytesN<32>` | `owner` | `port_upd` | 2, 8, 5, 20; sets the section Merkle root atomically with the CID |
+| `verify_section` | `owner: Address, leaf: Bytes, proof: Vec<BytesN<32>>, index: u32` | none (read-only) | — | — ; returns `bool` |
+| `get_portfolio_root` | `owner: Address` | `Option<BytesN<32>>` section Merkle root | — |
+| `grant_access` | `owner: Address, viewer: Address, wrapped_key: Bytes` | `owner` | `grant` | 2, `InvalidWrappedKey` (42), `GrantLimitReached` (43) |
+| `revoke_access` | `owner: Address, viewer: Address` | `owner` | `revoke` | 2, `GrantNotFound` (44) |
+| `get_grant` | `owner: Address, viewer: Address` | `Option<Bytes>` wrapped key | — |
+| `set_pricing_unit` | `admin: Address, unit: PricingUnit` | `admin` (must be an admin) | `price_cfg` | 2, 7, `InvalidPricingConfig` (45) |
+| `set_payment_token` | `admin: Address, token: Address, decimals: u32, allowed: bool` | `admin` (must be an admin) | `pay_tok` | 2, 7, `InvalidAmount` (20) |
+| `quote_claim_in` | `folder_name: String, token: Address` | none (read-only) | — | 9, `TokenNotAllowed` (46), `OraclePriceStale` (47), `OraclePriceDeviation` (48), `OraclePriceInvalid` (49) |
+| `claim_folder_ref` | `owner: Address, folder_name: String, referrer_name: String, max_amount: i128` | `owner` (also covers the fee transfer) | `folder_cl`, `ref_paid` | as `claim_folder`, `SelfReferral` (50), `ReferrerNotActive` (51), `SlippageExceeded` (52) |
+| `set_referral_config` | `admin: Address, referral_bps: u32, period_secs: u64, cap_per_period: i128` | `admin` (must be an admin) | `ref_cfg` | 2, 7, `InvalidReferralConfig` (53) |
+| `claim_referral_rewards` | `referrer: Address, token: Address` | `referrer` | `ref_claim` | 2, 20; returns the `i128` amount transferred |
+| `get_referral_balance` | `referrer: Address, token: Address` | `i128` accrued, unclaimed referral balance | — |
 <!-- END GENERATED:functions -->
 
 Notes:
@@ -383,7 +396,7 @@ Notes:
 | `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_at }>` (`initiated_at` is a ledger timestamp in seconds) | — |
 | `get_user_template` | `owner: Address` | `Option<u32>` | — |
 | `get_min_update_interval` | — | `u32` ledgers between updates per owner (0 = no limit) | — |
-| `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at }` | `PortfolioNotFound` (5) |
+| `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at, visibility }` | `PortfolioNotFound` (5) |
 | `get_portfolio_status` | `owner: Address` | `PortfolioStatus` (`Visible`, `Flagged` or `Hidden`) | `PortfolioNotFound` (5) |
 | `get_portfolio_history` | `owner: Address` | `Vec<CidEntry { cid, at }>`: the last 10 CIDs with ledger timestamps, oldest first (empty if never minted) | — |
 | `verify_portfolio` | `owner: Address` | `bool`: whether the owner has a portfolio that is not `Hidden` | — |
@@ -424,7 +437,13 @@ fixture, `errors.json`, this README and `src/errors.rs`) is in
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
 | 37 | `AlreadyApproved` | 38 | `SponsorshipExpired` |
 | 39 | `WithdrawDestinationNotAllowed` | 40 | `WithdrawTimelockRequired` |
-| 41 | `DailyWithdrawLimitExceeded` | | |
+| 41 | `DailyWithdrawLimitExceeded` | 42 | `InvalidWrappedKey` |
+| 43 | `GrantLimitReached` | 44 | `GrantNotFound` |
+| 45 | `InvalidPricingConfig` | 46 | `TokenNotAllowed` |
+| 47 | `OraclePriceStale` | 48 | `OraclePriceDeviation` |
+| 49 | `OraclePriceInvalid` | 50 | `SelfReferral` |
+| 51 | `ReferrerNotActive` | 52 | `SlippageExceeded` |
+| 53 | `InvalidReferralConfig` | | |
 <!-- END GENERATED:errors -->
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
@@ -447,7 +466,8 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
    `tmpl_set`, `port_mint`, `port_upd`, `port_burn`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`,
    `rec_appr`, `rec_exec`, `rec_cancel`, `roy_claim`, `wd_dest_q`, `wd_dest_ex`, `wd_dest_cx`,
-   `folder_rv`, `pay_set`, `rec_set`. This list is kept in sync with
+   `folder_rv`, `pay_set`, `rec_set`, `grant`, `revoke`, `price_cfg`, `pay_tok`, `ref_paid`,
+   `ref_cfg`, `ref_claim`. This list is kept in sync with
    [docs/EVENTS.md](docs/EVENTS.md) by a test that fails on any emitted-but-undocumented or
    documented-but-unemitted topic.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
@@ -471,6 +491,7 @@ that changes `src/events.rs` must update it.
 | `src/lib.rs` | Public contract interface; delegates to the modules below |
 | `src/identity_map.rs`, `template_registry.rs`, `nft_mint.rs` | Folder names, templates, portfolios |
 | `src/royalties.rs` | Paid templates: price config, designer/treasury split, accrued royalty balances and claims |
+| `src/pricing.rs` | SEP-40 oracle pricing, payment-token allowlist, slippage guard, referral rebates |
 | `src/recovery.rs` | Guardian-based account recovery |
 | `src/access_control.rs` | Admin and owner auth checks |
 | `src/storage.rs`, `src/constants.rs` | All ledger I/O, TTL policy, limits |
@@ -501,6 +522,11 @@ const client = new Client({ ...networks.testnet, rpcUrl: "https://soroban-testne
 
 Locally: `make build-optimized bindings && cd bindings/ts && npm install && npm run build`.
 
+Reference clients in [`clients/ts-e2e`](clients/ts-e2e) cover the off-chain halves of the
+portfolio features: building the section Merkle tree (domain-separated `0x00`/`0x01` hashing,
+salted leaves) for `verify_section`, and deriving the X25519 key, wrapping and unwrapping the
+symmetric key for `grant_access` / `get_grant`. Shared test vectors live alongside them.
+
 ## Automation
 
 | Workflow | Schedule | What it does | Secrets |
@@ -517,7 +543,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 - [docs/errors-reconciliation.md](docs/errors-reconciliation.md): canonical error codes, the five-source comparison and the client migration note
 - [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
-- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
+- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks, and the threat model for private portfolios and encrypted key grants
+- [docs/ECONOMICS.md](docs/ECONOMICS.md): fee pricing, the SEP-40 oracle section (staleness, deviation, decimals) and referral rebates
 - [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md): which delays are wall-clock and which are ledger-count
 - [docs/adr/0001-recovery-cancel-escalation.md](docs/adr/0001-recovery-cancel-escalation.md): recovery cancel escalation design
 - [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md): sponsored claim deadlines and wallet requirements

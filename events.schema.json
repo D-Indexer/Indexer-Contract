@@ -333,6 +333,55 @@
           "type": "u32"
         }
       ]
+    },
+    {
+      "topic": "ref_paid",
+      "struct": "ReferralPaid",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "referrer",
+          "type": "Address"
+        },
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "amount",
+          "type": "i128"
+        }
+      ]
+    },
+    {
+      "topic": "grant_set",
+      "struct": "AccessGranted",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "viewer",
+          "type": "Address"
+        }
+      ]
+    },
+    {
+      "topic": "grant_rev",
+      "struct": "AccessRevoked",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "viewer",
+          "type": "Address"
+        }
+      ]
     }
   ]
 }

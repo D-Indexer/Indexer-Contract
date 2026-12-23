@@ -209,6 +209,63 @@ pub enum ContractError {
     /// The recovery escalation cooldown has not elapsed yet.
     /// User message: The recovery cooldown has not elapsed yet. Please try again later.
     RecoveryCooldownActive = 68,
+    /// No SEP-40 price oracle is configured for the pricing unit.
+    /// User message: Price oracle pricing is not enabled.
+    OracleNotConfigured = 69,
+    /// The oracle price is older than the configured maximum staleness.
+    /// User message: The oracle price is too old to use. Please try again later.
+    OraclePriceStale = 70,
+    /// The oracle price deviates from the reference price by more than the configured bound.
+    /// User message: The oracle price is too far from the expected price.
+    OraclePriceDeviation = 71,
+    /// The oracle returned a zero, negative or otherwise unusable price.
+    /// User message: The oracle returned an invalid price.
+    OraclePriceInvalid = 72,
+    /// The payment token is not on the allowlist.
+    /// User message: That payment token is not accepted.
+    TokenNotAllowed = 73,
+    /// The quoted amount exceeds the caller's maximum amount.
+    /// User message: The quoted amount is higher than the maximum you allowed.
+    SlippageExceeded = 74,
+    /// Referral rebates are disabled.
+    /// User message: Referral rewards are not enabled.
+    ReferralDisabled = 75,
+    /// The referrer resolves to the claimant themselves.
+    /// User message: You cannot refer yourself.
+    SelfReferral = 76,
+    /// The referrer does not hold an active Folder.
+    /// User message: That referrer does not have an active Folder.
+    ReferrerInactive = 77,
+    /// The referrer has reached the reward cap for the current period.
+    /// User message: This referrer has reached the reward cap for this period.
+    ReferralCapExceeded = 78,
+    /// The referral configuration is invalid.
+    /// User message: The referral configuration is not valid.
+    InvalidReferralConfig = 79,
+    /// The Merkle inclusion proof does not match the stored root.
+    /// User message: That section proof is not valid.
+    InvalidMerkleProof = 80,
+    /// The Merkle inclusion proof has more nodes than allowed.
+    /// User message: That section proof is too long.
+    MerkleProofTooLong = 81,
+    /// No portfolio Merkle root has been stored for this owner.
+    /// User message: No portfolio root has been published for this Folder yet.
+    PortfolioRootNotSet = 82,
+    /// The portfolio visibility value is not recognized.
+    /// User message: That portfolio visibility is not valid.
+    InvalidVisibility = 83,
+    /// No access grant exists for the given owner and viewer.
+    /// User message: We could not find that access grant.
+    GrantNotFound = 84,
+    /// The owner has reached the maximum number of access grants.
+    /// User message: You have reached the access grant limit.
+    GrantLimitReached = 85,
+    /// The access grant has expired.
+    /// User message: That access grant has expired.
+    GrantExpired = 86,
+    /// The wrapped key exceeds the maximum allowed size.
+    /// User message: That wrapped key is too large.
+    WrappedKeyTooLong = 87,
 }
 
 #[cfg(test)]
@@ -286,6 +343,25 @@ mod tests {
         ("DailyWithdrawLimitExceeded", 66),
         ("RecoveryNotCancellable", 67),
         ("RecoveryCooldownActive", 68),
+        ("OracleNotConfigured", 69),
+        ("OraclePriceStale", 70),
+        ("OraclePriceDeviation", 71),
+        ("OraclePriceInvalid", 72),
+        ("TokenNotAllowed", 73),
+        ("SlippageExceeded", 74),
+        ("ReferralDisabled", 75),
+        ("SelfReferral", 76),
+        ("ReferrerInactive", 77),
+        ("ReferralCapExceeded", 78),
+        ("InvalidReferralConfig", 79),
+        ("InvalidMerkleProof", 80),
+        ("MerkleProofTooLong", 81),
+        ("PortfolioRootNotSet", 82),
+        ("InvalidVisibility", 83),
+        ("GrantNotFound", 84),
+        ("GrantLimitReached", 85),
+        ("GrantExpired", 86),
+        ("WrappedKeyTooLong", 87),
     ];
 
     #[test]
@@ -360,6 +436,25 @@ mod tests {
                 "DailyWithdrawLimitExceeded" => ContractError::DailyWithdrawLimitExceeded,
                 "RecoveryNotCancellable" => ContractError::RecoveryNotCancellable,
                 "RecoveryCooldownActive" => ContractError::RecoveryCooldownActive,
+                "OracleNotConfigured" => ContractError::OracleNotConfigured,
+                "OraclePriceStale" => ContractError::OraclePriceStale,
+                "OraclePriceDeviation" => ContractError::OraclePriceDeviation,
+                "OraclePriceInvalid" => ContractError::OraclePriceInvalid,
+                "TokenNotAllowed" => ContractError::TokenNotAllowed,
+                "SlippageExceeded" => ContractError::SlippageExceeded,
+                "ReferralDisabled" => ContractError::ReferralDisabled,
+                "SelfReferral" => ContractError::SelfReferral,
+                "ReferrerInactive" => ContractError::ReferrerInactive,
+                "ReferralCapExceeded" => ContractError::ReferralCapExceeded,
+                "InvalidReferralConfig" => ContractError::InvalidReferralConfig,
+                "InvalidMerkleProof" => ContractError::InvalidMerkleProof,
+                "MerkleProofTooLong" => ContractError::MerkleProofTooLong,
+                "PortfolioRootNotSet" => ContractError::PortfolioRootNotSet,
+                "InvalidVisibility" => ContractError::InvalidVisibility,
+                "GrantNotFound" => ContractError::GrantNotFound,
+                "GrantLimitReached" => ContractError::GrantLimitReached,
+                "GrantExpired" => ContractError::GrantExpired,
+                "WrappedKeyTooLong" => ContractError::WrappedKeyTooLong,
                 other => panic!("unknown variant in table: {other}"),
             };
             assert_eq!(variant as u32, *code, "code mismatch for {name}");

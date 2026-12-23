@@ -32,7 +32,8 @@ mod validation_core;
 mod test;
 
 use soroban_sdk::{
-    contract, contractimpl, symbol_short, Address, BytesN, ContractExecutable, Env, String, Vec,
+    contract, contractimpl, symbol_short, Address, Bytes, BytesN, ContractExecutable, Env, String,
+    Vec,
 };
 
 use crate::constants;
@@ -40,8 +41,8 @@ use crate::errors::ContractError;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{
     AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
-    PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest,
-    Revocation, Template, TemplatePrice, TextRecord,
+    PaymentAddress, PortfolioNFT, PortfolioStatus, PortfolioVisibility, PriceTiers, PricingUnit,
+    Recovery, RecoveryRequest, Revocation, Template, TemplatePrice, TextRecord,
 };
 
 #[contract]
@@ -238,6 +239,48 @@ impl FolderContract {
         pricing::quote_claim(&env, &folder_name)
     }
 
+    /// Configures the pricing unit. `PricingUnit::Usd` prices claims in USD
+    /// through a SEP-40 oracle (`lastprice`, `decimals`), rejecting stale or
+    /// deviating quotes; `PricingUnit::Fixed` restores the fixed-token mode.
+    pub fn set_pricing_unit(
+        env: Env,
+        admin: Address,
+        unit: PricingUnit,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        pricing::set_pricing_unit(&env, &admin, &unit)
+    }
+
+    /// Returns the configured pricing unit, if any.
+    pub fn get_pricing_unit(env: Env) -> Option<PricingUnit> {
+        storage::get_pricing_unit(&env)
+    }
+
+    /// Adds or updates an allowlisted payment token and its decimals. Admin
+    /// only.
+    pub fn set_payment_token(
+        env: Env,
+        admin: Address,
+        token: Address,
+        decimals: u32,
+        allowed: bool,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        pricing::set_payment_token(&env, &admin, &token, decimals, allowed)
+    }
+
+    /// Quotes the claim fee for `folder_name` in `token`, converting the
+    /// reference price through the SEP-40 oracle. Fails with
+    /// `TokenNotAllowed` when `token` is not allowlisted, and with the oracle
+    /// errors when the price is stale, deviating or zero.
+    pub fn quote_claim_in(
+        env: Env,
+        folder_name: String,
+        token: Address,
+    ) -> Result<i128, ContractError> {
+        pricing::quote_claim_in(&env, &folder_name, &token)
+    }
+
     // ── Leases ────────────────────────────────────────────────────────────────
 
     /// Enables leases of `period_days` with a `grace_days` grace period for
@@ -371,6 +414,53 @@ impl FolderContract {
     /// claimed.
     pub fn get_royalty_balance(env: Env, designer: Address, token: Address) -> i128 {
         royalties::get_royalty_balance(&env, &designer, &token)
+    }
+
+    /// Sets the referral share (basis points of the claim fee) paid to a
+    /// referrer. `0` disables referrals; bounded by `MAX_REFERRAL_BPS`.
+    pub fn set_referral_config(
+        env: Env,
+        admin: Address,
+        referral_bps: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        royalties::set_referral_config(&env, &admin, referral_bps)
+    }
+
+    /// Returns the configured referral share in basis points (`0` = off).
+    pub fn get_referral_bps(env: Env) -> u32 {
+        storage::get_referral_bps(&env)
+    }
+
+    /// Claims `folder_name` for `owner`, crediting the owner of
+    /// `referrer_name` with the configured referral share of the fee. The
+    /// referrer must hold an active Folder and must not be `owner`; the share
+    /// is accrued as a claimable balance and capped per period.
+    pub fn claim_folder_ref(
+        env: Env,
+        owner: Address,
+        folder_name: String,
+        referrer_name: String,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::claim_folder_ref(&env, &owner, &folder_name, &referrer_name)
+    }
+
+    /// Returns the referral balance accrued to `referrer` in `token` and not
+    /// yet claimed.
+    pub fn get_referral_balance(env: Env, referrer: Address, token: Address) -> i128 {
+        royalties::get_referral_balance(&env, &referrer, &token)
+    }
+
+    /// Transfers the referrer's accrued referral balance in `token` out of the
+    /// contract and returns the amount moved. Repeated calls return 0.
+    pub fn claim_referral_rewards(
+        env: Env,
+        referrer: Address,
+        token: Address,
+    ) -> Result<i128, ContractError> {
+        require_initialized(&env)?;
+        royalties::claim_referral_rewards(&env, &referrer, &token)
     }
 
     /// Transfers the designer's accrued royalties in `token` out of the
@@ -849,6 +939,81 @@ impl FolderContract {
         nft_mint::update_portfolio(&env, &owner, &ipfs_cid)
     }
 
+    /// Updates the owner's portfolio CID and, atomically, the Merkle root of
+    /// its canonical sections. Owner only.
+    pub fn update_portfolio_v2(
+        env: Env,
+        owner: Address,
+        ipfs_cid: String,
+        root: BytesN<32>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::update_portfolio_v2(&env, &owner, &ipfs_cid, &root)
+    }
+
+    /// Returns the Merkle root of `owner`'s portfolio sections, if set.
+    pub fn get_portfolio_root(env: Env, owner: Address) -> Option<BytesN<32>> {
+        storage::get_portfolio_root(&env, &owner)
+    }
+
+    /// Verifies that `leaf` is the section at `index` of `owner`'s portfolio
+    /// Merkle tree. Read-only: verifiers do not need to trust the backend.
+    /// Proofs longer than `MAX_MERKLE_PROOF_LEN` are rejected.
+    pub fn verify_section(
+        env: Env,
+        owner: Address,
+        leaf: Bytes,
+        proof: Vec<BytesN<32>>,
+        index: u32,
+    ) -> Result<bool, ContractError> {
+        nft_mint::verify_section(&env, &owner, &leaf, &proof, index)
+    }
+
+    /// Returns the visibility of `owner`'s portfolio (`Public` when unset).
+    pub fn get_portfolio_visibility(env: Env, owner: Address) -> PortfolioVisibility {
+        storage::get_portfolio_visibility(&env, &owner)
+    }
+
+    /// Sets the visibility of `owner`'s portfolio. Owner only.
+    pub fn set_portfolio_visibility(
+        env: Env,
+        owner: Address,
+        visibility: PortfolioVisibility,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::set_portfolio_visibility(&env, &owner, visibility)
+    }
+
+    /// Publishes a wrapped symmetric key for `viewer` to read `owner`'s
+    /// private portfolio. Owner only; `wrapped_key` is bounded in size and is
+    /// never emitted in events.
+    pub fn grant_access(
+        env: Env,
+        owner: Address,
+        viewer: Address,
+        wrapped_key: Bytes,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::grant_access(&env, &owner, &viewer, &wrapped_key)
+    }
+
+    /// Revokes `viewer`'s access grant for `owner`'s portfolio. Owner only.
+    /// Revocation does not un-share content already downloaded; key rotation
+    /// is the real revocation.
+    pub fn revoke_access(
+        env: Env,
+        owner: Address,
+        viewer: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::revoke_access(&env, &owner, &viewer)
+    }
+
+    /// Returns the wrapped key granted by `owner` to `viewer`, if any.
+    pub fn get_grant(env: Env, owner: Address, viewer: Address) -> Option<Bytes> {
+        nft_mint::get_grant(&env, &owner, &viewer)
+    }
+
     /// Sets the minimum number of ledgers between portfolio updates per owner
     /// (0 disables the limit, max `MAX_UPDATE_INTERVAL_LEDGERS`). The delay is
     /// ledger-count based. Emits `upd_int [admin, ledgers]`.
@@ -907,9 +1072,23 @@ impl FolderContract {
 
     /// Returns `true` when `owner` has a portfolio that is not `Hidden`.
     /// `Flagged` portfolios still verify (the flag is advisory and surfaced
-    /// through `get_portfolio_status`); `Hidden` ones do not.
+    /// through `get_portfolio_status`); `Hidden` ones do not. Private
+    /// portfolios verify as `true` only for their owner; other viewers must
+    /// hold a grant.
     pub fn verify_portfolio(env: Env, owner: Address) -> Result<bool, ContractError> {
         nft_mint::verify_portfolio(&env, &owner)
+    }
+
+    /// Visibility-aware verification: returns `true` when `viewer` may verify
+    /// `owner`'s portfolio. Public portfolios verify for everyone (unless
+    /// `Hidden`); private portfolios verify only for the owner or a viewer
+    /// holding an active grant.
+    pub fn verify_portfolio_for(
+        env: Env,
+        owner: Address,
+        viewer: Address,
+    ) -> Result<bool, ContractError> {
+        nft_mint::verify_portfolio_for(&env, &owner, &viewer)
     }
 
     // ── Config ────────────────────────────────────────────────────────────────

@@ -68,6 +68,12 @@ Compatibility rules:
 | `rec_cxl_ref` | `RecoveryCancelRefused` | `owner: Address`, `new_owner: Address`, `approvals: u32`, `override_threshold: u32` | `cancel_recovery` |
 | `migrated` | `Migrated` | `admin: Address`, `from_version: u32`, `to_version: u32` | `migrate` |
 | `tok_backfill` | `TokenIdBackfilled` | `admin: Address`, `owner: Address`, `token_id: u32` | `backfill_token_id` |
+| `ref_paid` | `ReferralPaid` | `referrer: Address`, `owner: Address`, `amount: i128` | `claim_folder_ref` |
+| `grant` | `AccessGranted` | `owner: Address`, `viewer: Address`, `wrapped_key_len: u32` | `grant_access` |
+| `revoke` | `AccessRevoked` | `owner: Address`, `viewer: Address` | `revoke_access` |
+| `port_root` | `PortfolioRootSet` | `owner: Address`, `root: BytesN<32>` | `update_portfolio_v2` |
+| `price_unit` | `PricingUnitSet` | `admin: Address`, `oracle: Address`, `max_staleness_secs: u64`, `max_deviation_bps: u32` | `set_pricing_unit` |
+| `pay_token` | `PaymentTokenSet` | `admin: Address`, `token: Address`, `decimals: u32`, `allowed: bool` | `set_payment_token` |
 
 ### Fee mode on `fee_set` (#324)
 
@@ -82,6 +88,52 @@ Compatibility rules:
 `amount == 0` always means `Disabled`, even when tiers are configured. Indexers should read
 `mode` rather than inferring it from `amount` and the tier list; `get_fee_mode()` returns the same
 value on-chain for UIs. The full truth table lives in the pricing docs.
+
+### Referral rebates (#346)
+
+- **New:** `ref_paid` is emitted by `claim_folder_ref` when a referral share is accrued to the
+  referrer's claimable balance. `amount` is the referrer's share of the fee, in the fee token;
+  the remainder stays with the treasury. `fee = treasury + referral` always holds, and the
+  per-period cap may reduce `amount` below `fee * referral_bps / 10_000`.
+- **Semantics:** self-referral (the referrer resolving to the same address as the owner) and
+  referrers without an active Folder are rejected and emit nothing. When `referral_bps` is `0`
+  no `ref_paid` is emitted.
+- **Indexer:** on `ref_paid`, add `amount` to the referrer's accrued balance for the fee token
+  (or re-read `get_referral_balance(referrer, token)`).
+
+### Private portfolio access grants (#348)
+
+- **New:** `grant` is emitted by `grant_access(owner, viewer, wrapped_key)` and `revoke` by
+  `revoke_access(owner, viewer)`.
+- **Privacy:** neither event carries the wrapped key. `grant` publishes only the byte length of
+  the wrapped key (`wrapped_key_len`), never its contents; the ciphertext is readable only
+  through `get_grant(owner, viewer)` by the owner and the viewer. Indexers must not attempt to
+  reconstruct or cache the key from events.
+- **Semantics:** grants are capped per owner and expire with their TTL; a revoked or expired
+  grant makes `get_grant` return `None`. Revocation does not un-share content already
+  downloaded; key rotation is the real revocation.
+
+### Portfolio section Merkle root (#347)
+
+- **New:** `port_root` is emitted by `update_portfolio_v2(owner, cid, root)` with the Merkle
+  root over the canonical portfolio sections. `update_portfolio` does not emit it and leaves any
+  existing root untouched.
+- **Indexer:** cache `root` per owner and use it to verify `verify_section(owner, leaf, proof,
+  index)` inclusion proofs off-chain; a root change invalidates previously issued proofs.
+
+### Multi-token claim fees and oracle pricing (#345)
+
+- **New:** `price_unit` is emitted by `set_pricing_unit` when the admin configures
+  `PricingUnit::Usd { oracle, max_staleness_secs, max_deviation_bps }`. Clearing the pricing unit
+  (falling back to fixed-token mode) emits `price_unit` with `oracle` set to the zero address.
+- **New:** `pay_token` is emitted by `set_payment_token(token, decimals, allowed)` when a token
+  is added to or removed from the payment allowlist.
+- **Semantics:** `folder_cl.fee_paid` remains the exact amount transferred, now in the payment
+  token chosen by the payer. Stale, deviating or zero oracle prices and decimal mismatches are
+  rejected with dedicated errors and emit no `folder_cl`. A claim whose quoted amount exceeds the
+  caller's `max_amount` slippage guard is rejected and emits nothing.
+- **Indexer:** on `price_unit`, cache the oracle address and staleness/deviation bounds; on
+  `pay_token`, update the allowlist and token decimals used to interpret `fee_paid`.
 
 ### Privacy trade-off for `commit` (#325)
 
@@ -270,6 +322,12 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `commit` | Record that `owner` has a pending claim commitment (no hash is published) |
 | `migrated` | Record the contract state version (`from_version → to_version`) |
 | `tok_backfill` | Set the owner's `token_id` to the backfilled value |
+| `ref_paid` | Add `amount` to the referrer's accrued referral balance for the fee token; reconcile with `get_referral_balance(referrer, token)` |
+| `grant` | Record that `viewer` has an access grant for `owner` (store `wrapped_key_len` only; never expect the key in events) |
+| `revoke` | Remove the `owner → viewer` grant from the cache |
+| `port_root` | Cache the owner's portfolio section Merkle root; invalidate cached inclusion proofs |
+| `price_unit` | Cache the SEP-40 oracle address and the staleness/deviation bounds; zero oracle means fixed-token mode |
+| `pay_token` | Add (`allowed = true`) or remove (`allowed = false`) `token` from the payment allowlist and cache its `decimals` |
 
 ### Revocation and recovery escalation
 
@@ -387,6 +445,7 @@ the current accrued balance.
 
 - Events carry no schema version field ([#137](https://github.com/D-Indexer/Indexer-Contract/issues/137)).
 - The topic list in this file and in README step 2 is checked by a test; adding an event
-  requires updating both.
+  requires updating both. The topics added for #345–#348 are `ref_paid`, `grant`, `revoke`,
+  `port_root`, `price_unit` and `pay_token`.
 - `owner` is in data rather than topics, so RPC topic filters can't select one owner's events.
   Filter by contract ID and route on `topics[0]` instead.

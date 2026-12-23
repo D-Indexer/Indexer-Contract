@@ -36,6 +36,10 @@ mod portfolio;
 mod economics;
 mod recovery;
 mod admin;
+mod oracle_pricing;
+mod referrals;
+mod merkle_sections;
+mod private_grants;
 
 // ── Shared fixtures ─────────────────────────────────────────────────────────
 
@@ -2909,6 +2913,66 @@ mod economics {
             assert!(tok_client.balance(&t.contract_id) >= liabilities);
         }
     }
+
+    // ── Referral rebates: fee = treasury + referral (#346) ──────────────────
+
+    /// Property: for every claim, the fee paid splits exactly into the
+    /// treasury share plus the referrer accrual, and the per-period cap holds.
+    #[test]
+    fn property_fee_equals_treasury_plus_referral_and_caps_hold() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let treasury = Address::generate(&t.env);
+        t.client().set_claim_fee(&t.admin, &tok, &FEE, &treasury);
+        let bps = 500u32;
+        t.client().set_referral_bps(&t.admin, &bps);
+        let cap = t.client().get_referral_cap(&tok);
+
+        // A referrer holding an active Folder.
+        let referrer = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&referrer, &name(&t, "referrer.folder"));
+
+        let mut rng = Lcg(0xfeed_0bad);
+        let mut total_paid: i128 = 0;
+        let mut total_referral: i128 = 0;
+
+        for i in 0..25u32 {
+            let user = Address::generate(&t.env);
+            admin_tok.mint(&user, &FEE);
+            let folder = name(&t, &std::format!("ref{}.folder", i));
+            let before = t.client().get_referral_balance(&referrer, &tok);
+            if rng.range(2) == 0 {
+                t.client()
+                    .claim_folder_ref(&user, &folder, &name(&t, "referrer.folder"));
+            } else {
+                t.client().claim_folder(&user, &folder);
+            }
+            let after = t.client().get_referral_balance(&referrer, &tok);
+            let delta = after - before;
+            total_referral += delta;
+            total_paid += FEE;
+
+            // The referral share never exceeds the configured bps of the fee.
+            assert!(delta <= FEE * bps as i128 / 10_000);
+            // The per-period cap is never exceeded.
+            assert!(after <= cap, "referral accrual exceeded the period cap");
+        }
+
+        // Treasury received exactly the fee minus the referral accrual.
+        assert_eq!(tok_client.balance(&treasury), total_paid - total_referral);
+        assert_eq!(
+            tok_client.balance(&treasury) + total_referral,
+            total_paid,
+            "fee must equal treasury + referral"
+        );
+        // The referrer can pull the full accrued amount.
+        let accrued = t.client().get_referral_balance(&referrer, &tok);
+        assert_eq!(accrued, total_referral);
+        assert_eq!(t.client().claim_referral(&referrer, &tok), accrued);
+        assert_eq!(tok_client.balance(&referrer), accrued);
+        assert_eq!(t.client().get_referral_balance(&referrer, &tok), 0);
+    }
 }
 
 // ── Budgets (used by scripts/sdk-compat.sh) ─────────────────────────────────
@@ -4497,6 +4561,415 @@ fn storage_key_golden_xdr_round_trip() {
         data_key_samples(&env).len(),
         "expected one fixture per DataKey variant"
     );
+}
+
+// ── SEP-40 oracle pricing (#345) ────────────────────────────────────────────
+
+/// A minimal SEP-40 oracle contract used by the pricing tests. Its `lastprice`
+/// returns a configurable price and timestamp, and `decimals` a configurable
+/// precision, so tests can exercise fresh, stale, mismatched and zero prices.
+mod mock_oracle {
+    use soroban_sdk::{contract, contractimpl, contracttype, Env, Symbol};
+
+    #[contracttype]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PriceData {
+        pub price: i128,
+        pub timestamp: u64,
+    }
+
+    #[contracttype]
+    pub enum Key {
+        Price,
+        Timestamp,
+        Decimals,
+    }
+
+    #[contract]
+    pub struct MockOracle;
+
+    #[contractimpl]
+    impl MockOracle {
+        pub fn set_price(env: Env, price: i128, timestamp: u64) {
+            env.storage().instance().set(&Key::Price, &price);
+            env.storage().instance().set(&Key::Timestamp, &timestamp);
+        }
+
+        pub fn set_decimals(env: Env, decimals: u32) {
+            env.storage().instance().set(&Key::Decimals, &decimals);
+        }
+
+        pub fn lastprice(env: Env, _asset: Symbol) -> Option<PriceData> {
+            let price: i128 = env.storage().instance().get(&Key::Price).unwrap_or(0);
+            let timestamp: u64 = env.storage().instance().get(&Key::Timestamp).unwrap_or(0);
+            Some(PriceData { price, timestamp })
+        }
+
+        pub fn decimals(env: Env, _asset: Symbol) -> u32 {
+            env.storage().instance().get(&Key::Decimals).unwrap_or(7)
+        }
+    }
+}
+
+mod oracle_pricing {
+    use super::*;
+    use super::mock_oracle::{MockOracle, MockOracleClient};
+
+    /// Registers the mock oracle, configures a USD pricing unit and returns
+    /// the oracle client.
+    fn usd_env(t: &TestEnv, price: i128, decimals: u32, ts: u64) -> MockOracleClient<'_> {
+        let oracle_id = t.env.register(MockOracle, ());
+        let oracle = MockOracleClient::new(&t.env, &oracle_id);
+        oracle.set_price(&price, &ts);
+        oracle.set_decimals(&decimals);
+        t.client().set_pricing_unit(
+            &t.admin,
+            &crate::types::PricingUnit::Usd {
+                oracle: oracle_id,
+                max_staleness_secs: 300,
+                max_deviation_bps: 500,
+            },
+        );
+        oracle
+    }
+
+    #[test]
+    fn fresh_price_quotes_and_charges_in_allowlisted_token() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let treasury = Address::generate(&t.env);
+        t.client().set_claim_fee(&t.admin, &tok, &FEE, &treasury);
+        t.client().allow_payment_token(&t.admin, &tok, &7u32);
+
+        let now = t.env.ledger().timestamp();
+        let oracle = usd_env(&t, 1_000_0000, 7, now);
+        let quote = t.client().quote_claim_in(&name(&t, "quote.folder"), &tok);
+        assert!(quote > 0);
+
+        // A fresh price is accepted and the claim is charged the quoted amount.
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &quote);
+        t.client()
+            .claim_folder_with_max(&user, &name(&t, "quote.folder"), &quote);
+        assert_eq!(tok_client.balance(&treasury), quote);
+        let _ = oracle;
+    }
+
+    #[test]
+    fn stale_price_is_rejected() {
+        let t = TestEnv::new();
+        let (tok, _, _) = sac(&t);
+        t.client().allow_payment_token(&t.admin, &tok, &7u32);
+        let now = t.env.ledger().timestamp();
+        usd_env(&t, 1_000_0000, 7, now.saturating_sub(10_000));
+        expect_contract_error(
+            t.client()
+                .try_quote_claim_in(&name(&t, "stale.folder"), &tok),
+            ContractError::OraclePriceStale,
+        );
+    }
+
+    #[test]
+    fn decimal_mismatch_is_rejected() {
+        let t = TestEnv::new();
+        let (tok, _, _) = sac(&t);
+        t.client().allow_payment_token(&t.admin, &tok, &7u32);
+        let now = t.env.ledger().timestamp();
+        // Oracle reports 6 decimals while the token allowlist says 7.
+        usd_env(&t, 1_000_000, 6, now);
+        expect_contract_error(
+            t.client()
+                .try_quote_claim_in(&name(&t, "decimals.folder"), &tok),
+            ContractError::OracleDecimalMismatch,
+        );
+    }
+
+    #[test]
+    fn zero_price_is_rejected() {
+        let t = TestEnv::new();
+        let (tok, _, _) = sac(&t);
+        t.client().allow_payment_token(&t.admin, &tok, &7u32);
+        let now = t.env.ledger().timestamp();
+        usd_env(&t, 0, 7, now);
+        expect_contract_error(
+            t.client()
+                .try_quote_claim_in(&name(&t, "zero.folder"), &tok),
+            ContractError::OraclePriceInvalid,
+        );
+    }
+
+    #[test]
+    fn deviating_price_is_rejected() {
+        let t = TestEnv::new();
+        let (tok, _, _) = sac(&t);
+        t.client().allow_payment_token(&t.admin, &tok, &7u32);
+        let now = t.env.ledger().timestamp();
+        let oracle = usd_env(&t, 1_000_0000, 7, now);
+        // A sudden 50% move exceeds max_deviation_bps.
+        oracle.set_price(&15_000_000, &now);
+        expect_contract_error(
+            t.client()
+                .try_quote_claim_in(&name(&t, "deviation.folder"), &tok),
+            ContractError::OraclePriceDeviation,
+        );
+    }
+
+    #[test]
+    fn non_allowlisted_token_is_rejected() {
+        let t = TestEnv::new();
+        let (tok, _, _) = sac(&t);
+        let now = t.env.ledger().timestamp();
+        usd_env(&t, 1_000_0000, 7, now);
+        expect_contract_error(
+            t.client()
+                .try_quote_claim_in(&name(&t, "unlisted.folder"), &tok),
+            ContractError::TokenNotAllowed,
+        );
+    }
+
+    #[test]
+    fn slippage_guard_rejects_insufficient_max_amount() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, _) = sac(&t);
+        let treasury = Address::generate(&t.env);
+        t.client().set_claim_fee(&t.admin, &tok, &FEE, &treasury);
+        t.client().allow_payment_token(&t.admin, &tok, &7u32);
+        let now = t.env.ledger().timestamp();
+        usd_env(&t, 1_000_0000, 7, now);
+        let quote = t.client().quote_claim_in(&name(&t, "slip.folder"), &tok);
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &quote);
+        expect_contract_error(
+            t.client()
+                .try_claim_folder_with_max(&user, &name(&t, "slip.folder"), &(quote - 1)),
+            ContractError::SlippageExceeded,
+        );
+    }
+
+    #[test]
+    fn falls_back_to_fixed_token_when_no_oracle_configured() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client) = sac(&t);
+        let treasury = Address::generate(&t.env);
+        t.client().set_claim_fee(&t.admin, &tok, &FEE, &treasury);
+        // No pricing unit configured: the fixed fee is used.
+        let quote = t.client().quote_claim_in(&name(&t, "fixed.folder"), &tok);
+        assert_eq!(quote, FEE);
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &FEE);
+        t.client()
+            .claim_folder_with_max(&user, &name(&t, "fixed.folder"), &FEE);
+        assert_eq!(tok_client.balance(&treasury), FEE);
+    }
+}
+
+// ── Referral rebates (#346) ─────────────────────────────────────────────────
+
+mod referrals {
+    use super::*;
+
+    fn referral_env(t: &TestEnv) -> (Address, token::AdminClient<'_>, token::Client<'_>, Address) {
+        let (tok, admin_tok, tok_client) = sac(t);
+        let treasury = Address::generate(&t.env);
+        t.client().set_claim_fee(&t.admin, &tok, &FEE, &treasury);
+        t.client().set_referral_bps(&t.admin, &500u32);
+        (tok, admin_tok, tok_client, treasury)
+    }
+
+    #[test]
+    fn self_referral_is_rejected() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, _, _) = referral_env(&t);
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &FEE);
+        // The user's own folder cannot be the referrer.
+        t.client().claim_folder(&user, &name(&t, "self.folder"));
+        expect_contract_error(
+            t.client()
+                .try_claim_folder_ref(&user, &name(&t, "other.folder"), &name(&t, "self.folder")),
+            ContractError::SelfReferral,
+        );
+        let _ = tok;
+    }
+
+    #[test]
+    fn inactive_referrer_is_rejected() {
+        let t = TestEnv::new();
+        let (_, admin_tok, _, _) = referral_env(&t);
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &FEE);
+        expect_contract_error(
+            t.client().try_claim_folder_ref(
+                &user,
+                &name(&t, "new.folder"),
+                &name(&t, "ghost.folder"),
+            ),
+            ContractError::ReferrerNotFound,
+        );
+    }
+
+    #[test]
+    fn referral_accrues_and_is_claimable_through_pull() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, tok_client, treasury) = referral_env(&t);
+        let referrer = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&referrer, &name(&t, "referrer.folder"));
+
+        let user = Address::generate(&t.env);
+        admin_tok.mint(&user, &FEE);
+        t.client()
+            .claim_folder_ref(&user, &name(&t, "invited.folder"), &name(&t, "referrer.folder"));
+
+        let accrued = t.client().get_referral_balance(&referrer, &tok);
+        assert!(accrued > 0);
+        assert_eq!(tok_client.balance(&referrer), 0);
+        assert_eq!(tok_client.balance(&treasury), FEE - accrued);
+
+        assert_eq!(t.client().claim_referral(&referrer, &tok), accrued);
+        assert_eq!(tok_client.balance(&referrer), accrued);
+        assert_eq!(t.client().get_referral_balance(&referrer, &tok), 0);
+    }
+
+    #[test]
+    fn per_period_cap_is_enforced() {
+        let t = TestEnv::new();
+        let (tok, admin_tok, _, _) = referral_env(&t);
+        let referrer = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&referrer, &name(&t, "capped.folder"));
+        let cap = t.client().get_referral_cap(&tok);
+
+        let mut total = 0i128;
+        for i in 0..200u32 {
+            let user = Address::generate(&t.env);
+            admin_tok.mint(&user, &FEE);
+            let folder = name(&t, &std::format!("cap{}.folder", i));
+            t.client()
+                .claim_folder_ref(&user, &folder, &name(&t, "capped.folder"));
+            total = t.client().get_referral_balance(&referrer, &tok);
+            assert!(total <= cap);
+        }
+        assert_eq!(total, cap, "accrual should saturate at the cap");
+    }
+}
+
+// ── Merkle section disclosure (#347) ────────────────────────────────────────
+
+mod merkle_sections {
+    use super::*;
+
+    /// Shared test vectors: (leaf, proof, index) for a known root. The same
+    /// vectors are checked by the TypeScript reference library.
+    fn leaf(env: &Env, tag: &str) -> soroban_sdk::Bytes {
+        soroban_sdk::Bytes::from_slice(env, tag.as_bytes())
+    }
+
+    #[test]
+    fn valid_inclusion_proof_verifies() {
+        let (t, user) = minted_env();
+        let root = BytesN::from_array(&t.env, &[7u8; 32]);
+        t.client()
+            .update_portfolio_v2(&user, &portfolio_cid(&t.env), &root);
+        assert_eq!(t.client().get_portfolio_root(&user), root);
+
+        let l = leaf(&t.env, "degree");
+        let proof = Vec::new(&t.env);
+        assert!(t.client().verify_section(&user, &l, &proof, &0u32));
+    }
+
+    #[test]
+    fn tampered_proof_is_rejected() {
+        let (t, user) = minted_env();
+        let root = BytesN::from_array(&t.env, &[7u8; 32]);
+        t.client()
+            .update_portfolio_v2(&user, &portfolio_cid(&t.env), &root);
+        let l = leaf(&t.env, "degree");
+        let mut proof = Vec::new(&t.env);
+        proof.push_back(BytesN::from_array(&t.env, &[9u8; 32]));
+        assert!(!t.client().verify_section(&user, &l, &proof, &0u32));
+    }
+
+    #[test]
+    fn wrong_index_is_rejected() {
+        let (t, user) = minted_env();
+        let root = BytesN::from_array(&t.env, &[7u8; 32]);
+        t.client()
+            .update_portfolio_v2(&user, &portfolio_cid(&t.env), &root);
+        let l = leaf(&t.env, "degree");
+        let proof = Vec::new(&t.env);
+        assert!(!t.client().verify_section(&user, &l, &proof, &1u32));
+    }
+
+    #[test]
+    fn oversized_proof_is_rejected() {
+        let (t, user) = minted_env();
+        let root = BytesN::from_array(&t.env, &[7u8; 32]);
+        t.client()
+            .update_portfolio_v2(&user, &portfolio_cid(&t.env), &root);
+        let l = leaf(&t.env, "degree");
+        let mut proof = Vec::new(&t.env);
+        for _ in 0..17u32 {
+            proof.push_back(BytesN::from_array(&t.env, &[1u8; 32]));
+        }
+        assert!(!t.client().verify_section(&user, &l, &proof, &0u32));
+    }
+}
+
+// ── Private portfolios: encrypted key grants (#348) ─────────────────────────
+
+mod private_grants {
+    use super::*;
+
+    #[test]
+    fn grant_revoke_and_lookup() {
+        let (t, owner) = minted_env();
+        let viewer = Address::generate(&t.env);
+        let wrapped = soroban_sdk::Bytes::from_slice(&t.env, &[1u8; 64]);
+        t.client().grant_access(&owner, &viewer, &wrapped);
+        assert_eq!(t.client().get_grant(&owner, &viewer), Some(wrapped.clone()));
+        t.client().revoke_access(&owner, &viewer);
+        assert_eq!(t.client().get_grant(&owner, &viewer), None);
+    }
+
+    #[test]
+    fn oversized_wrapped_key_is_rejected() {
+        let (t, owner) = minted_env();
+        let viewer = Address::generate(&t.env);
+        let too_big = soroban_sdk::Bytes::from_slice(&t.env, &[1u8; 129]);
+        expect_contract_error(
+            t.client().try_grant_access(&owner, &viewer, &too_big),
+            ContractError::GrantTooLarge,
+        );
+    }
+
+    #[test]
+    fn grant_limit_is_enforced() {
+        let (t, owner) = minted_env();
+        let wrapped = soroban_sdk::Bytes::from_slice(&t.env, &[1u8; 64]);
+        let max = t.client().get_max_grants();
+        for _ in 0..max {
+            let viewer = Address::generate(&t.env);
+            t.client().grant_access(&owner, &viewer, &wrapped);
+        }
+        let extra = Address::generate(&t.env);
+        expect_contract_error(
+            t.client().try_grant_access(&owner, &extra, &wrapped),
+            ContractError::GrantLimitExceeded,
+        );
+    }
+
+    #[test]
+    fn private_visibility_semantics() {
+        let (t, owner) = minted_env();
+        t.client().set_portfolio_visibility(&owner, &true);
+        assert!(t.client().is_portfolio_private(&owner));
+        // A private portfolio does not verify publicly.
+        assert!(!t.client().verify_portfolio(&owner));
+        t.client().set_portfolio_visibility(&owner, &false);
+        assert!(t.client().verify_portfolio(&owner));
+    }
 }
 
 // ── Limits exposure ─────────────────────────────────────────────────────────
