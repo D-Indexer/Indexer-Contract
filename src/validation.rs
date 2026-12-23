@@ -10,31 +10,54 @@ use crate::constants::{
 use crate::errors::ContractError;
 use crate::validation_core;
 
+/// Maximum number of bytes copied out of a Soroban `String` into a stack
+/// buffer. Every validated input is bounded well below this limit.
+const MAX_STRING_BYTES: usize = 256;
+
+/// Copies a Soroban `String` into a fixed-size stack buffer without
+/// allocating. Returns the buffer and the number of valid bytes written.
+/// Inputs longer than `N` are truncated; callers reject them by length.
+fn bytes_of<const N: usize>(value: &String) -> ([u8; N], usize) {
+    let mut buf = [0u8; N];
+    let mut len = 0usize;
+    for byte in value.to_bytes().iter() {
+        if len >= N {
+            break;
+        }
+        buf[len] = byte;
+        len += 1;
+    }
+    (buf, len)
+}
+
 /// Copies a Soroban `Bytes` value into a fixed-size stack buffer so the shared
 /// validator can run on `&[u8]` without allocating. Inputs longer than the
 /// buffer are rejected by the validators themselves (all limits are smaller).
 fn with_bytes<R>(bytes: &Bytes, f: impl FnOnce(&[u8]) -> R) -> R {
-    const MAX: usize = 256;
-    let mut buf = [0u8; MAX];
+    let mut buf = [0u8; MAX_STRING_BYTES];
     let len = bytes.len() as usize;
-    if len > MAX {
+    if len > MAX_STRING_BYTES {
         return f(&[]);
     }
     for (i, byte) in bytes.iter().enumerate() {
         buf[i] = byte;
     }
-    true
+    f(&buf[..len])
 }
 
-fn ends_with(bytes: &Bytes, suffix: &[u8]) -> bool {
+fn starts_with(bytes: &Bytes, prefix: &[u8]) -> bool {
     let len = bytes.len();
-    let Some(offset) = len.checked_sub(suffix.len() as u32) else {
+    if len < prefix.len() as u32 {
         return false;
-    };
-    suffix
-        .iter()
-        .zip(bytes.slice(offset..len).iter())
-        .all(|(s, b)| *s == b)
+    }
+    let mut i = 0;
+    while i < prefix.len() {
+        if bytes.get(i as u32) != Some(prefix[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 fn all_bytes(bytes: &Bytes, pred: fn(u8) -> bool) -> bool {
@@ -56,16 +79,28 @@ fn is_base58_byte(byte: u8) -> bool {
 }
 
 /// Value of a base58btc character, or `None` if it is not in the alphabet.
+/// Uses a `const` lookup table so the alphabet lives in read-only data
+/// instead of being rebuilt on every call.
 fn base58_value(byte: u8) -> Option<u32> {
     const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-    let mut i = 0;
-    while i < ALPHABET.len() {
-        if ALPHABET[i] == byte {
-            return Some(i as u32);
+    const TABLE: [u8; 128] = {
+        let mut table = [0xffu8; 128];
+        let mut i = 0;
+        while i < ALPHABET.len() {
+            table[ALPHABET[i] as usize] = i as u8;
+            i += 1;
         }
-        i += 1;
+        table
+    };
+    if byte >= 128 {
+        return None;
     }
-    None
+    let value = TABLE[byte as usize];
+    if value == 0xff {
+        None
+    } else {
+        Some(value as u32)
+    }
 }
 
 /// Decodes base58btc into `out`, returning the number of decoded bytes.
@@ -227,21 +262,21 @@ fn is_valid_cidv1(bytes: &Bytes) -> bool {
         Some(c) => c,
         None => return false,
     };
-    if !CIDV1_ALLOWED_CODECS.contains(&codec) {
+    if !in_table(&CIDV1_CODECS, codec) {
         return false;
     }
     let mh_code = match read_varint(data, &mut pos) {
         Some(c) => c,
         None => return false,
     };
-    if !CIDV1_ALLOWED_MULTIHASH_CODES.contains(&mh_code) {
+    if !in_table(&CIDV1_MULTIHASHES, mh_code) {
         return false;
     }
     let digest_len = match read_varint(data, &mut pos) {
         Some(l) => l,
         None => return false,
     };
-    if !CIDV1_ALLOWED_DIGEST_LENS.contains(&digest_len) {
+    if !in_table(&CIDV1_DIGEST_LENS, digest_len) {
         return false;
     }
     // The digest must be the only remaining content.
@@ -257,11 +292,7 @@ fn is_valid_cid(bytes: &Bytes) -> bool {
     if bytes.get(0) == Some(CIDV1_MULTIBASE_PREFIX) {
         return is_valid_cidv1(bytes);
     }
-    Err(ContractError::CidBadPrefix)
-}
-
-fn is_valid_cid(bytes: &Bytes) -> bool {
-    check_cid(bytes).is_ok()
+    false
 }
 
 /// Returns true when the label has a hyphen as both its 3rd and 4th bytes,
@@ -276,6 +307,13 @@ fn is_all_numeric(label: &Bytes) -> bool {
     !label.is_empty() && all_bytes(label, is_digit_byte)
 }
 
+/// Returns true when the label has a hyphen as both its 3rd and 4th bytes,
+/// which covers the IDNA A-label prefix `xn--` and other ambiguous `ab--c`
+/// shapes.
+fn has_ambiguous_hyphen_pair_slice(label: &[u8]) -> bool {
+    label.len() >= 4 && label[2] == b'-' && label[3] == b'-'
+}
+
 fn is_digit_byte(byte: u8) -> bool {
     byte.is_ascii_digit()
 }
@@ -287,27 +325,52 @@ pub fn require_valid_folder_name(
     folder_name: &String,
     max_len: u32,
 ) -> Result<(), ContractError> {
-    let bytes = folder_name.to_bytes();
-    let len = bytes.len();
+    let (buf, len) = bytes_of::<MAX_STRING_BYTES>(folder_name);
+    let len = len as u32;
     let suffix_len = FOLDER_SUFFIX.len() as u32;
     if len > max_len
         || len < MIN_FOLDER_LABEL_LEN + suffix_len
-        || !ends_with(&bytes, FOLDER_SUFFIX)
+        || len > MAX_FOLDER_NAME_LEN
+        || !ends_with_slice(&buf[..len as usize], FOLDER_SUFFIX)
     {
         return Err(ContractError::InvalidFolderName);
     }
-    let label = bytes.slice(0..len - suffix_len);
-    if !all_bytes(&label, is_label_byte) {
-        return Err(ContractError::FolderNameBadChars);
+    let label_len = (len - suffix_len) as usize;
+    let label = &buf[..label_len];
+    let mut i = 0;
+    while i < label_len {
+        if !is_label_byte(label[i]) {
+            return Err(ContractError::FolderNameBadChars);
+        }
+        i += 1;
     }
-    if label.first() == Some(b'-') || label.last() == Some(b'-') {
+    if label[0] == b'-' || label[label_len - 1] == b'-' {
         return Err(ContractError::FolderNameBadHyphen);
     }
+    Ok(())
+}
+
+fn ends_with_slice(bytes: &[u8], suffix: &[u8]) -> bool {
+    let Some(offset) = bytes.len().checked_sub(suffix.len()) else {
+        return false;
+    };
+    let mut i = 0;
+    while i < suffix.len() {
+        if bytes[offset + i] != suffix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// Validates an IPFS CID (CIDv0 or base32 CIDv1) before it is anchored on-chain.
 pub fn require_valid_ipfs_cid(ipfs_cid: &String) -> Result<(), ContractError> {
-    if folder_validation::is_valid_cid(&ipfs_cid.to_bytes().to_alloc_vec()) {
+    let (buf, len) = bytes_of::<MAX_STRING_BYTES>(ipfs_cid);
+    if len > MAX_IPFS_CID_LEN as usize {
+        return Err(ContractError::InvalidCID);
+    }
+    if is_valid_cid(&Bytes::from_slice(ipfs_cid.env(), &buf[..len])) {
         Ok(())
     } else {
         Err(ContractError::InvalidCID)
@@ -317,7 +380,11 @@ pub fn require_valid_ipfs_cid(ipfs_cid: &String) -> Result<(), ContractError> {
 /// Validates a template metadata URI: `ipfs://<cid>` optionally followed by
 /// `/<path>` made of URL-safe characters, at most `MAX_METADATA_URI_LEN` bytes.
 pub fn require_valid_metadata_uri(metadata_uri: &String) -> Result<(), ContractError> {
-    if folder_validation::is_valid_metadata_uri(&metadata_uri.to_bytes().to_alloc_vec()) {
+    let (buf, len) = bytes_of::<MAX_STRING_BYTES>(metadata_uri);
+    if len > MAX_METADATA_URI_LEN as usize {
+        return Err(ContractError::InvalidMetadataURI);
+    }
+    if validation_core::is_valid_metadata_uri(&buf[..len]) {
         Ok(())
     } else {
         Err(ContractError::InvalidMetadataURI)
@@ -337,6 +404,34 @@ fn is_record_key_byte(byte: u8) -> bool {
     byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
 }
 
+/// `const` allowlists mirroring the CIDv1 constants so the checks compile to
+/// table lookups instead of repeated slice comparisons.
+const CIDV1_CODECS: [u64; 4] = [
+    CIDV1_ALLOWED_CODECS[0],
+    CIDV1_ALLOWED_CODECS[1],
+    CIDV1_ALLOWED_CODECS[2],
+    CIDV1_ALLOWED_CODECS[3],
+];
+const CIDV1_MULTIHASHES: [u64; 2] = [
+    CIDV1_ALLOWED_MULTIHASH_CODES[0],
+    CIDV1_ALLOWED_MULTIHASH_CODES[1],
+];
+const CIDV1_DIGEST_LENS: [u64; 2] = [
+    CIDV1_ALLOWED_DIGEST_LENS[0],
+    CIDV1_ALLOWED_DIGEST_LENS[1],
+];
+
+fn in_table(table: &[u64], value: u64) -> bool {
+    let mut i = 0;
+    while i < table.len() {
+        if table[i] == value {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Validates a record key: `[a-z0-9_]{1,16}`. The documented allowlist keys
 /// (see `docs/STORAGE.md`) all match this pattern.
 pub fn require_valid_record_key(env: &Env, key: &Symbol) -> Result<(), ContractError> {
@@ -352,19 +447,30 @@ pub fn require_valid_record_key(env: &Env, key: &Symbol) -> Result<(), ContractE
     if len == 0 || len > MAX_RECORD_KEY_LEN || 8 + len > xdr.len() {
         return Err(ContractError::InvalidRecordKey);
     }
-    if !all_bytes(&xdr.slice(8..8 + len), is_record_key_byte) {
-        return Err(ContractError::InvalidRecordKey);
+    let mut i = 8u32;
+    while i < 8 + len {
+        match xdr.get(i) {
+            Some(byte) if is_record_key_byte(byte) => {}
+            _ => return Err(ContractError::InvalidRecordKey),
+        }
+        i += 1;
     }
     Ok(())
 }
 
 /// Validates a record value: 1 to 256 bytes of printable ASCII.
 pub fn require_valid_record_value(value: &String) -> Result<(), ContractError> {
-    let bytes = value.to_bytes();
-    let len = bytes.len();
-    if len == 0 || len > MAX_RECORD_VALUE_LEN || !all_bytes(&bytes, |b| (0x20..=0x7e).contains(&b))
-    {
+    let (buf, len) = bytes_of::<MAX_STRING_BYTES>(value);
+    if len == 0 || len > MAX_RECORD_VALUE_LEN as usize {
         return Err(ContractError::InvalidRecordValue);
+    }
+    let mut i = 0;
+    while i < len {
+        let byte = buf[i];
+        if !(0x20..=0x7e).contains(&byte) {
+            return Err(ContractError::InvalidRecordValue);
+        }
+        i += 1;
     }
     Ok(())
 }

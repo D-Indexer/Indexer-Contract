@@ -7,22 +7,67 @@ use crate::constants::{
     METADATA_URI_SCHEME, MIN_FOLDER_LABEL_LEN, MIN_IPFS_CID_LEN,
 };
 
+/// Byte-class lookup tables. Each table is a single 256-byte `const` array so
+/// the predicates below compile to one indexed load instead of a chain of
+/// range comparisons, and so no per-call-site monomorphisation is generated.
+const fn build_table(classes: &[(u8, u8)]) -> [bool; 256] {
+    let mut table = [false; 256];
+    let mut i = 0;
+    while i < classes.len() {
+        let (lo, hi) = classes[i];
+        let mut b = lo as usize;
+        while b <= hi as usize {
+            table[b] = true;
+            b += 1;
+        }
+        i += 1;
+    }
+    table
+}
+
+/// `[a-z0-9-]`.
+const LABEL_TABLE: [bool; 256] = build_table(&[(b'-', b'-'), (b'0', b'9'), (b'a', b'z')]);
+
+/// base58btc alphabet used by CIDv0 (no `0`, `O`, `I`, `l`).
+const BASE58_TABLE: [bool; 256] = build_table(&[
+    (b'1', b'9'),
+    (b'A', b'H'),
+    (b'J', b'N'),
+    (b'P', b'Z'),
+    (b'a', b'k'),
+    (b'm', b'z'),
+]);
+
+/// RFC 4648 lowercase base32 alphabet used by CIDv1 multibase prefix `b`.
+const BASE32_LOWER_TABLE: [bool; 256] = build_table(&[(b'2', b'7'), (b'a', b'z')]);
+
+/// URL-safe path characters: `[A-Za-z0-9-_.~/]`.
+const PATH_TABLE: [bool; 256] = build_table(&[
+    (b'-', b'.'),
+    (b'0', b'9'),
+    (b'A', b'Z'),
+    (b'_', b'_'),
+    (b'a', b'z'),
+    (b'~', b'~'),
+    (b'/', b'/'),
+]);
+
 pub fn is_label_byte(byte: u8) -> bool {
-    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+    LABEL_TABLE[byte as usize]
 }
 
 /// base58btc alphabet used by CIDv0 (no `0`, `O`, `I`, `l`).
 pub fn is_base58_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() && !matches!(byte, b'0' | b'O' | b'I' | b'l')
+    BASE58_TABLE[byte as usize]
 }
 
 /// RFC 4648 lowercase base32 alphabet used by CIDv1 multibase prefix `b`.
 pub fn is_base32_lower_byte(byte: u8) -> bool {
-    byte.is_ascii_lowercase() || (b'2'..=b'7').contains(&byte)
+    BASE32_LOWER_TABLE[byte as usize]
 }
 
 fn is_path_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/')
+    PATH_TABLE[byte as usize]
 }
 
 /// Checks the textual shape of a CIDv0 (`Qm` + base58btc, 46 chars) or a
@@ -30,13 +75,28 @@ fn is_path_byte(byte: u8) -> bool {
 pub fn is_valid_cid(bytes: &[u8]) -> bool {
     let len = bytes.len();
     if bytes.starts_with(b"Qm") {
-        return len == CIDV0_LEN as usize && bytes.iter().all(|&b| is_base58_byte(b));
+        return len == CIDV0_LEN as usize && all_bytes_in(bytes, &BASE58_TABLE);
     }
     if bytes.starts_with(b"ba") {
-        return (MIN_IPFS_CID_LEN as usize..=MAX_IPFS_CID_LEN as usize).contains(&len)
-            && bytes.iter().all(|&b| is_base32_lower_byte(b));
+        return len >= MIN_IPFS_CID_LEN as usize
+            && len <= MAX_IPFS_CID_LEN as usize
+            && all_bytes_in(bytes, &BASE32_LOWER_TABLE);
     }
     false
+}
+
+/// Non-generic helper shared by every validator: checks that each byte of
+/// `bytes` is set in `table`. Keeping it non-generic avoids duplicating the
+/// loop body for each predicate.
+fn all_bytes_in(bytes: &[u8], table: &[bool; 256]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        if !table[bytes[i] as usize] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// `<label>.folder`, where the label is at least `MIN_FOLDER_LABEL_LEN` bytes
@@ -52,7 +112,7 @@ pub fn is_valid_folder_name(bytes: &[u8]) -> bool {
         return false;
     }
     let label = &bytes[..len - suffix_len];
-    label.iter().all(|&b| is_label_byte(b))
+    all_bytes_in(label, &LABEL_TABLE)
         && label.first() != Some(&b'-')
         && label.last() != Some(&b'-')
 }
@@ -68,7 +128,7 @@ pub fn is_valid_metadata_uri(bytes: &[u8]) -> bool {
         Some(end) => rest.split_at(end),
         None => (rest, &[][..]),
     };
-    is_valid_cid(cid) && path.iter().all(|&b| is_path_byte(b))
+    is_valid_cid(cid) && all_bytes_in(path, &PATH_TABLE)
 }
 
 #[cfg(kani)]
@@ -83,9 +143,9 @@ mod proofs {
     /// Metadata URI inputs are bounded to 24 bytes (panic-freedom only).
     const URI_BOUND: usize = 24;
 
-    fn any_slice<const N: usize>(buf: &[u8; N]) -> &[u8] {
+    fn any_slice(buf: &[u8]) -> &[u8] {
         let len: usize = kani::any();
-        kani::assume(len <= N);
+        kani::assume(len <= buf.len());
         &buf[..len]
     }
 
@@ -93,7 +153,7 @@ mod proofs {
     #[kani::unwind(18)]
     fn folder_name_never_panics_and_matches_grammar() {
         let buf: [u8; NAME_BOUND] = kani::any();
-        let name = any_slice(&buf);
+        let name = any_slice(&buf[..]);
         if is_valid_folder_name(name) {
             let n = name.len();
             assert!(n >= MIN_FOLDER_LABEL_LEN as usize + FOLDER_SUFFIX.len());
@@ -116,7 +176,7 @@ mod proofs {
     #[kani::unwind(50)]
     fn cid_never_panics_and_has_valid_shape() {
         let buf: [u8; CID_BOUND] = kani::any();
-        let cid = any_slice(&buf);
+        let cid = any_slice(&buf[..]);
         if is_valid_cid(cid) {
             let n = cid.len();
             if cid[0] == b'Q' {
@@ -143,7 +203,7 @@ mod proofs {
     #[kani::unwind(26)]
     fn metadata_uri_never_panics() {
         let buf: [u8; URI_BOUND] = kani::any();
-        let uri = any_slice(&buf);
+        let uri = any_slice(&buf[..]);
         if is_valid_metadata_uri(uri) {
             assert!(uri.starts_with(METADATA_URI_SCHEME));
         }

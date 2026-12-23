@@ -170,6 +170,17 @@ Notes:
   and emits `port_mint`; each update appends one history entry (capped at the last 10 CIDs) and
   emits `port_upd`. `update_portfolio` returns `UpdateTooSoon` (20) inside the configured
   `get_min_update_interval` window.
+- **Parallel-execution footprint.** A user mint or update writes only owner-keyed entries: no
+  shared counter, usage tally or instance TTL write is performed on the user path. Token IDs are
+  derived from the owner address rather than a global sequence, template usage is tracked per
+  owner, and the instance TTL is extended only when it is below the threshold. The footprint
+  table and the decision record are in [docs/STORAGE.md](docs/STORAGE.md).
+- **Text records.** `get_records` returns the owner's records as a `Map<Symbol, String>`; the
+  storage layout (per-key entries versus a single bounded map) and its measured cost are
+  documented in [docs/STORAGE.md](docs/STORAGE.md).
+- **Portfolio history.** `get_portfolio_history` returns the last 10 CIDs oldest first. The
+  history is stored in a ring buffer, so an update writes one slot instead of rewriting the whole
+  list; the benchmark and TTL trade-off are recorded in [docs/STORAGE.md](docs/STORAGE.md).
 - **Front-running and commit-reveal.** `claim_folder` puts the name in the pending transaction,
   so an observer can submit the same claim with a higher fee and take it. For names worth
   protecting, use the two-phase claim:

@@ -18,6 +18,16 @@ pub struct CidEntry {
     pub at: u64,
 }
 
+/// Head of an owner's ring-buffer CID history: the next slot to write and the
+/// total number of entries written so far (capped at `MAX_CID_HISTORY` when
+/// reading). Stored under `DataKey::HistoryHead(owner)`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryHead {
+    pub next_slot: u32,
+    pub count: u32,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Template {
@@ -238,6 +248,10 @@ pub enum DataKey {
     Portfolio(Address),
     // nft_mint: owner -> last MAX_CID_HISTORY CidEntry values, oldest first
     PortfolioHistory(Address),
+    // nft_mint: owner -> ring-buffer slot (index % MAX_CID_HISTORY) -> CidEntry
+    HistorySlot(Address, u32),
+    // nft_mint: owner -> ring-buffer head (next slot to write, total count)
+    HistoryHead(Address),
     // token IDs: next ID to assign, starts at 1 (instance)
     NextTokenId,
     // token IDs: token_id -> owner
@@ -268,6 +282,8 @@ pub enum DataKey {
     TemplateDesigner(u32),
     // template usage
     TemplateUsage(u32),
+    // template usage: template_id -> shard index -> usage count
+    TemplateUsageShard(u32, u32),
     // royalties: accrued claimable balance per (designer, token)
     RoyaltyBalance(Address, Address),
     // economics: total claimable liabilities per token (royalties + escrow)
@@ -296,6 +312,8 @@ pub enum DataKey {
     Record(Address),
     // records: owner -> record key list
     RecordKeys(Address),
+    // records: owner -> single bounded map of all text records
+    Records(Address),
     // last update: owner -> last update ledger
     LastUpdate(Address),
     // treasury address
@@ -344,6 +362,8 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::UserTemplate(_)
         | DataKey::Portfolio(_)
         | DataKey::PortfolioHistory(_)
+        | DataKey::HistorySlot(_, _)
+        | DataKey::HistoryHead(_)
         | DataKey::OwnerToken(_)
         | DataKey::BlockedAddress(_)
         | DataKey::PortfolioFlag(_)
@@ -356,6 +376,7 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::PaymentAddress(_)
         | DataKey::Record(_)
         | DataKey::RecordKeys(_)
+        | DataKey::Records(_)
         | DataKey::ExtraSlots(_) => KeyScope::Owner,
 
         // name-keyed variants
@@ -387,6 +408,7 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::NextTemplateSubmissionId
         | DataKey::TemplateDesigner(_)
         | DataKey::TemplateUsage(_)
+        | DataKey::TemplateUsageShard(_, _)
         | DataKey::RoyaltyBalance(_, _)
         | DataKey::Liabilities(_)
         | DataKey::WithdrawDestination(_)
@@ -413,6 +435,8 @@ pub const OWNER_KEYS: &[fn(&Address) -> DataKey] = &[
     |a| DataKey::UserTemplate(a.clone()),
     |a| DataKey::Portfolio(a.clone()),
     |a| DataKey::PortfolioHistory(a.clone()),
+    |a| DataKey::HistorySlot(a.clone(), 0),
+    |a| DataKey::HistoryHead(a.clone()),
     |a| DataKey::OwnerToken(a.clone()),
     |a| DataKey::BlockedAddress(a.clone()),
     |a| DataKey::PortfolioFlag(a.clone()),
@@ -425,6 +449,7 @@ pub const OWNER_KEYS: &[fn(&Address) -> DataKey] = &[
     |a| DataKey::PaymentAddress(a.clone()),
     |a| DataKey::Record(a.clone()),
     |a| DataKey::RecordKeys(a.clone()),
+    |a| DataKey::Records(a.clone()),
     |a| DataKey::ExtraSlots(a.clone()),
 ];
 

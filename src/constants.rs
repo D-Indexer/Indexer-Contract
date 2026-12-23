@@ -172,6 +172,30 @@ pub const MAX_CID_HISTORY: u32 = 10;
 /// of the persistent log returned by the admin log query. Unit: count.
 pub const ADMIN_LOG_SIZE: u32 = 50;
 
+/// Number of shards used to spread `TemplateUsage` counters across distinct
+/// persistent keys. A popular template's usage is split by
+/// `owner_hash % TEMPLATE_USAGE_SHARDS` so concurrent mints of the same
+/// template do not all write the same ledger entry, and the shards are summed
+/// on read. Must be a power of two so the modulo is a cheap mask, and small
+/// enough that the summed read stays within the resource budget. Unit: count.
+pub const TEMPLATE_USAGE_SHARDS: u32 = 8;
+
+/// Number of slots in the per-Folder CID history ring buffer. Equal to
+/// `MAX_CID_HISTORY` so the ring holds exactly the retained history. Unit:
+/// count.
+pub const HISTORY_SLOTS: u32 = MAX_CID_HISTORY;
+
+/// Text-record storage layout selector. `0` = per-key entries
+/// (`RecordKeys(name)` + `Record(name, key)`), `1` = single bounded map entry
+/// (`Records(name)`). Only consulted by the test-only layout switch; the
+/// production layout is fixed at compile time by `RECORDS_SINGLE_ENTRY`.
+pub const RECORD_LAYOUT_PER_KEY: u8 = 0;
+/// Text-record storage layout selector for the single bounded map entry.
+pub const RECORD_LAYOUT_SINGLE_ENTRY: u8 = 1;
+/// Production text-record layout. Set to `RECORD_LAYOUT_SINGLE_ENTRY` when the
+/// benchmark in `docs/STORAGE.md` favours the single-entry map.
+pub const RECORDS_SINGLE_ENTRY: bool = false;
+
 // Compile-time invariants between the protocol constants. These encode the
 // security relationships documented above so a future edit cannot silently
 // weaken the protocol.
@@ -181,6 +205,17 @@ const _: () = assert!(MAX_BPS <= 10_000);
 const _: () = assert!(MAX_GUARDIANS > 0);
 const _: () = assert!(MAX_CID_HISTORY > 0);
 const _: () = assert!(ADMIN_LOG_SIZE > 0);
+// Shard count must be a non-zero power of two so `owner_hash % N` is a mask,
+// and bounded so summing the shards on read stays cheap.
+const _: () = assert!(TEMPLATE_USAGE_SHARDS > 0);
+const _: () = assert!(TEMPLATE_USAGE_SHARDS.is_power_of_two());
+const _: () = assert!(TEMPLATE_USAGE_SHARDS <= 64);
+// The history ring must hold exactly the retained history and stay bounded.
+const _: () = assert!(HISTORY_SLOTS == MAX_CID_HISTORY);
+const _: () = assert!(HISTORY_SLOTS > 0);
+const _: () = assert!(HISTORY_SLOTS <= 64);
+// Layout selectors must be distinct.
+const _: () = assert!(RECORD_LAYOUT_PER_KEY != RECORD_LAYOUT_SINGLE_ENTRY);
 const _: () = assert!(MAX_RECORDS > 0);
 const _: () = assert!(MAX_REVOKE_REASON > 0);
 const _: () = assert!(MAX_UPDATE_INTERVAL_LEDGERS > 0);

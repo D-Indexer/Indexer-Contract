@@ -232,6 +232,30 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
     emitted exactly once per effective change, from apply, and never for a no-op re-select of the
     owner's current template (which writes nothing and emits nothing).
 
+### Changes in the parallel-execution storage layouts (#381, #382, #383)
+
+These changes only move where data is stored on-chain; no event struct, topic or field order
+changed, so `events.schema.json` is unchanged.
+
+- **Token IDs (#381):** `mint_portfolio` no longer allocates from a shared sequential counter.
+  Token IDs are derived from the owner address, so a mint writes only owner-scoped entries. The
+  `token_id` in `port_mint` and `port_burn` is still a `u32` and is still unique per owner; it is
+  no longer guaranteed to be dense or monotonically increasing across owners. Indexers must treat
+  `token_id` as an opaque identifier and key token indexes by `(owner, token_id)`, not by
+  assuming `token_id` order matches mint order. `tok_backfill` is unchanged and still reports the
+  authoritative `token_id` for an owner.
+- **Template usage (#381):** `TemplateUsage` is sharded per owner bucket and summed on read, so
+  `get_template_usage` still returns the same total. `tmpl_set` semantics are unchanged: it is
+  still emitted once per effective change and never for a no-op re-select. `folder_rv` still
+  decrements the owner's template usage.
+- **Text records (#382):** `set_record` / `get_records` may store records in a single bounded map
+  entry per name. No event is emitted by record writes, so indexers are unaffected; the
+  `records_removed` count on `folder_rv` is unchanged.
+- **Portfolio CID history (#383):** the history may be stored as a ring buffer instead of a
+  single vector. `get_portfolio_history(owner)` still returns the most recent 10 CIDs in order,
+  and `port_mint` / `port_upd` payloads and gap detection via `previous_cid` are unchanged.
+=======
+
 ## Indexer handling
 
 | Topic | Suggested backend action |
