@@ -36,6 +36,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Template registry (register, get, list) | ✅ | Admin-only, at most 256 templates, metadata must be `ipfs://` |
 | Template selection per user | ✅ | Kept in sync with the minted portfolio |
 | Portfolio mint / update / read | ✅ | One portfolio per address |
+| Contract preflights (`can_claim`, `can_mint`, `can_update`) | ✅ | Read-only advisory checks; no auth or writes |
 | `verify_portfolio` | 🟡 | Returns whether the address has a portfolio. It does not check the content behind the CID. Returns `false` for a portfolio whose status is `Hidden` (see [Portfolio status](#portfolio-status)). |
 | Input validation (names, CIDs, URIs, IDs) | ✅ | Checks shape only, see [docs/VALIDATION.md](docs/VALIDATION.md) |
 | Admin management | 🟡 | Add/remove with a 10-admin cap and last-admin protection, timelocked (~24h) via `queue_admin_change` / `execute_admin_change`. Any single admin can queue and execute; no threshold ([#140](https://github.com/D-Indexer/Indexer-Contract/issues/140)). |

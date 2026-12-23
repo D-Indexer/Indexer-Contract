@@ -39,9 +39,9 @@ use crate::constants;
 use crate::errors::ContractError;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{
-    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
-    PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest,
-    Revocation, Template, TemplatePrice, TextRecord,
+    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, ClaimQuote, GuardianConfig,
+    LeaseConfig, Limits, MintQuote, PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers,
+    Recovery, RecoveryRequest, Revocation, Template, TemplatePrice, TextRecord, UpdateQuote,
 };
 
 #[contract]
@@ -485,6 +485,27 @@ impl FolderContract {
         identity_map::claim_folder(&env, &owner, &folder_name)
     }
 
+    /// Advisory, read-only preflight for `claim_folder`. No auth or writes.
+    pub fn can_claim(
+        env: Env,
+        owner: Address,
+        folder_name: String,
+    ) -> Result<ClaimQuote, ContractError> {
+        if !storage::is_initialized(&env) {
+            return Err(ContractError::NotInitialized);
+        }
+        if storage::is_blocked(&env, &owner) {
+            return Err(ContractError::AddressBlocked);
+        }
+        let plan = identity_map::check_claim(&env, &owner, &folder_name)?;
+        Ok(ClaimQuote {
+            fee: plan.fee.amount,
+            fee_token: plan.fee.token,
+            fee_treasury: plan.fee.treasury,
+            expiry: plan.expiry,
+        })
+    }
+
     /// Phase 1 of a front-running-resistant claim. `commitment` is
     /// `sha256(folder_name_bytes || salt || owner_xdr)`; see `claim_commitment`.
     pub fn commit_claim(
@@ -827,6 +848,20 @@ impl FolderContract {
         nft_mint::mint_portfolio(&env, &owner, template_id, &ipfs_cid)
     }
 
+    /// Advisory, read-only preflight for `mint_portfolio`. No auth or writes.
+    pub fn can_mint(
+        env: Env,
+        owner: Address,
+        template_id: u32,
+        ipfs_cid: String,
+    ) -> Result<MintQuote, ContractError> {
+        if !storage::is_initialized(&env) {
+            return Err(ContractError::NotInitialized);
+        }
+        let plan = nft_mint::plan_mint_portfolio(&env, &owner, template_id, &ipfs_cid)?;
+        Ok(MintQuote { royalty: plan.royalty.amount })
+    }
+
     /// Claims `folder_name` and mints the owner's portfolio atomically: one
     /// signature, and a failure leaves no partial state.
     pub fn claim_and_mint(
@@ -847,6 +882,19 @@ impl FolderContract {
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         nft_mint::update_portfolio(&env, &owner, &ipfs_cid)
+    }
+
+    /// Advisory, read-only preflight for `update_portfolio`. No auth or writes.
+    pub fn can_update(
+        env: Env,
+        owner: Address,
+        ipfs_cid: String,
+    ) -> Result<UpdateQuote, ContractError> {
+        if !storage::is_initialized(&env) {
+            return Err(ContractError::NotInitialized);
+        }
+        let plan = nft_mint::plan_update_portfolio(&env, &owner, &ipfs_cid)?;
+        Ok(UpdateQuote { previous_cid: plan.previous_cid })
     }
 
     /// Sets the minimum number of ledgers between portfolio updates per owner

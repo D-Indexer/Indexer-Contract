@@ -28,17 +28,13 @@ pub fn plan_mint_portfolio(
     template_id: u32,
     ipfs_cid: &String,
 ) -> Result<MintPortfolioPlan, ContractError> {
-    require_owner(env, owner)?;
     if storage::is_blocked(env, owner) {
         return Err(ContractError::AddressBlocked);
     }
 
-    // Must have claimed a Folder name before minting
+    // Must have claimed a Folder name before minting.
     identity_map::get_identity(env, owner)?;
-
-    let plan = check_mint(env, owner, template_id, ipfs_cid)?;
-    apply_mint_portfolio(env, &plan);
-    Ok(plan)
+    check_mint(env, owner, template_id, ipfs_cid)
 }
 
 /// Claims `folder_name` and mints the owner's portfolio in one invocation.
@@ -138,6 +134,7 @@ pub fn mint_portfolio(
     template_id: u32,
     ipfs_cid: &String,
 ) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
     let plan = plan_mint_portfolio(env, owner, template_id, ipfs_cid)?;
     apply_mint_portfolio(env, &plan);
     Ok(())
@@ -156,7 +153,6 @@ pub fn plan_update_portfolio(
     owner: &Address,
     ipfs_cid: &String,
 ) -> Result<UpdatePortfolioPlan, ContractError> {
-    require_owner(env, owner)?;
     if storage::is_blocked(env, owner) {
         return Err(ContractError::AddressBlocked);
     }
@@ -184,12 +180,7 @@ pub fn apply_update_portfolio(env: &Env, plan: &UpdatePortfolioPlan) {
     storage::save_portfolio(env, &plan.nft);
     storage::append_portfolio_history(env, &plan.nft.owner, &plan.nft.ipfs_cid, MAX_CID_HISTORY);
     storage::set_last_update(env, &plan.nft.owner, storage::get_min_update_interval(env));
-    events::portfolio_updated(
-        env,
-        &plan.nft.owner,
-        &plan.nft.ipfs_cid,
-        &plan.previous_cid,
-    );
+    events::portfolio_updated(env, &plan.nft.owner, &plan.nft.ipfs_cid, &plan.previous_cid);
 }
 
 pub fn update_portfolio(
@@ -197,6 +188,7 @@ pub fn update_portfolio(
     owner: &Address,
     ipfs_cid: &String,
 ) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
     let plan = plan_update_portfolio(env, owner, ipfs_cid)?;
     apply_update_portfolio(env, &plan);
     Ok(())
@@ -273,7 +265,10 @@ mod tests {
     fn mint_assigns_token_id_and_records_history() {
         let env = Env::default();
         let (_admin, owner) = setup(&env);
-        let cid = String::from_str(&env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
+        let cid = String::from_str(
+            &env,
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        );
         let plan = MintPortfolioPlan {
             nft: PortfolioNFT {
                 owner: owner.clone(),
@@ -309,7 +304,10 @@ mod tests {
     fn update_within_interval_returns_too_soon() {
         let env = Env::default();
         let (_admin, owner) = setup(&env);
-        let cid = String::from_str(&env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
+        let cid = String::from_str(
+            &env,
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        );
         let plan = MintPortfolioPlan {
             nft: PortfolioNFT {
                 owner: owner.clone(),
@@ -321,7 +319,10 @@ mod tests {
         };
         apply_mint_portfolio(&env, &plan);
 
-        let new_cid = String::from_str(&env, "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku");
+        let new_cid = String::from_str(
+            &env,
+            "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+        );
         let err = plan_update_portfolio(&env, &owner, &new_cid).unwrap_err();
         assert_eq!(err, ContractError::UpdateTooSoon);
 
@@ -350,7 +351,10 @@ mod tests {
         assert_eq!(token.transfers(), 0);
 
         // Missing template fails before any royalty charge.
-        let good_cid = String::from_str(&env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
+        let good_cid = String::from_str(
+            &env,
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        );
         let err = plan_mint_portfolio(&env, &owner, 999, &good_cid).unwrap_err();
         assert_eq!(err, ContractError::TemplateNotFound);
         assert_eq!(token.transfers(), 0);
@@ -386,8 +390,10 @@ pub fn get_portfolio_by_folder(
 /// a portfolio is `false`.
 pub fn verify_folder(env: &Env, folder_name: &String) -> Result<bool, ContractError> {
     match get_portfolio_by_folder(env, folder_name) {
-        Ok(_) => Ok(storage::get_portfolio_status(env, &owner_of_folder(env, folder_name)?)
-            != PortfolioStatus::Hidden),
+        Ok(_) => Ok(
+            storage::get_portfolio_status(env, &owner_of_folder(env, folder_name)?)
+                != PortfolioStatus::Hidden,
+        ),
         Err(ContractError::PortfolioNotFound) => Ok(false),
         Err(err) => Err(err),
     }
@@ -409,10 +415,7 @@ pub fn verify_portfolio(env: &Env, owner: &Address) -> Result<bool, ContractErro
 
 /// Current moderation status of the owner's portfolio. Fails with
 /// `PortfolioNotFound` when the owner has no portfolio.
-pub fn get_portfolio_status(
-    env: &Env,
-    owner: &Address,
-) -> Result<PortfolioStatus, ContractError> {
+pub fn get_portfolio_status(env: &Env, owner: &Address) -> Result<PortfolioStatus, ContractError> {
     storage::get_portfolio(env, owner)?;
     Ok(storage::get_portfolio_status(env, owner))
 }
