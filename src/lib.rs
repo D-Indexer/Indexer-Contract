@@ -456,6 +456,12 @@ impl FolderContract {
     /// Emits `migrated` with `[from, to]` only when the version actually moves.
     /// Converts pending recoveries and queued admin changes created under the
     /// old ledger-count base to wall-clock timestamps.
+    ///
+    /// Also eagerly rewrites every legacy layout (`FolderOwner(String)` →
+    /// `FolderOwnerHash`, `TemplateList` → `TemplateCount`/`TemplatePage`),
+    /// removing the legacy keys once the current ones are written. Running it
+    /// repeatedly is a no-op, and the resulting state is identical to what
+    /// lazy migration produces on access.
     pub fn migrate(env: Env, admin: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::require_admin(&env, &admin)?;
@@ -466,6 +472,7 @@ impl FolderContract {
             access_control::migrate_pending_to_seconds(&env);
             events::migrated(&env, from, to);
         }
+        storage::migrate_legacy_layouts(&env);
         Ok(())
     }
 

@@ -846,4 +846,105 @@ mod tests {
         assert_eq!(h.balance(&owner), 700);
         assert_eq!(h.balance(&h.treasury), 300);
     }
+
+    // ── Worst-case resource budgets ───────────────────────────────────────────
+
+    /// Network limits from the Stellar protocol (Soroban resource limits).
+    const NETWORK_CPU_INSNS: u64 = 100_000_000;
+    const NETWORK_MEM_BYTES: u64 = 40 * 1024 * 1024;
+    const NETWORK_READ_ENTRIES: u64 = 40;
+    const NETWORK_READ_BYTES: u64 = 200_000;
+    /// Required headroom: measured cost must be at most 70% of the limit.
+    const MARGIN_NUM: u64 = 7;
+    const MARGIN_DEN: u64 = 10;
+
+    fn assert_budget(label: &str, measured: u64, limit: u64) {
+        let allowed = limit / MARGIN_DEN * MARGIN_NUM;
+        assert!(
+            measured <= allowed,
+            "{label}: measured {measured} exceeds 70% of limit {limit} (allowed {allowed})"
+        );
+    }
+
+    fn fill_records(env: &Env, contract: &Address, folder_name: &String) {
+        env.as_contract(contract, || {
+            let mut keys = soroban_sdk::Vec::new(env);
+            for i in 0..MAX_RECORDS {
+                let key = Symbol::new(env, &format!("k{i}"));
+                let value = String::from_str(env, "v");
+                keys.push_back(key.clone());
+                storage::set_record(env, folder_name, &key, &value);
+            }
+            storage::set_record_keys(env, folder_name, &keys);
+        });
+    }
+
+    #[test]
+    fn get_records_budget_at_max_fill() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice");
+        assert_eq!(h.claim(&owner, &n), Ok(0));
+        fill_records(&env, &h.contract, &n);
+
+        env.as_contract(&h.contract, || {
+            env.cost_estimate().budget().reset_unlimited();
+            let records = get_records(&env, &n).unwrap();
+            assert_eq!(records.len(), MAX_RECORDS);
+            let budget = env.cost_estimate().budget();
+            assert_budget("get_records cpu", budget.cpu_instruction_cost(), NETWORK_CPU_INSNS);
+            assert_budget("get_records mem", budget.memory_bytes_cost(), NETWORK_MEM_BYTES);
+            assert_budget(
+                "get_records read entries",
+                budget.read_entries() as u64,
+                NETWORK_READ_ENTRIES,
+            );
+            assert_budget(
+                "get_records read bytes",
+                budget.read_bytes() as u64,
+                NETWORK_READ_BYTES,
+            );
+        });
+    }
+
+    #[test]
+    fn get_records_budget_cross_contract() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice");
+        assert_eq!(h.claim(&owner, &n), Ok(0));
+        fill_records(&env, &h.contract, &n);
+
+        // Deploy the folder-pay example and invoke get_records through it so
+        // the measurement includes the cross-contract instantiation cost.
+        let caller = env.register(folder_pay::FolderPayContract, ());
+        env.as_contract(&caller, || {
+            env.cost_estimate().budget().reset_unlimited();
+            let records = folder_pay::read_records(&env, &h.contract, &n);
+            assert_eq!(records.len(), MAX_RECORDS);
+            let budget = env.cost_estimate().budget();
+            assert_budget(
+                "get_records cross-contract cpu",
+                budget.cpu_instruction_cost(),
+                NETWORK_CPU_INSNS,
+            );
+            assert_budget(
+                "get_records cross-contract mem",
+                budget.memory_bytes_cost(),
+                NETWORK_MEM_BYTES,
+            );
+            assert_budget(
+                "get_records cross-contract read entries",
+                budget.read_entries() as u64,
+                NETWORK_READ_ENTRIES,
+            );
+            assert_budget(
+                "get_records cross-contract read bytes",
+                budget.read_bytes() as u64,
+                NETWORK_READ_BYTES,
+            );
+        });
+    }
 }

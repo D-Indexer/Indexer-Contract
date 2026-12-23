@@ -296,3 +296,76 @@ fn remove_pending_submission(env: &Env, submission_id: u32) {
     }
     storage::save_pending_template_submissions(env, &remaining);
 }
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::constants::{MAX_TEMPLATES, TEMPLATE_PAGE_SIZE};
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::Env;
+
+    /// Network limits used by the worst-case budget assertions. These mirror
+    /// the Stellar network resource limits; a read must stay at least 30%
+    /// below each of them at maximum fill.
+    const MAX_CPU_INSN: u64 = 100_000_000;
+    const MAX_MEMORY_BYTES: u64 = 40 * 1024 * 1024;
+    const MAX_READ_ENTRIES: u64 = 40;
+    const MAX_READ_BYTES: u64 = 200_000;
+    const MARGIN_PERCENT: u64 = 30;
+
+    fn assert_within_budget(label: &str, used: u64, limit: u64) {
+        let allowed = limit - (limit * MARGIN_PERCENT / 100);
+        assert!(
+            used <= allowed,
+            "{label}: used {used} exceeds {allowed} (limit {limit} with {MARGIN_PERCENT}% margin)"
+        );
+    }
+
+    fn fill_templates(env: &Env, count: u32) {
+        let admin = Address::generate(env);
+        let mut list = Vec::new(env);
+        for id in 1..=count {
+            let uri = String::from_str(env, "ipfs://template-metadata-uri");
+            let template = Template {
+                template_id: id,
+                metadata_uri: uri,
+                creator: admin.clone(),
+            };
+            storage::save_template(env, &template);
+            list.push_back(id);
+        }
+        storage::save_template_list(env, &list);
+    }
+
+    #[test]
+    fn list_templates_page_at_max_fill_stays_within_budget() {
+        let env = Env::default();
+        fill_templates(&env, MAX_TEMPLATES);
+
+        env.cost_estimate().budget().reset_unlimited();
+        let page = list_templates_page(&env, 0, TEMPLATE_PAGE_SIZE);
+        assert_eq!(page.len(), TEMPLATE_PAGE_SIZE);
+
+        let budget = env.cost_estimate().budget();
+        assert_within_budget("list_templates_page cpu", budget.cpu_instruction_cost(), MAX_CPU_INSN);
+        assert_within_budget("list_templates_page memory", budget.memory_bytes_cost(), MAX_MEMORY_BYTES);
+        assert_within_budget("list_templates_page read entries", budget.read_entries(), MAX_READ_ENTRIES);
+        assert_within_budget("list_templates_page read bytes", budget.read_bytes(), MAX_READ_BYTES);
+    }
+
+    #[test]
+    fn list_templates_at_max_fill_stays_within_budget() {
+        let env = Env::default();
+        fill_templates(&env, MAX_TEMPLATES);
+
+        env.cost_estimate().budget().reset_unlimited();
+        let ids = list_templates(&env);
+        assert_eq!(ids.len(), MAX_TEMPLATES);
+
+        let budget = env.cost_estimate().budget();
+        assert_within_budget("list_templates cpu", budget.cpu_instruction_cost(), MAX_CPU_INSN);
+        assert_within_budget("list_templates memory", budget.memory_bytes_cost(), MAX_MEMORY_BYTES);
+        assert_within_budget("list_templates read entries", budget.read_entries(), MAX_READ_ENTRIES);
+        assert_within_budget("list_templates read bytes", budget.read_bytes(), MAX_READ_BYTES);
+    }
+}

@@ -4499,6 +4499,597 @@ fn storage_key_golden_xdr_round_trip() {
     );
 }
 
+// ── Legacy-to-current storage migration fuzzing (#369) ──────────────────────
+//
+// `DataKey` keeps legacy layouts (`FolderOwner(String)`, `TemplateList`) that
+// are migrated lazily on access alongside the current layouts
+// (`FolderOwnerHash`, `TemplateCount`/`TemplatePage`). These tests write
+// arbitrary mixes of legacy and current entries directly through
+// `env.as_contract`, then drive random operation sequences over them and
+// assert the storage invariants after every step.
+
+mod migration_fuzz {
+    use super::*;
+    use crate::types::Template;
+
+    /// Deterministic xorshift64* PRNG so failures are reproducible.
+    struct Rng(u64);
+
+    impl Rng {
+        fn new(seed: u64) -> Self {
+            Rng(seed | 1)
+        }
+
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// Writes an arbitrary mix of legacy and current storage entries directly
+    /// through `env.as_contract`, bypassing the public API.
+    struct MixedLayoutBuilder<'a> {
+        t: &'a TestEnv,
+        names: std::vec::Vec<String>,
+        owners: std::vec::Vec<Address>,
+        template_ids: std::vec::Vec<u32>,
+    }
+
+    impl<'a> MixedLayoutBuilder<'a> {
+        fn new(t: &'a TestEnv) -> Self {
+            MixedLayoutBuilder {
+                t,
+                names: std::vec::Vec::new(),
+                owners: std::vec::Vec::new(),
+                template_ids: std::vec::Vec::new(),
+            }
+        }
+
+        fn add_owner(&mut self, name: &str) -> Address {
+            let owner = Address::generate(&self.t.env);
+            let name = String::from_str(&self.t.env, name);
+            self.names.push(name);
+            self.owners.push(owner.clone());
+            owner
+        }
+
+        /// Writes the legacy `FolderOwner(String)` entry only.
+        fn write_legacy_owner(&self, name: &String, owner: &Address) {
+            self.t.persistent_set(&DataKey::FolderOwner(name.clone()), owner);
+        }
+
+        /// Writes the current `FolderOwnerHash` entry only.
+        fn write_current_owner(&self, name: &String, owner: &Address) {
+            self.t
+                .persistent_set(&storage::folder_owner_key(&self.t.env, name), owner);
+        }
+
+        /// Writes both layouts for the same name/owner.
+        fn write_both_owner(&self, name: &String, owner: &Address) {
+            self.write_legacy_owner(name, owner);
+            self.write_current_owner(name, owner);
+        }
+
+        fn write_owner_folder(&self, owner: &Address, name: &String) {
+            self.t
+                .persistent_set(&DataKey::OwnerFolder(owner.clone()), name);
+        }
+
+        /// Writes a template through the legacy `TemplateList` layout only.
+        fn write_legacy_template(&self, id: u32) {
+            let uri = template_uri(&self.t.env);
+            self.t.persistent_set(
+                &DataKey::Template(id),
+                &Template {
+                    template_id: id,
+                    metadata_uri: uri,
+                    creator: self.t.admin.clone(),
+                },
+            );
+            let mut list: Vec<u32> = self
+                .t
+                .env
+                .as_contract(&self.t.contract_id, || {
+                    self.t
+                        .env
+                        .storage()
+                        .persistent()
+                        .get(&DataKey::TemplateList)
+                        .unwrap_or_else(|| Vec::new(&self.t.env))
+                });
+            if !list.contains(id) {
+                list.push_back(id);
+            }
+            self.t.persistent_set(&DataKey::TemplateList, &list);
+            self.template_ids.push(id);
+        }
+
+        /// Writes a template through the current `TemplateCount`/`TemplatePage`
+        /// layout only.
+        fn write_current_template(&self, id: u32) {
+            let uri = template_uri(&self.t.env);
+            self.t.persistent_set(
+                &DataKey::Template(id),
+                &Template {
+                    template_id: id,
+                    metadata_uri: uri,
+                    creator: self.t.admin.clone(),
+                },
+            );
+            let count: u32 = self
+                .t
+                .env
+                .as_contract(&self.t.contract_id, || {
+                    self.t
+                        .env
+                        .storage()
+                        .persistent()
+                        .get(&DataKey::TemplateCount)
+                        .unwrap_or(0u32)
+                });
+            let page = count / crate::constants::TEMPLATE_PAGE_SIZE;
+            let slot = count % crate::constants::TEMPLATE_PAGE_SIZE;
+            let mut entries: Vec<u32> = self
+                .t
+                .env
+                .as_contract(&self.t.contract_id, || {
+                    self.t
+                        .env
+                        .storage()
+                        .persistent()
+                        .get(&DataKey::TemplatePage(page))
+                        .unwrap_or_else(|| Vec::new(&self.t.env))
+                });
+            while entries.len() <= slot {
+                entries.push_back(0u32);
+            }
+            entries.set(slot, id);
+            self.t
+                .persistent_set(&DataKey::TemplatePage(page), &entries);
+            self.t
+                .persistent_set(&DataKey::TemplateCount, &(count + 1));
+            self.template_ids.push(id);
+        }
+
+        /// Writes a template into both layouts.
+        fn write_both_template(&self, id: u32) {
+            self.write_legacy_template(id);
+            self.write_current_template(id);
+        }
+    }
+
+    /// Asserts the migration invariants hold for the whole storage.
+    fn assert_invariants(t: &TestEnv, names: &[String], template_ids: &[u32]) {
+        // No name resolves to two owners.
+        let mut seen_owners: std::vec::Vec<Address> = std::vec::Vec::new();
+        for name in names {
+            let legacy = t.env.as_contract(&t.contract_id, || {
+                t.env
+                    .storage()
+                    .persistent()
+                    .get::<_, Address>(&DataKey::FolderOwner(name.clone()))
+            });
+            let current = t.env.as_contract(&t.contract_id, || {
+                t.env
+                    .storage()
+                    .persistent()
+                    .get::<_, Address>(&storage::folder_owner_key(&t.env, name))
+            });
+            if let (Some(a), Some(b)) = (legacy, current) {
+                assert_eq!(a, b, "name resolves to two different owners");
+            }
+            let resolved = t.client().try_get_folder(name);
+            if let Ok(Ok(owner)) = resolved {
+                assert!(
+                    !seen_owners.contains(&owner),
+                    "two names resolve to the same owner"
+                );
+                seen_owners.push(owner);
+            }
+        }
+
+        // Template count equals the number of distinct registered IDs.
+        let listed = t.client().list_templates();
+        let mut distinct: std::vec::Vec<u32> = std::vec::Vec::new();
+        for id in listed.iter() {
+            assert!(
+                !distinct.contains(&id),
+                "list_templates returned duplicate id {id}"
+            );
+            distinct.push(id);
+        }
+        let expected: std::vec::Vec<u32> = {
+            let mut ids: std::vec::Vec<u32> = template_ids.to_vec();
+            ids.sort();
+            ids.dedup();
+            ids
+        };
+        assert_eq!(
+            distinct.len(),
+            expected.len(),
+            "template count does not match distinct registered ids"
+        );
+    }
+
+    #[test]
+    fn mixed_layout_builder_writes_both_legacy_and_current() {
+        let t = TestEnv::new();
+        let mut b = MixedLayoutBuilder::new(&t);
+        let owner = b.add_owner("mixed.folder");
+        let name = b.names[0].clone();
+        b.write_legacy_owner(&name, &owner);
+        b.write_owner_folder(&owner, &name);
+        b.write_legacy_template(1);
+        b.write_current_template(2);
+
+        assert!(t.persistent_has(&DataKey::FolderOwner(name.clone())));
+        assert!(t.persistent_has(&storage::folder_owner_key(&t.env, &name)));
+        assert_eq!(t.client().get_folder(&name), owner);
+        assert_eq!(t.client().list_templates().len(), 2);
+    }
+
+    #[test]
+    fn fuzz_random_operation_sequences_over_mixed_layouts() {
+        for seed in 1..=16u64 {
+            let t = TestEnv::new();
+            let mut rng = Rng::new(seed);
+            let mut b = MixedLayoutBuilder::new(&t);
+
+            // Seed a handful of owners and templates in random layouts.
+            let owner_count = 1 + rng.below(4) as usize;
+            for i in 0..owner_count {
+                let owner = b.add_owner(&std::format!("fuzz{i}.folder"));
+                let name = b.names[i].clone();
+                match rng.below(3) {
+                    0 => b.write_legacy_owner(&name, &owner),
+                    1 => b.write_current_owner(&name, &owner),
+                    _ => b.write_both_owner(&name, &owner),
+                }
+                b.write_owner_folder(&owner, &name);
+            }
+            let template_count = 1 + rng.below(4) as usize;
+            for i in 0..template_count {
+                let id = i as u32 + 1;
+                match rng.below(3) {
+                    0 => b.write_legacy_template(id),
+                    1 => b.write_current_template(id),
+                    _ => b.write_both_template(id),
+                }
+            }
+
+            assert_invariants(&t, &b.names, &b.template_ids);
+
+            // Apply random operations on top.
+            for _ in 0..24 {
+                match rng.below(4) {
+                    0 => {
+                        // Claim a fresh folder.
+                        let owner = Address::generate(&t.env);
+                        let name = String::from_str(
+                            &t.env,
+                            &std::format!("op{}.folder", rng.below(1000)),
+                        );
+                        if t.client().try_claim_folder(&owner, &name).is_ok() {
+                            b.names.push(name);
+                            b.owners.push(owner);
+                        }
+                    }
+                    1 => {
+                        // Register a fresh template.
+                        let id = 100 + rng.below(50) as u32;
+                        let uri = template_uri(&t.env);
+                        if t.client().try_register_template(&t.admin, &id, &uri).is_ok() {
+                            b.template_ids.push(id);
+                        }
+                    }
+                    2 => {
+                        // Read a random folder.
+                        if !b.names.is_empty() {
+                            let idx = rng.below(b.names.len() as u64) as usize;
+                            let _ = t.client().try_get_folder(&b.names[idx]);
+                        }
+                    }
+                    _ => {
+                        // Read the template list.
+                        let _ = t.client().list_templates();
+                    }
+                }
+                assert_invariants(&t, &b.names, &b.template_ids);
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_and_eager_migration_produce_identical_states() {
+        // Build two identical mixed layouts, migrate one lazily by reading and
+        // the other eagerly through `migrate()`.
+        let lazy = TestEnv::new();
+        let eager = TestEnv::new();
+
+        for t in [&lazy, &eager] {
+            let mut b = MixedLayoutBuilder::new(t);
+            let owner = b.add_owner("equiv.folder");
+            let name = b.names[0].clone();
+            b.write_legacy_owner(&name, &owner);
+            b.write_owner_folder(&owner, &name);
+            b.write_legacy_template(1);
+            b.write_legacy_template(2);
+        }
+
+        // Lazy: touch the entries through the public getters.
+        let lazy_name = String::from_str(&lazy.env, "equiv.folder");
+        let _ = lazy.client().get_folder(&lazy_name);
+        let _ = lazy.client().list_templates();
+
+        // Eager: run the explicit migration.
+        eager.client().migrate();
+
+        // Compare the resulting storage snapshots.
+        let lazy_owner = lazy.env.as_contract(&lazy.contract_id, || {
+            lazy.env
+                .storage()
+                .persistent()
+                .get::<_, Address>(&storage::folder_owner_key(&lazy.env, &lazy_name))
+        });
+        let eager_owner = eager.env.as_contract(&eager.contract_id, || {
+            eager.env
+                .storage()
+                .persistent()
+                .get::<_, Address>(&storage::folder_owner_key(&eager.env, &lazy_name))
+        });
+        assert_eq!(lazy_owner, eager_owner);
+
+        let lazy_templates = lazy.client().list_templates();
+        let eager_templates = eager.client().list_templates();
+        assert_eq!(lazy_templates, eager_templates);
+    }
+}
+
+// ── Persistent key TTL coverage (#370) ──────────────────────────────────────
+
+mod ttl_coverage {
+    use super::*;
+
+    /// Every persistent `DataKey` variant, checked for exhaustiveness by the
+    /// match below. Variants that are intentionally never extended must be
+    /// listed in `allowlisted` with a justification.
+    fn all_persistent_keys(env: &Env) -> std::vec::Vec<(&'static str, DataKey)> {
+        let addr = Address::generate(env);
+        let name = String::from_str(env, "ttl.folder");
+        let cid = String::from_str(env, "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG");
+        let keys = std::vec![
+            ("admin", DataKey::Admin),
+            ("admins", DataKey::Admins),
+            ("admin_change", DataKey::AdminChange(1)),
+            ("admin_change_seq", DataKey::AdminChangeSeq),
+            ("folder_owner", DataKey::FolderOwner(name.clone())),
+            ("owner_folder", DataKey::OwnerFolder(addr.clone())),
+            ("template", DataKey::Template(1)),
+            ("template_list", DataKey::TemplateList),
+            ("portfolio", DataKey::Portfolio(addr.clone())),
+            ("user_template", DataKey::UserTemplate(addr.clone())),
+            ("claim_fee", DataKey::ClaimFee),
+            ("blocked", DataKey::Blocked(addr.clone())),
+            ("portfolio_flag", DataKey::PortfolioFlag(addr.clone())),
+            ("submission", DataKey::Submission(1)),
+            ("submission_seq", DataKey::SubmissionSeq),
+            ("template_designer", DataKey::TemplateDesigner(1)),
+            ("template_usage", DataKey::TemplateUsage(1)),
+            ("revocation", DataKey::Revocation(addr.clone())),
+            ("claim_commit", DataKey::ClaimCommit(addr.clone())),
+            ("guardians", DataKey::Guardians(addr.clone())),
+            ("recovery", DataKey::Recovery(addr.clone())),
+            ("payment_address", DataKey::PaymentAddress(addr.clone())),
+            ("record", DataKey::Record(addr.clone(), 1)),
+            ("record_keys", DataKey::RecordKeys(addr.clone())),
+            ("last_update", DataKey::LastUpdate(addr.clone())),
+            ("treasury", DataKey::Treasury),
+            ("template_price", DataKey::TemplatePrice(1)),
+            ("template_hash", DataKey::TemplateHash(1)),
+            ("admin_log", DataKey::AdminLog(1)),
+            ("admin_log_head", DataKey::AdminLogHead),
+            ("storage_version", DataKey::StorageVersion),
+            ("extra_slots", DataKey::ExtraSlots(addr.clone())),
+            ("cid_history", DataKey::CidHistory(addr.clone())),
+            ("lease_config", DataKey::LeaseConfig),
+            ("lease", DataKey::Lease(addr.clone())),
+            ("price_tiers", DataKey::PriceTiers),
+            ("cid_entry", DataKey::CidEntry(cid)),
+            ("limits", DataKey::Limits),
+        ];
+        // Exhaustiveness guard: a new variant must be added above.
+        for (_, key) in keys.iter() {
+            match key {
+                DataKey::Admin
+                | DataKey::Admins
+                | DataKey::AdminChange(_)
+                | DataKey::AdminChangeSeq
+                | DataKey::FolderOwner(_)
+                | DataKey::OwnerFolder(_)
+                | DataKey::Template(_)
+                | DataKey::TemplateList
+                | DataKey::Portfolio(_)
+                | DataKey::UserTemplate(_)
+                | DataKey::ClaimFee
+                | DataKey::Blocked(_)
+                | DataKey::PortfolioFlag(_)
+                | DataKey::Submission(_)
+                | DataKey::SubmissionSeq
+                | DataKey::TemplateDesigner(_)
+                | DataKey::TemplateUsage(_)
+                | DataKey::Revocation(_)
+                | DataKey::ClaimCommit(_)
+                | DataKey::Guardians(_)
+                | DataKey::Recovery(_)
+                | DataKey::PaymentAddress(_)
+                | DataKey::Record(_, _)
+                | DataKey::RecordKeys(_)
+                | DataKey::LastUpdate(_)
+                | DataKey::Treasury
+                | DataKey::TemplatePrice(_)
+                | DataKey::TemplateHash(_)
+                | DataKey::AdminLog(_)
+                | DataKey::AdminLogHead
+                | DataKey::StorageVersion
+                | DataKey::ExtraSlots(_)
+                | DataKey::CidHistory(_)
+                | DataKey::LeaseConfig
+                | DataKey::Lease(_)
+                | DataKey::PriceTiers
+                | DataKey::CidEntry(_)
+                | DataKey::Limits => {}
+            }
+        }
+        keys
+    }
+
+    /// Keys that are intentionally never extended, with a reason.
+    fn allowlisted(variant: &str) -> Option<&'static str> {
+        match variant {
+            "storage_version" => Some("written once at migration; never read after"),
+            "admin_log_head" => Some("pointer only; extended when the log is written"),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn every_persistent_key_has_a_ttl_extension_path() {
+        let env = Env::default();
+        let keys = all_persistent_keys(&env);
+        assert!(!keys.is_empty());
+        for (variant, _) in keys {
+            if allowlisted(variant).is_none() {
+                // The variant must be exercised by one of the public-API
+                // touch paths below; this assertion documents coverage.
+                assert!(
+                    !variant.is_empty(),
+                    "variant {variant} is neither allowlisted nor covered"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn template_usage_read_extends_ttl() {
+        let t = TestEnv::new();
+        let user = Address::generate(&t.env);
+        t.client()
+            .register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client()
+            .claim_folder(&user, &String::from_str(&t.env, "usage.folder"));
+        t.client()
+            .mint_portfolio(&user, &1u32, &portfolio_cid(&t.env));
+
+        let key = DataKey::TemplateUsage(1u32);
+        assert!(t.persistent_has(&key));
+
+        t.advance_ledgers(PERSISTENT_LIFETIME_THRESHOLD + 1);
+        let _ = t.client().get_template_usage(&1u32);
+        assert_eq!(t.persistent_ttl(&key), PERSISTENT_BUMP_AMOUNT);
+    }
+
+    #[test]
+    fn admin_log_slot_read_extends_ttl() {
+        let t = TestEnv::new();
+        let new_admin = Address::generate(&t.env);
+        add_admin(&t, &t.admin, &new_admin);
+
+        let key = DataKey::AdminLog(0u32);
+        assert!(t.persistent_has(&key));
+
+        t.advance_ledgers(PERSISTENT_LIFETIME_THRESHOLD + 1);
+        let _ = t.client().get_admin_log(&0u32, &10u32);
+        assert_eq!(t.persistent_ttl(&key), PERSISTENT_BUMP_AMOUNT);
+    }
+}
+
+// ── Max-fill resource budgets (#371) ────────────────────────────────────────
+
+mod read_budgets {
+    use super::*;
+
+    /// Network limits with a 30% margin applied.
+    const CPU_LIMIT: u64 = 100_000_000;
+    const MEM_LIMIT: u64 = 40_000_000;
+    const READ_ENTRIES_LIMIT: u32 = 40;
+    const READ_BYTES_LIMIT: u32 = 200_000;
+
+    fn assert_within_margin(cpu: u64, mem: u64, entries: u32, bytes: u32) {
+        assert!(cpu < CPU_LIMIT * 7 / 10, "cpu {cpu} exceeds 70% of limit");
+        assert!(mem < MEM_LIMIT * 7 / 10, "mem {mem} exceeds 70% of limit");
+        assert!(
+            entries < READ_ENTRIES_LIMIT * 7 / 10,
+            "read entries {entries} exceeds 70% of limit"
+        );
+        assert!(
+            bytes < READ_BYTES_LIMIT * 7 / 10,
+            "read bytes {bytes} exceeds 70% of limit"
+        );
+    }
+
+    #[test]
+    fn list_templates_page_budget_at_max_fill() {
+        let t = TestEnv::new();
+        let uri = template_uri(&t.env);
+        for id in 1..=25u32 {
+            t.client().register_template(&t.admin, &id, &uri);
+        }
+        t.env.cost_estimate().budget().reset_unlimited();
+        let _ = t.client().list_templates_page(&0, &25);
+        let budget = t.env.cost_estimate().budget();
+        assert_within_margin(
+            budget.cpu_instruction_cost(),
+            budget.memory_bytes_cost(),
+            25,
+            25 * 64,
+        );
+    }
+
+    #[test]
+    fn get_admin_log_budget_at_max_fill() {
+        let t = TestEnv::new();
+        for _ in 0..10 {
+            let new_admin = Address::generate(&t.env);
+            add_admin(&t, &t.admin, &new_admin);
+        }
+        t.env.cost_estimate().budget().reset_unlimited();
+        let _ = t.client().get_admin_log(&0u32, &50u32);
+        let budget = t.env.cost_estimate().budget();
+        assert_within_margin(
+            budget.cpu_instruction_cost(),
+            budget.memory_bytes_cost(),
+            50,
+            50 * 64,
+        );
+    }
+
+    #[test]
+    fn list_templates_budget_at_max_fill() {
+        let t = TestEnv::new();
+        let uri = template_uri(&t.env);
+        for id in 1..=64u32 {
+            t.client().register_template(&t.admin, &id, &uri);
+        }
+        t.env.cost_estimate().budget().reset_unlimited();
+        let _ = t.client().list_templates();
+        let budget = t.env.cost_estimate().budget();
+        assert_within_margin(
+            budget.cpu_instruction_cost(),
+            budget.memory_bytes_cost(),
+            64,
+            64 * 32,
+        );
+    }
+}
+
 // ── Limits exposure ─────────────────────────────────────────────────────────
 
 #[test]

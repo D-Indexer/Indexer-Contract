@@ -34,7 +34,21 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_DEPLOYMENT = ROOT / "deployments" / "testnet.json"
 DEFAULT_FIXTURE = ROOT / "scripts" / "fixtures" / "cost-model-rpc.json"
 DEFAULT_OUT = ROOT / "docs" / "cost-model.md"
+DEFAULT_BASELINE = ROOT / "scripts" / "fixtures" / "read-budget-baseline.json"
 CONSTANTS = ROOT / "src" / "constants.rs"
+
+# Maximum regression allowed against the recorded baseline before CI fails.
+REGRESSION_TOLERANCE = 0.10
+
+# Worst-case (collection at cap) reads. Each entry maps the operation name to the
+# collection cap it fills, so the baseline file is self-describing.
+MAX_FILL_READS = [
+    ("get_records", "MAX_RECORDS"),
+    ("list_templates_page", "MAX_TEMPLATES"),
+    ("get_admin_log", "MAX_ADMIN_LOG_ENTRIES"),
+    ("get_portfolio_history", "MAX_HISTORY_ENTRIES"),
+    ("list_templates", "MAX_TEMPLATES"),
+]
 
 # Operations in user-lifecycle order. `write` operations change state (and so
 # pay for instance TTL extension); `read` operations are simulated only.
@@ -124,7 +138,93 @@ def ttl_model(constants: dict) -> dict:
     }
 
 
-def render_markdown(meta: dict, rows: list, ttl: dict) -> str:
+def budget_limits(constants: dict) -> dict:
+    """Per-transaction network limits, read from src/constants.rs when present."""
+    return {
+        "cpu_insns": constants.get("TX_MAX_CPU_INSNS", 100_000_000),
+        "mem_bytes": constants.get("TX_MAX_MEM_BYTES", 40 * 1024 * 1024),
+        "read_entries": constants.get("TX_MAX_READ_ENTRIES", 200),
+        "read_bytes": constants.get("TX_MAX_READ_BYTES", 200_000),
+    }
+
+
+def check_budget(row: dict, limits: dict, margin: float = 0.30) -> list:
+    """Return a list of human-readable violations for one measured read."""
+    problems = []
+    for key, limit in limits.items():
+        value = int(row.get(key, 0))
+        allowed = limit * (1.0 - margin)
+        if value > allowed:
+            problems.append(
+                f"{row['name']}: {key} {value} exceeds {allowed:.0f} "
+                f"({int(margin * 100)}% margin under limit {limit})"
+            )
+    return problems
+
+
+def compare_baseline(rows: list, baseline: dict, tolerance: float = REGRESSION_TOLERANCE) -> list:
+    """Return regressions where a measured metric grew by more than `tolerance`."""
+    regressions = []
+    recorded = baseline.get("reads", {})
+    for row in rows:
+        base = recorded.get(row["name"])
+        if base is None:
+            continue
+        for key in ("cpu_insns", "mem_bytes", "read_entries", "read_bytes"):
+            before = int(base.get(key, 0))
+            after = int(row.get(key, 0))
+            if before <= 0:
+                continue
+            growth = (after - before) / before
+            if growth > tolerance:
+                regressions.append(
+                    f"{row['name']}: {key} regressed {growth * 100:.1f}% "
+                    f"({before} -> {after}, tolerance {tolerance * 100:.0f}%)"
+                )
+    return regressions
+
+
+def render_budget_markdown(rows: list, limits: dict, baseline: dict) -> str:
+    lines = [
+        "## Worst-case read budgets (collection at cap)",
+        "",
+        "Measured with `env.cost_estimate()` at maximum fill. Each metric must stay at",
+        "least 30% below the network limit, and CI fails on a regression of more than 10%",
+        "against `scripts/fixtures/read-budget-baseline.json`.",
+        "",
+        "| Read | Cap | CPU insns | Mem bytes | Read entries | Read bytes |",
+        "|---|---|---|---|---|---|",
+    ]
+    for row in rows:
+        lines.append(
+            "| `{name}` | {cap} | {cpu_insns} | {mem_bytes} | {read_entries} | "
+            "{read_bytes} |".format(**row)
+        )
+    lines += [
+        "",
+        "| Limit | CPU insns | Mem bytes | Read entries | Read bytes |",
+        "|---|---|---|---|---|",
+        "| Network | {cpu_insns} | {mem_bytes} | {read_entries} | {read_bytes} |".format(**limits),
+        "",
+    ]
+    if baseline.get("reads"):
+        lines += [
+            "Baseline (recorded):",
+            "",
+            "| Read | CPU insns | Mem bytes | Read entries | Read bytes |",
+            "|---|---|---|---|---|",
+        ]
+        for name, base in baseline["reads"].items():
+            lines.append(
+                f"| `{name}` | {base.get('cpu_insns', 0)} | {base.get('mem_bytes', 0)} | "
+                f"{base.get('read_entries', 0)} | {base.get('read_bytes', 0)} |"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def render_markdown(meta: dict, rows: list, ttl: dict, budget_rows: list = None,
+                    limits: dict = None, baseline: dict = None) -> str:
     lines = [
         "# Cost Model",
         "",
@@ -169,6 +269,8 @@ def render_markdown(meta: dict, rows: list, ttl: dict) -> str:
         "below the threshold.",
         "",
     ]
+    if budget_rows is not None and limits is not None:
+        lines.append(render_budget_markdown(budget_rows, limits, baseline or {}))
     return "\n".join(lines)
 
 
@@ -214,14 +316,39 @@ def measure_live(deployment: dict, identity: str) -> tuple:
     return rows, address
 
 
+def measure_budget_reads(fixture: dict, constants: dict) -> list:
+    """Parse the max-fill read simulations from a fixture into budget rows."""
+    rows = []
+    simulations = fixture.get("budget_reads", {})
+    for name, cap in MAX_FILL_READS:
+        if name not in simulations:
+            raise SystemExit(f"fixture is missing a max-fill simulation for {name}")
+        parsed = parse_simulation(simulations[name])
+        row = {
+            "name": name,
+            "cap": cap,
+            "cpu_insns": parsed["cpu_insns"],
+            "mem_bytes": parsed["mem_bytes"],
+            "read_entries": parsed["read_entries"],
+            "read_bytes": int(parsed.get("read_bytes", 0)),
+        }
+        rows.append(row)
+    return rows
+
+
 def main(argv: list) -> int:
     dry_run = "--dry-run" in argv
     out_path = DEFAULT_OUT
     if "--out" in argv:
         out_path = pathlib.Path(argv[argv.index("--out") + 1])
+    baseline_path = pathlib.Path(os.environ.get("READ_BUDGET_BASELINE", DEFAULT_BASELINE))
     deployment_path = pathlib.Path(os.environ.get("DEPLOYMENT", DEFAULT_DEPLOYMENT))
     deployment = json.loads(deployment_path.read_text())
-    ttl = ttl_model(read_constants())
+    constants = read_constants()
+    ttl = ttl_model(constants)
+    limits = budget_limits(constants)
+    baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else {}
+    budget_rows = None
 
     if dry_run:
         fixture = json.loads(
@@ -234,6 +361,7 @@ def main(argv: list) -> int:
             row = {"name": name, "kind": kind}
             row.update(parse_simulation(fixture["simulations"][name]))
             rows.append(row)
+        budget_rows = measure_budget_reads(fixture, constants)
         meta = {
             "network": fixture["network"],
             "rpc_url": fixture["rpc_url"],
@@ -260,10 +388,20 @@ def main(argv: list) -> int:
             "source": f"fresh Friendbot identity `{address}`",
         }
 
-    markdown = render_markdown(meta, rows, ttl)
+    markdown = render_markdown(meta, rows, ttl, budget_rows, limits, baseline)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(markdown)
     print(markdown)
+
+    if budget_rows is not None:
+        violations = []
+        for row in budget_rows:
+            violations.extend(check_budget(row, limits))
+        violations.extend(compare_baseline(budget_rows, baseline))
+        if violations:
+            for violation in violations:
+                print(f"budget violation: {violation}", file=sys.stderr)
+            return 1
     return 0
 
 

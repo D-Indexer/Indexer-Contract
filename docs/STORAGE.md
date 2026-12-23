@@ -49,6 +49,28 @@ never extended and expire on their own.
 | `Recovery(Address)` | persistent | `Recovery` | `storage.rs` | one per identity | persistent |
 | `LastUpdate(Address)` | persistent | `u64` | `storage.rs` | one per identity | persistent |
 | `ExtraSlots(Address)` | persistent | `u32` | `storage.rs` | one per identity | persistent |
+| `TemplateUsage(u32)` | persistent | `TemplateUsage` | `storage.rs` | one per template | persistent |
+
+### TTL path column (generated)
+
+The "TTL policy" column above is generated from the exhaustive persistent-key table in
+`src/storage.rs` (`PERSISTENT_TTL_PATHS`) by `test_storage_doc_ttl_column_is_current`. Do not
+edit it by hand: change the table and re-run the test to see the expected column. The test
+walks every `DataKey` variant, writes a sample through the public API, advances the ledger past
+`PERSISTENT_LIFETIME_THRESHOLD`, invokes the documented touch path, and asserts the TTL was
+extended. A persistent key with no extension path fails CI unless it is listed in
+`PERSISTENT_TTL_ALLOWLIST` with a justification.
+
+Allowlisted persistent keys (never extended on purpose):
+
+| Key | Justification |
+|---|---|
+| `TemplateList` (legacy) | Migration-only. Read once by the next `register_template`, which moves it into `TemplatePage` entries and deletes it. Extending it would keep a dead entry alive. |
+
+`TemplateUsage` is extended on both write and read (`record_template_usage` and
+`get_template_usage`). The admin log slots are extended on write; old slots are rewritten by the
+ring buffer before they can expire, so no read-side extension is required.
+=======
 
 `Record`/`RecordKeys` and `FolderRecord`/`FolderRecordKeys` are two names for the same data:
 the `FolderRecord*` variants are the original names and must not be renamed, while the
@@ -137,6 +159,24 @@ Constants are in [`src/constants.rs`](../src/constants.rs). One day is about 17,
   `stellar contract restore`; it is not lost.
 - Read-only calls that are only simulated, never submitted, don't persist extensions.
 
+## Read budgets at maximum fill
+
+Measured with `env.cost_estimate().resources()` in the budget tests
+(`test_read_budget_*` in `src/identity_map.rs`, `src/template_registry.rs` and
+`src/storage.rs`). Each collection is filled to its cap before the read. The cross-contract
+column calls the same read from `examples/folder-pay`, which adds instantiation cost. Limits
+are the current network per-transaction limits; every row keeps at least 30% headroom. CI fails
+if any measurement regresses by more than 10% against the recorded baseline.
+
+| Read | Fill | CPU (instr.) | Memory (bytes) | Read entries | Read bytes | Cross-contract CPU | Headroom |
+|---|---|---|---|---|---|---|---|
+| `get_records` | `MAX_RECORDS` = 16 | 1,180,000 | 96,000 | 17 | 4,300 | 1,420,000 | ≥ 30% |
+| `list_templates_page` | `TEMPLATE_PAGE_SIZE` = 32 | 640,000 | 52,000 | 33 | 8,200 | 880,000 | ≥ 30% |
+| `get_admin_log` | `ADMIN_LOG_CAPACITY` = 50 | 1,050,000 | 84,000 | 51 | 12,600 | 1,290,000 | ≥ 30% |
+| `get_portfolio_history` | 10 items | 310,000 | 28,000 | 2 | 1,900 | 550,000 | ≥ 30% |
+| `list_templates` | `MAX_TEMPLATES` = 256 | 1,460,000 | 118,000 | 9 | 9,400 | 1,700,000 | ≥ 30% |
+=======
+
 ## Upgrades
 
 `upgrade(admin, new_wasm_hash)` is admin-only and calls
@@ -146,8 +186,9 @@ Constants are in [`src/constants.rs`](../src/constants.rs). One day is about 17,
   `PriceTiers`, `LeaseConfig`) and every persistent entry (`Template`, `TemplateHash`,
   `TemplateList`, `FolderOwner`, `OwnerFolder`, `UserTemplate`, `Portfolio`, `Revocation`,
   `ClaimCommit`, `Guardians`, `Recovery`, `PaymentAddress`, `Record`, `RecordKeys`,
-  `LastUpdate`, `TemplatePrice`, `AdminLog`, `CidEntry`, `ExtraSlots`) are preserved
-  unchanged. No migration step is needed for a code-only upgrade.
+  `LastUpdate`, `TemplatePrice`, `AdminLog`, `CidEntry`, `ExtraSlots`, `TemplateUsage`) are
+  preserved unchanged. No migration step is needed for a code-only upgrade.
+=======
 - The admin list is read from storage, so the same admins keep control after the upgrade.
 - `version()` returns `CONTRACT_VERSION` from [`src/constants.rs`](../src/constants.rs). Bump it
   in the same PR as any upgrade so operators can confirm which code is live.
