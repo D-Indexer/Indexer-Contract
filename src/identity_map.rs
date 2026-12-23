@@ -5,12 +5,12 @@ use crate::constants::{
     MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
     SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
 };
-use crate::types::Limits;
 use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
 use crate::storage;
 use crate::time::{Ledgers, Seconds};
+use crate::types::Limits;
 use crate::types::{ClaimCommitment, FolderLease, Revocation};
 use crate::validation;
 
@@ -159,7 +159,13 @@ pub fn sponsored_claim(
     if fee > max_fee {
         return Err(ContractError::FeeExceedsMax);
     }
-    storage::record_sponsor_claim(env, sponsor, now, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW)?;
+    storage::record_sponsor_claim(
+        env,
+        sponsor,
+        now,
+        SPONSOR_CLAIM_WINDOW_LEDGERS,
+        SPONSOR_MAX_CLAIMS_PER_WINDOW,
+    )?;
     let fee_paid = claim(env, sponsor, owner, folder_name)?;
     events::claim_sponsored(env, sponsor, owner, folder_name, fee_paid);
     Ok(())
@@ -247,9 +253,9 @@ pub(crate) struct ClaimPlan {
     /// Previous holder of `folder_name`, whose released mapping is dropped.
     release_previous: Option<Address>,
     /// Lease expiry for the new name, when leases are enabled.
-    expiry: Option<u64>,
+    pub(crate) expiry: Option<u64>,
     /// Fee quote snapshot (token, treasury, amount) for this claim.
-    fee: pricing::FeeQuote,
+    pub(crate) fee: pricing::FeeQuote,
 }
 
 /// Validation phase of a claim: checks every rule without writing to
@@ -681,7 +687,9 @@ mod tests {
 
         fn set_expiry(&self, name: &String, expiry: u64) {
             let env = self.env;
-            env.as_contract(&self.contract, || storage::set_folder_expiry(env, name, expiry));
+            env.as_contract(&self.contract, || {
+                storage::set_folder_expiry(env, name, expiry)
+            });
         }
     }
 
@@ -777,10 +785,10 @@ mod tests {
 
         // (state, expiry, expected result for target name)
         let cases: [(u64, bool); 4] = [
-            (now + PERIOD, false),         // Active
-            (now - 1, false),              // Grace
-            (now - GRACE - 1, true),       // Released
-            (now - GRACE - 1, true),       // Released again, fresh owner
+            (now + PERIOD, false),   // Active
+            (now - 1, false),        // Grace
+            (now - GRACE - 1, true), // Released
+            (now - GRACE - 1, true), // Released again, fresh owner
         ];
         for (i, (expiry, should_succeed)) in cases.iter().enumerate() {
             let previous = Address::generate(&env);
@@ -839,9 +847,7 @@ mod tests {
         h.mint(&owner, 1_000);
         let n = name(&env, "alice");
         assert_eq!(h.claim(&owner, &n), Ok(100));
-        let new_expiry = env.as_contract(&h.contract, || {
-            renew_folder(&env, &owner, 2)
-        });
+        let new_expiry = env.as_contract(&h.contract, || renew_folder(&env, &owner, 2));
         assert!(new_expiry.is_ok());
         assert_eq!(h.balance(&owner), 700);
         assert_eq!(h.balance(&h.treasury), 300);

@@ -8,6 +8,92 @@ use crate::storage;
 use crate::types::TemplatePrice;
 use crate::validation;
 
+/// A side-effect-free snapshot of a template royalty charge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoyaltyQuote {
+    pub token: Option<Address>,
+    pub treasury: Option<Address>,
+    pub designer: Option<Address>,
+    pub amount: i128,
+    pub designer_share: i128,
+    pub treasury_share: i128,
+}
+
+impl RoyaltyQuote {
+    pub fn zero() -> Self {
+        RoyaltyQuote {
+            token: None,
+            treasury: None,
+            designer: None,
+            amount: 0,
+            designer_share: 0,
+            treasury_share: 0,
+        }
+    }
+}
+
+/// Returns the royalty that would be charged for switching to `template_id`.
+/// This performs no transfer or storage write.
+pub fn quote_on_switch(
+    env: &Env,
+    owner: &Address,
+    template_id: u32,
+) -> Result<RoyaltyQuote, ContractError> {
+    if storage::get_user_template(env, owner) == Some(template_id) {
+        return Ok(RoyaltyQuote::zero());
+    }
+    let Some(price) = storage::get_template_price(env, template_id) else {
+        return Ok(RoyaltyQuote::zero());
+    };
+    let treasury = storage::get_treasury(env).ok_or(ContractError::TreasuryNotSet)?;
+    let (designer_share, treasury_share) =
+        split(price.amount, price.designer_bps).ok_or(ContractError::InvalidRoyaltyShare)?;
+    Ok(RoyaltyQuote {
+        token: Some(price.token),
+        treasury: Some(treasury),
+        designer: Some(price.designer),
+        amount: price.amount,
+        designer_share,
+        treasury_share,
+    })
+}
+
+/// Applies a previously validated royalty quote. The apply phase alone performs
+/// the transfer and accounting writes.
+pub fn charge_quote(env: &Env, owner: &Address, quote: &RoyaltyQuote) {
+    if quote.amount == 0 {
+        return;
+    }
+    let token = match &quote.token {
+        Some(token) => token,
+        None => return,
+    };
+    let client = token::TokenClient::new(env, token);
+    if quote.amount > 0 {
+        client.transfer(owner, &env.current_contract_address(), &quote.amount);
+    }
+    if quote.designer_share > 0 {
+        if let Some(designer) = &quote.designer {
+            if require_not_blocked(env, &[designer]).is_ok() {
+                let accrued = storage::get_royalty_balance(env, designer, token);
+                if let Some(new_balance) = accrued.checked_add(quote.designer_share) {
+                    storage::set_royalty_balance(env, designer, token, new_balance);
+                    let _ = storage::increment_liabilities(env, token, quote.designer_share);
+                }
+            }
+        }
+    }
+    if quote.treasury_share > 0 {
+        if let Some(treasury) = &quote.treasury {
+            client.transfer(
+                &env.current_contract_address(),
+                treasury,
+                &quote.treasury_share,
+            );
+        }
+    }
+}
+
 /// Returns the royalties accrued to `designer` for `token` but not yet claimed.
 pub fn get_royalty_balance(env: &Env, designer: &Address, token: &Address) -> i128 {
     storage::get_royalty_balance(env, designer, token)

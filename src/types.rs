@@ -27,6 +27,31 @@ pub struct Template {
 }
 
 /// Fee charged on `claim_folder`, paid in a Stellar Asset Contract token.
+/// Read-only quote returned by the claim preflight. State may change before
+/// submission, so this result is advisory rather than a reservation.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaimQuote {
+    pub fee: i128,
+    pub fee_token: Address,
+    pub fee_treasury: Address,
+    pub expiry: Option<u64>,
+}
+
+/// Read-only quote returned by the mint preflight.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MintQuote {
+    pub royalty: i128,
+}
+
+/// Read-only quote returned by the update preflight.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateQuote {
+    pub previous_cid: String,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaimFee {
