@@ -5,6 +5,15 @@ import { resolve } from "node:path";
 import { Keypair, rpc } from "@stellar/stellar-sdk";
 import { basicNodeSigner } from "@stellar/stellar-sdk/contract";
 import { Client } from "bindings";
+import {
+  buildPortfolioTree,
+  verifySectionProof,
+  deriveViewerKeypair,
+  wrapPortfolioKey,
+  unwrapPortfolioKey,
+  type PortfolioSection,
+  type MerkleTree,
+} from "./portfolio-crypto";
 
 const deploymentPath = resolve(
   import.meta.dirname,
@@ -49,3 +58,15 @@ export async function waitForLedger(sequence: number): Promise<void> {
     await new Promise((r) => setTimeout(r, 500));
   }
 }
+
+// Re-exported portfolio crypto helpers so e2e tests can build Merkle roots,
+// verify inclusion proofs, and wrap/unwrap portfolio keys without importing
+// the reference library directly.
+export {
+  buildPortfolioTree,
+  verifySectionProof,
+  deriveViewerKeypair,
+  wrapPortfolioKey,
+  unwrapPortfolioKey,
+};
+export type { PortfolioSection, MerkleTree };

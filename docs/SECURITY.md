@@ -78,6 +78,40 @@ privileged role calls `access_control::require_not_blocked(env, &[...])`, which 
   [ADR 0001](adr/0001-time-bases.md) for the classification and the migration plan for
   pending recoveries and admin changes.
 
+## Threat model: private portfolios
+
+Private portfolios are encrypted off-chain with a symmetric key. The contract never sees the
+plaintext portfolio or the symmetric key; it only stores, per `(owner, viewer)` pair, a
+ciphertext blob (`wrapped_key`) that the owner produced by encrypting the symmetric key to the
+viewer's public key. The on-chain registry is therefore an auditable record of *who was granted
+access*, not a confidentiality boundary by itself.
+
+| Threat | Mitigation |
+|---|---|
+| Contract or indexer operator reads portfolio content | Impossible from on-chain data: only ciphertext blobs are stored, and the symmetric key never leaves the owner's client. |
+| Wrapped key bloats state or is used as a data channel | `grant_access` rejects blobs larger than the fixed bound (128 bytes) with a dedicated error. |
+| Wrapped key leaks through logs or events | Grant and revoke events carry only the owner, viewer and a flag; the wrapped key is never emitted. |
+| One owner spams grants to exhaust storage | The number of grants per owner is capped; exceeding the cap fails with a dedicated error. |
+| Stale grants linger forever | Grants carry a TTL policy and expire unless refreshed; expired grants are treated as absent by `get_grant`. |
+| Revocation is assumed to un-share content | **It does not.** A viewer who already downloaded the ciphertext and unwrapped the key keeps a copy. `revoke_access` only stops future key grants and removes the on-chain record. The real revocation is **key rotation**: the owner generates a new symmetric key, re-encrypts the portfolio, and re-grants to the remaining viewers. |
+| Viewer key compromise | Grants are bound to the viewer's registered public key; a compromised viewer key exposes only the content that viewer was granted. Rotate the portfolio key and revoke the viewer. |
+| Verification of private portfolios | `verify_portfolio` semantics for a private portfolio attest to ownership and grant state only; it must not be read as proof that a viewer is authorized to decrypt. Clients must check `get_grant` before unwrapping. |
+
+## Threat model: oracle-priced claim fees
+
+When claim fees are priced in a reference unit (USD) and paid in an allowlisted token, the
+contract converts the price through a SEP-40 oracle (`lastprice`, `decimals`). Oracle data is
+untrusted input and is validated on every quote:
+
+| Threat | Mitigation |
+|---|---|
+| Stale price (oracle not updated) | `lastprice` timestamps older than `max_staleness_secs` are rejected with a dedicated error; the quote fails rather than using an old price. |
+| Price manipulation / deviation | A quote whose price deviates from the configured reference by more than `max_deviation_bps` is rejected with a dedicated error. |
+| Decimal mismatch | The oracle's `decimals` and the payment token's configured decimals are both applied explicitly when scaling the quote; a mismatch is handled by scaling, never by assuming 7 decimals. |
+| Zero or negative price | A non-positive oracle price is rejected with a dedicated error. |
+| Slippage between quote and payment | Claims take a `max_amount` guard; the transfer fails if the computed amount exceeds it. |
+| Oracle unavailable or misconfigured | With no oracle configured the contract falls back to the fixed-token fee mode, so claims never depend on a live oracle. |
+
 ## Operations
 
 - Deploy keys are Stellar CLI identities stored in `~/.config/stellar`. Never commit them or

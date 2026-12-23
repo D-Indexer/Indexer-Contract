@@ -358,5 +358,101 @@
     "name": "TreasuryNotSet",
     "description": "The treasury address has not been configured.",
     "user_message": "The treasury has not been set up yet."
+  },
+  {
+    "code": 61,
+    "name": "OracleNotConfigured",
+    "description": "No SEP-40 price oracle is configured for the pricing unit.",
+    "user_message": "Token pricing is not available right now."
+  },
+  {
+    "code": 62,
+    "name": "OraclePriceStale",
+    "description": "The oracle price is older than the configured maximum staleness.",
+    "user_message": "The token price is out of date. Please try again later."
+  },
+  {
+    "code": 63,
+    "name": "OraclePriceDeviation",
+    "description": "The oracle price deviates from the reference price by more than the configured maximum.",
+    "user_message": "The token price is not reliable right now. Please try again later."
+  },
+  {
+    "code": 64,
+    "name": "OracleInvalidPrice",
+    "description": "The oracle returned a zero, negative or otherwise unusable price.",
+    "user_message": "The token price is not valid right now."
+  },
+  {
+    "code": 65,
+    "name": "TokenNotAllowed",
+    "description": "The payment token is not on the allowlist.",
+    "user_message": "That payment token is not accepted."
+  },
+  {
+    "code": 66,
+    "name": "SlippageExceeded",
+    "description": "The quoted amount exceeds the caller's maximum amount.",
+    "user_message": "The price moved beyond your maximum amount. Please try again."
+  },
+  {
+    "code": 67,
+    "name": "SelfReferral",
+    "description": "The referrer is the same address as the claimer or would become the Folder owner.",
+    "user_message": "You cannot refer yourself."
+  },
+  {
+    "code": 68,
+    "name": "ReferrerNotActive",
+    "description": "The referrer does not hold an active Folder.",
+    "user_message": "That referrer does not have an active Folder."
+  },
+  {
+    "code": 69,
+    "name": "ReferralCapReached",
+    "description": "The referrer has reached the per-period referral reward cap.",
+    "user_message": "This referrer cannot earn more rewards in this period."
+  },
+  {
+    "code": 70,
+    "name": "InvalidReferralBps",
+    "description": "The referral share in basis points is outside the allowed range.",
+    "user_message": "The referral share is not valid."
+  },
+  {
+    "code": 71,
+    "name": "InvalidMerkleProof",
+    "description": "The Merkle inclusion proof is malformed or exceeds the maximum length.",
+    "user_message": "The portfolio proof is not valid."
+  },
+  {
+    "code": 72,
+    "name": "PortfolioRootNotSet",
+    "description": "No Merkle root has been committed for this portfolio.",
+    "user_message": "This portfolio has no verifiable section root yet."
+  },
+  {
+    "code": 73,
+    "name": "GrantNotFound",
+    "description": "No access grant exists for the given owner and viewer.",
+    "user_message": "No access has been granted to that viewer."
+  },
+  {
+    "code": 74,
+    "name": "GrantLimitReached",
+    "description": "The maximum number of access grants for this owner has been reached.",
+    "user_message": "No more viewers can be granted access."
+  },
+  {
+    "code": 75,
+    "name": "InvalidWrappedKey",
+    "description": "The wrapped key is empty or exceeds the maximum size.",
+    "user_message": "The wrapped key is not valid."
+  },
+  {
+    "code": 76,
+    "name": "PortfolioNotPrivate",
+    "description": "The portfolio is not marked private, so access grants do not apply.",
+    "user_message": "This portfolio is public and does not use access grants."
   }
 ]

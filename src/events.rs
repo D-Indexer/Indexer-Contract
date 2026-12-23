@@ -1009,3 +1009,107 @@ pub fn template_price_set(
     }
     .publish(env);
 }
+
+/// Emitted when a claim fee is split and the referrer's share is accrued.
+#[contractevent(topics = ["ref_paid"], data_format = "vec")]
+pub struct RefPaid {
+    pub referrer: Address,
+    pub owner: Address,
+    pub amount: i128,
+}
+
+/// Emits `ref_paid` with fields `(referrer, owner, amount)`.
+pub fn ref_paid(env: &Env, referrer: &Address, owner: &Address, amount: i128) {
+    RefPaid {
+        referrer: referrer.clone(),
+        owner: owner.clone(),
+        amount,
+    }
+    .publish(env);
+}
+
+/// Emitted when an owner grants a viewer access to a private portfolio.
+/// Deliberately omits the wrapped key so key material never appears on-chain
+/// in event logs; see `docs/EVENTS.md`.
+#[contractevent(topics = ["grant"], data_format = "vec")]
+pub struct AccessGranted {
+    pub owner: Address,
+    pub viewer: Address,
+    pub expires_at: u64,
+}
+
+/// Emits `grant` with fields `(owner, viewer, expires_at)`.
+pub fn access_granted(env: &Env, owner: &Address, viewer: &Address, expires_at: u64) {
+    AccessGranted {
+        owner: owner.clone(),
+        viewer: viewer.clone(),
+        expires_at,
+    }
+    .publish(env);
+}
+
+/// Emitted when an owner revokes a viewer's access grant.
+#[contractevent(topics = ["revoke"], data_format = "vec")]
+pub struct AccessRevoked {
+    pub owner: Address,
+    pub viewer: Address,
+}
+
+/// Emits `revoke` with fields `(owner, viewer)`.
+pub fn access_revoked(env: &Env, owner: &Address, viewer: &Address) {
+    AccessRevoked {
+        owner: owner.clone(),
+        viewer: viewer.clone(),
+    }
+    .publish(env);
+}
+
+/// Emitted when an owner commits a Merkle root over their portfolio sections.
+#[contractevent(topics = ["port_root"], data_format = "vec")]
+pub struct PortfolioRootSet {
+    pub owner: Address,
+    pub root: BytesN<32>,
+}
+
+/// Emits `port_root` with fields `(owner, root)`.
+pub fn portfolio_root_set(env: &Env, owner: &Address, root: &BytesN<32>) {
+    PortfolioRootSet {
+        owner: owner.clone(),
+        root: root.clone(),
+    }
+    .publish(env);
+}
+
+/// Emitted when the admin changes the claim fee pricing unit (oracle config).
+#[contractevent(topics = ["price_unit"], data_format = "vec")]
+pub struct PricingUnitSet {
+    pub admin: Address,
+    pub unit: crate::types::PricingUnit,
+}
+
+/// Emits `price_unit` with fields `(admin, unit)`.
+pub fn pricing_unit_set(env: &Env, admin: &Address, unit: &crate::types::PricingUnit) {
+    PricingUnitSet {
+        admin: admin.clone(),
+        unit: unit.clone(),
+    }
+    .publish(env);
+}
+
+/// Emitted when the admin adds or updates an allowlisted payment token.
+#[contractevent(topics = ["pay_token"], data_format = "vec")]
+pub struct PaymentTokenSet {
+    pub admin: Address,
+    pub token: Address,
+    pub decimals: u32,
+}
+
+/// Emits `pay_token` with fields `(admin, token, decimals)`.
+pub fn payment_token_set(env: &Env, admin: &Address, token: &Address, decimals: u32) {
+    PaymentTokenSet {
+        admin: admin.clone(),
+        token: token.clone(),
+        decimals,
+    }
+    .publish(env);
+}
