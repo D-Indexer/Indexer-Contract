@@ -333,6 +333,135 @@
           "type": "u32"
         }
       ]
+    },
+    {
+      "topic": "batch_mod",
+      "struct": "BatchModeration",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "Address"
+        },
+        {
+          "name": "kind",
+          "type": "Symbol"
+        },
+        {
+          "name": "count",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "topic": "addr_blk",
+      "struct": "AddressBlocked",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "Address"
+        },
+        {
+          "name": "address",
+          "type": "Address"
+        },
+        {
+          "name": "reason",
+          "type": "String"
+        }
+      ]
+    },
+    {
+      "topic": "port_flg",
+      "struct": "PortfolioFlagged",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "Address"
+        },
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "reason",
+          "type": "String"
+        }
+      ]
+    },
+    {
+      "topic": "conn_req",
+      "struct": "ConnectionRequested",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "from",
+          "type": "Address"
+        },
+        {
+          "name": "to",
+          "type": "Address"
+        },
+        {
+          "name": "kind",
+          "type": "Symbol"
+        }
+      ]
+    },
+    {
+      "topic": "conn_acc",
+      "struct": "ConnectionAccepted",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "from",
+          "type": "Address"
+        },
+        {
+          "name": "to",
+          "type": "Address"
+        },
+        {
+          "name": "kind",
+          "type": "Symbol"
+        }
+      ]
+    },
+    {
+      "topic": "conn_rm",
+      "struct": "ConnectionRemoved",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "by",
+          "type": "Address"
+        },
+        {
+          "name": "other",
+          "type": "Address"
+        }
+      ]
+    },
+    {
+      "topic": "feat_pause",
+      "struct": "FeaturePaused",
+      "data_format": "vec",
+      "fields": [
+        {
+          "name": "admin",
+          "type": "Address"
+        },
+        {
+          "name": "features",
+          "type": "u32"
+        },
+        {
+          "name": "paused",
+          "type": "bool"
+        }
+      ]
     }
   ]
 }

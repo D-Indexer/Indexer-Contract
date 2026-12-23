@@ -172,6 +172,38 @@ pub const MAX_CID_HISTORY: u32 = 10;
 /// of the persistent log returned by the admin log query. Unit: count.
 pub const ADMIN_LOG_SIZE: u32 = 50;
 
+/// Reserved record key used to claim an external domain link (#357). The
+/// value must be a canonical domain (lowercase, IDNA-normalised, no path);
+/// see `docs/LINKED_DOMAINS.md` for the two-sided proof format.
+pub const LINK_DOMAIN_RECORD_KEY: &str = "link.domain";
+
+/// Maximum number of items accepted by a single moderation batch call
+/// (`block_addresses`, `revoke_folders`, `flag_portfolios`, #358). Derived
+/// from measured CPU, read and write limits so the largest batch stays
+/// within the network resource budget. Unit: count.
+pub const MAX_MODERATION_BATCH: u32 = 25;
+
+/// Maximum number of mutual connections a single Folder owner may hold
+/// (#359). Tracked as a counter so the cap is enforced in O(1). Unit: count.
+pub const MAX_CONNECTIONS_PER_OWNER: u32 = 500;
+
+/// Number of ledgers a pending connection request stays valid before it
+/// expires and can no longer be accepted (~7 days). Unit: ledgers.
+pub const CONNECTION_REQUEST_EXPIRY_LEDGERS: u32 = 7 * DAY_IN_LEDGERS;
+
+/// Bitflag values for the per-feature circuit breakers (#360). Stored as a
+/// single `u32` bitmask in instance storage; each bit pauses one feature.
+/// Exit paths (reads, `cancel_recovery`, `claim_royalties`, `extend_*_ttl`)
+/// are never mapped to a bit and therefore can never be paused.
+pub const FEATURE_CLAIMS: u32 = 1 << 0;
+pub const FEATURE_MINTS: u32 = 1 << 1;
+pub const FEATURE_UPDATES: u32 = 1 << 2;
+pub const FEATURE_ECONOMICS: u32 = 1 << 3;
+/// Mask of all defined feature bits. Unknown bits are rejected by
+/// `set_paused`.
+pub const FEATURE_ALL: u32 = FEATURE_CLAIMS | FEATURE_MINTS | FEATURE_UPDATES | FEATURE_ECONOMICS;
+=======
+
 // Compile-time invariants between the protocol constants. These encode the
 // security relationships documented above so a future edit cannot silently
 // weaken the protocol.
@@ -182,6 +214,11 @@ const _: () = assert!(MAX_GUARDIANS > 0);
 const _: () = assert!(MAX_CID_HISTORY > 0);
 const _: () = assert!(ADMIN_LOG_SIZE > 0);
 const _: () = assert!(MAX_RECORDS > 0);
+const _: () = assert!(MAX_MODERATION_BATCH > 0);
+const _: () = assert!(MAX_MODERATION_BATCH <= MAX_RECORDS);
+const _: () = assert!(MAX_CONNECTIONS_PER_OWNER > 0);
+const _: () = assert!(CONNECTION_REQUEST_EXPIRY_LEDGERS > 0);
+const _: () = assert!(FEATURE_ALL == 0b1111);
 const _: () = assert!(MAX_REVOKE_REASON > 0);
 const _: () = assert!(MAX_UPDATE_INTERVAL_LEDGERS > 0);
 const _: () = assert!(SECONDS_PER_DAY == 86_400);

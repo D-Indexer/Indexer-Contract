@@ -3,8 +3,8 @@
 //! that copy contract `String`s into a buffer and call these functions.
 
 use crate::constants::{
-    CIDV0_LEN, FOLDER_SUFFIX, MAX_FOLDER_NAME_LEN, MAX_IPFS_CID_LEN, MAX_METADATA_URI_LEN,
-    METADATA_URI_SCHEME, MIN_FOLDER_LABEL_LEN, MIN_IPFS_CID_LEN,
+    CIDV0_LEN, FOLDER_SUFFIX, MAX_DOMAIN_LEN, MAX_FOLDER_NAME_LEN, MAX_IPFS_CID_LEN,
+    MAX_METADATA_URI_LEN, METADATA_URI_SCHEME, MIN_FOLDER_LABEL_LEN, MIN_IPFS_CID_LEN,
 };
 
 pub fn is_label_byte(byte: u8) -> bool {
@@ -71,6 +71,50 @@ pub fn is_valid_metadata_uri(bytes: &[u8]) -> bool {
     is_valid_cid(cid) && path.iter().all(|&b| is_path_byte(b))
 }
 
+/// A single DNS label: 1–63 bytes of `[a-z0-9-]`, not starting or ending with
+/// a hyphen, and not an IDNA/punycode label (`xn--`).
+fn is_valid_domain_label(label: &[u8]) -> bool {
+    let len = label.len();
+    if len == 0 || len > 63 {
+        return false;
+    }
+    if label.starts_with(b"xn--") {
+        return false;
+    }
+    label.iter().all(|&b| is_label_byte(b))
+        && label.first() != Some(&b'-')
+        && label.last() != Some(&b'-')
+}
+
+/// Canonical domain name: lowercase ASCII labels separated by `.`, at least
+/// two labels, no scheme, path, port, query, fragment or trailing dot, no
+/// `xn--` (punycode) labels, and at most `MAX_DOMAIN_LEN` bytes in total.
+/// Callers are expected to pass IDNA-normalised (punycode-free) input.
+pub fn is_valid_domain(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > MAX_DOMAIN_LEN as usize {
+        return false;
+    }
+    let mut labels = 0usize;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'.' {
+            if !is_valid_domain_label(&bytes[start..i]) {
+                return false;
+            }
+            labels += 1;
+            start = i + 1;
+        }
+        i += 1;
+    }
+    // A trailing dot leaves an empty final label, which is rejected here.
+    if !is_valid_domain_label(&bytes[start..]) {
+        return false;
+    }
+    labels += 1;
+    labels >= 2
+}
+
 #[cfg(kani)]
 mod proofs {
     use super::*;
@@ -82,6 +126,8 @@ mod proofs {
     const CID_BOUND: usize = 48;
     /// Metadata URI inputs are bounded to 24 bytes (panic-freedom only).
     const URI_BOUND: usize = 24;
+    /// Domain inputs are bounded to 16 bytes (covers several short labels).
+    const DOMAIN_BOUND: usize = 16;
 
     fn any_slice<const N: usize>(buf: &[u8; N]) -> &[u8] {
         let len: usize = kani::any();
@@ -146,6 +192,47 @@ mod proofs {
         let uri = any_slice(&buf);
         if is_valid_metadata_uri(uri) {
             assert!(uri.starts_with(METADATA_URI_SCHEME));
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn domain_never_panics_and_matches_grammar() {
+        let buf: [u8; DOMAIN_BOUND] = kani::any();
+        let domain = any_slice(&buf);
+        if is_valid_domain(domain) {
+            let n = domain.len();
+            assert!(n > 0 && n <= MAX_DOMAIN_LEN as usize);
+            // No trailing dot, so the last byte is never a separator.
+            assert!(domain[n - 1] != b'.');
+            let mut labels = 0usize;
+            let mut start = 0usize;
+            let mut i = 0usize;
+            while i < n {
+                if domain[i] == b'.' {
+                    let label = &domain[start..i];
+                    assert!(label.len() > 0 && label.len() <= 63);
+                    assert!(!label.starts_with(b"xn--"));
+                    let mut j = 0;
+                    while j < label.len() {
+                        let b = label[j];
+                        assert!(b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                        j += 1;
+                    }
+                    assert!(label[0] != b'-');
+                    assert!(label[label.len() - 1] != b'-');
+                    labels += 1;
+                    start = i + 1;
+                }
+                i += 1;
+            }
+            let last = &domain[start..];
+            assert!(last.len() > 0 && last.len() <= 63);
+            assert!(!last.starts_with(b"xn--"));
+            assert!(last[0] != b'-');
+            assert!(last[last.len() - 1] != b'-');
+            labels += 1;
+            assert!(labels >= 2);
         }
     }
 }

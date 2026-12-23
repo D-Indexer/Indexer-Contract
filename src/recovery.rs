@@ -148,9 +148,21 @@ pub fn execute_recovery(env: &Env, owner: &Address) -> Result<Address, ContractE
     require_not_blocked(env, &[&recovery.new_owner])?;
 
     storage::rekey_identity(env, &folder_name, owner, &recovery.new_owner);
+    // Connections are bound to the Folder owner, so they follow the recovery
+    // to the new owner (issue #359).
+    storage::migrate_connections(env, owner, &recovery.new_owner);
     events::recovery_executed(env, owner, &recovery.new_owner, &folder_name);
     Ok(recovery.new_owner)
 }
+
+/// Removes every connection and pending connection request owned by `owner`.
+///
+/// Called when a Folder is revoked: the graph edges must not outlive the
+/// identity that confirmed them (issue #359).
+pub fn clear_connections_on_revoke(env: &Env, owner: &Address) {
+    storage::remove_connections_for_owner(env, owner);
+}
+=======
 
 /// Wall-clock instant at which a recovery becomes executable.
 ///
@@ -192,5 +204,77 @@ fn override_threshold(threshold: u32, guardian_count: u32) -> u32 {
         supermajority
     } else {
         threshold
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ConnectionKind;
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::{Env, Symbol};
+
+    fn setup(env: &Env, owner: &Address, guardians: &[Address]) -> Vec<Address> {
+        let mut set = Vec::new(env);
+        for g in guardians {
+            set.push_back(g.clone());
+        }
+        storage::set_guardians(
+            env,
+            owner,
+            &GuardianConfig {
+                guardians: set.clone(),
+                threshold: 1,
+            },
+        );
+        set
+    }
+
+    #[test]
+    fn recovery_migrates_connections_to_new_owner() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let owner = Address::generate(&env);
+        let guardian = Address::generate(&env);
+        let peer = Address::generate(&env);
+        let new_owner = Address::generate(&env);
+
+        storage::set_owner_folder(&env, &owner, &Symbol::new(&env, "alice"));
+        setup(&env, &owner, &[guardian.clone()]);
+
+        let kind = ConnectionKind::WorkedWith;
+        storage::put_connection(&env, &owner, &peer, &kind);
+        storage::put_pending_connection(&env, &peer, &owner, &kind);
+
+        initiate_recovery(&env, &guardian, &owner, &new_owner).unwrap();
+        env.ledger()
+            .set_timestamp(env.ledger().timestamp() + RECOVERY_DELAY_SECONDS.raw() + 1);
+        execute_recovery(&env, &owner).unwrap();
+
+        assert!(!storage::is_connected(&env, &owner, &peer));
+        assert!(storage::is_connected(&env, &new_owner, &peer));
+        assert_eq!(storage::connection_count(&env, &owner), 0);
+        assert_eq!(storage::connection_count(&env, &new_owner), 1);
+        // Pending requests addressed to the old owner follow the recovery too.
+        assert!(storage::get_pending_connection(&env, &peer, &new_owner).is_some());
+        assert!(storage::get_pending_connection(&env, &peer, &owner).is_none());
+    }
+
+    #[test]
+    fn revoke_clears_connections_and_pending_requests() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let owner = Address::generate(&env);
+        let peer = Address::generate(&env);
+
+        let kind = ConnectionKind::WorkedWith;
+        storage::put_connection(&env, &owner, &peer, &kind);
+        storage::put_pending_connection(&env, &owner, &peer, &kind);
+
+        clear_connections_on_revoke(&env, &owner);
+
+        assert!(!storage::is_connected(&env, &owner, &peer));
+        assert_eq!(storage::connection_count(&env, &owner), 0);
+        assert!(storage::get_pending_connection(&env, &owner, &peer).is_none());
     }
 }
