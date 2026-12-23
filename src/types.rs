@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, BytesN, String, Vec};
+use soroban_sdk::{contracttype, Address, BytesN, String, Symbol, Vec};
 
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +24,23 @@ pub struct Template {
     pub template_id: u32,
     pub metadata_uri: String,
     pub creator: Address,
+}
+
+/// Queryable on-chain attributes for a template, stored under a separate key
+/// (`DataKey::TemplateMeta`) so that the `Template` layout is unchanged.
+///
+/// - `category`: single category symbol used by the per-category index.
+/// - `tags`: up to 5 tag symbols.
+/// - `min_schema` / `max_schema`: inclusive range of portfolio schema versions
+///   the template supports. Minting and switching against a portfolio whose
+///   declared schema version falls outside this range is rejected.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateMeta {
+    pub category: Symbol,
+    pub tags: Vec<Symbol>,
+    pub min_schema: u32,
+    pub max_schema: u32,
 }
 
 /// Fee charged on `claim_folder`, paid in a Stellar Asset Contract token.
@@ -133,6 +150,10 @@ pub struct AdminChange {
     /// Wall-clock timestamp (seconds) at which the change becomes executable.
     /// Zero for legacy entries, which are interpreted through `eta_ledger`.
     pub eta_ts: u64,
+    /// Admins that have approved this change. The proposer's queueing counts
+    /// as the first approval. Approvals from admins who have since been
+    /// removed are discounted when the quorum is evaluated.
+    pub approvals: Vec<Address>,
 }
 
 /// Moderation state of an owner's portfolio.
@@ -211,6 +232,31 @@ pub struct Limits {
     pub admin_log_size: u32,
 }
 
+/// Phase of the state-import lifecycle used when migrating to a new contract
+/// ID. Import is only accepted during `Importing`; `finish_import` moves the
+/// contract to `Finished`, after which import is permanently disabled.
+#[contracttype]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportPhase {
+    /// No import has been started; the contract behaves normally.
+    None,
+    /// Admin-only `import_batch` calls are accepted.
+    Importing,
+    /// Import has been finalised and is permanently disabled.
+    Finished,
+}
+
+/// One record written by `import_batch` during the `Importing` phase.
+///
+/// `key` is the canonical ledger key (as produced by `tools/ledger-keys`) and
+/// `value` is the serialised entry payload from the snapshot.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRecord {
+    pub key: String,
+    pub value: String,
+}
+
 #[contracttype]
 pub enum DataKey {
     AdminList,
@@ -230,6 +276,10 @@ pub enum DataKey {
     OwnerFolder(Address),
     // template_registry: template_id -> Template
     Template(u32),
+    // template_registry: template_id -> TemplateMeta (category, tags, schema range)
+    TemplateMeta(u32),
+    // template_registry: category -> bounded list of template IDs in that category
+    CategoryIndex(Symbol),
     // Legacy template ID list, migrated lazily to TemplateCount/TemplatePage.
     TemplateList,
     // user template selection: owner -> template_id
@@ -255,6 +305,8 @@ pub enum DataKey {
     // admin timelock
     PendingAdminChanges,
     NextAdminChangeId,
+    // admin quorum: minimum approvals required to execute a queued change
+    AdminQuorum,
     // address blocklist
     BlockedAddress(Address),
     // portfolio moderation: owner -> PortfolioStatus
@@ -320,6 +372,12 @@ pub enum DataKey {
     FolderRecord(String),
     // per-folder payment address: folder_name -> payment address
     FolderPayment(String),
+    // state import: current import phase
+    ImportPhase,
+    // state import: Merkle root of the imported snapshot
+    ImportRoot,
+    // state import: number of records imported so far
+    ImportCount,
 }
 
 /// Classification of a [`DataKey`] for the per-owner / per-name key registries.
@@ -372,6 +430,8 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::Config
         | DataKey::FolderOwnerHash(_)
         | DataKey::Template(_)
+        | DataKey::TemplateMeta(_)
+        | DataKey::CategoryIndex(_)
         | DataKey::TemplateList
         | DataKey::NextTokenId
         | DataKey::TokenOwner(_)
@@ -382,6 +442,7 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::FolderLease(_)
         | DataKey::PendingAdminChanges
         | DataKey::NextAdminChangeId
+        | DataKey::AdminQuorum
         | DataKey::TemplateSubmission(_)
         | DataKey::PendingTemplateSubmissions
         | DataKey::NextTemplateSubmissionId
@@ -401,7 +462,10 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::TemplateHash(_)
         | DataKey::AdminLog(_)
         | DataKey::AdminLogHead
-        | DataKey::StorageVersion => KeyScope::Global,
+        | DataKey::StorageVersion
+        | DataKey::ImportPhase
+        | DataKey::ImportRoot
+        | DataKey::ImportCount => KeyScope::Global,
     }
 }
 

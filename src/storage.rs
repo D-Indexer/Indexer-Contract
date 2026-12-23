@@ -12,7 +12,7 @@ use crate::types::{
 };
 use crate::types::{
     AdminLogEntry, AdminSubject, CidEntry, Guardians, PaymentAddress, Recovery, Revocation,
-    TemplateHash, TemplatePrice, Treasury,
+    TemplateHash, TemplateMeta, TemplatePrice, Treasury,
 };
 
 // ── Initialization ────────────────────────────────────────────────────────────
@@ -1407,6 +1407,11 @@ pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
         DataKey::Treasury => OwnerKeyKind::NotOwnerKeyed,
         DataKey::TemplatePrice(_) => OwnerKeyKind::NotOwnerKeyed,
         DataKey::TemplateHash(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateMeta(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::CategoryIndex(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::AdminQuorum => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::ImportPhase => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::ImportRoot => OwnerKeyKind::NotOwnerKeyed,
         DataKey::StorageVersion => OwnerKeyKind::NotOwnerKeyed,
         DataKey::ExtraSlots(_) => OwnerKeyKind::NotOwnerKeyed,
     }
@@ -1560,6 +1565,11 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::Treasury => NameKeyKind::NotNameKeyed,
         DataKey::TemplatePrice(_) => NameKeyKind::NotNameKeyed,
         DataKey::TemplateHash(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateMeta(_) => NameKeyKind::NotNameKeyed,
+        DataKey::CategoryIndex(_) => NameKeyKind::NotNameKeyed,
+        DataKey::AdminQuorum => NameKeyKind::NotNameKeyed,
+        DataKey::ImportPhase => NameKeyKind::NotNameKeyed,
+        DataKey::ImportRoot => NameKeyKind::NotNameKeyed,
         DataKey::StorageVersion => NameKeyKind::NotNameKeyed,
         DataKey::ExtraSlots(_) => NameKeyKind::NotNameKeyed,
     }
@@ -1631,6 +1641,110 @@ pub fn set_template_hash(env: &Env, template_id: u32, hash: &TemplateHash) {
     let key = DataKey::TemplateHash(template_id);
     env.storage().persistent().set(&key, hash);
     extend_persistent(env, &key);
+}
+
+// ── Template metadata and per-category index ──────────────────────────────────
+
+/// Template metadata lives under its own key so the `Template` layout is
+/// unchanged. Read-only getter: does not extend the TTL.
+pub fn get_template_meta(env: &Env, template_id: u32) -> Option<TemplateMeta> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::TemplateMeta(template_id))
+}
+
+/// Stores the metadata for `template_id` and bumps its TTL.
+pub fn set_template_meta(env: &Env, template_id: u32, meta: &TemplateMeta) {
+    let key = DataKey::TemplateMeta(template_id);
+    env.storage().persistent().set(&key, meta);
+    extend_persistent(env, &key);
+}
+
+/// Per-category index of template IDs, in registration order. Read-only
+/// getter: does not extend the TTL.
+///
+/// Bounds: each index holds at most `MAX_TEMPLATES` entries (the registry
+/// itself is capped at `MAX_TEMPLATES`), so the index can never grow past the
+/// template count. `append_category_index` refuses to push beyond that cap.
+pub fn get_category_index(env: &Env, category: &Symbol) -> Vec<u32> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::CategoryIndex(category.clone()))
+        .unwrap_or(Vec::new(env))
+}
+
+/// Appends `template_id` to the index for `category` if it is not already
+/// present. Returns `true` when the index was modified. The index is capped at
+/// `MAX_TEMPLATES` entries; a push beyond the cap is ignored.
+pub fn append_category_index(env: &Env, category: &Symbol, template_id: u32) -> bool {
+    let key = DataKey::CategoryIndex(category.clone());
+    let mut index: Vec<u32> = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(Vec::new(env));
+    if index.contains(template_id) || index.len() >= MAX_TEMPLATES {
+        return false;
+    }
+    index.push_back(template_id);
+    env.storage().persistent().set(&key, &index);
+    extend_persistent(env, &key);
+    true
+}
+
+/// Paginated read of the per-category index: returns up to `limit` template
+/// IDs starting at offset `start`. Out-of-range offsets yield an empty vector.
+pub fn list_category_index(env: &Env, category: &Symbol, start: u32, limit: u32) -> Vec<u32> {
+    let index = get_category_index(env, category);
+    let mut out = Vec::new(env);
+    let mut i = start;
+    while i < index.len() && out.len() < limit {
+        out.push_back(index.get(i).unwrap());
+        i += 1;
+    }
+    out
+}
+
+// ── Admin quorum ──────────────────────────────────────────────────────────────
+
+/// Required number of approvals for a queued admin change. Defaults to `1`
+/// for compatibility with deployments that predate the quorum feature.
+pub fn get_admin_quorum(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::AdminQuorum)
+        .unwrap_or(1)
+}
+
+/// Stores the required approval count for queued admin changes.
+pub fn set_admin_quorum(env: &Env, quorum: u32) {
+    env.storage().instance().set(&DataKey::AdminQuorum, &quorum);
+}
+
+// ── Import phase and snapshot root ────────────────────────────────────────────
+
+/// Current import phase. Defaults to `Closed` so a fresh deployment that never
+/// opened an import window cannot accept imported records.
+pub fn get_import_phase(env: &Env) -> crate::types::ImportPhase {
+    env.storage()
+        .instance()
+        .get(&DataKey::ImportPhase)
+        .unwrap_or(crate::types::ImportPhase::Closed)
+}
+
+/// Stores the current import phase.
+pub fn set_import_phase(env: &Env, phase: crate::types::ImportPhase) {
+    env.storage().instance().set(&DataKey::ImportPhase, &phase);
+}
+
+/// Merkle root of the snapshot being imported, if one has been recorded.
+pub fn get_import_root(env: &Env) -> Option<soroban_sdk::BytesN<32>> {
+    env.storage().instance().get(&DataKey::ImportRoot)
+}
+
+/// Records the snapshot root for the current import.
+pub fn set_import_root(env: &Env, root: &soroban_sdk::BytesN<32>) {
+    env.storage().instance().set(&DataKey::ImportRoot, root);
 }
 
 // ── Storage version ───────────────────────────────────────────────────────────

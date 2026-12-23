@@ -32,6 +32,10 @@ pub enum Entry {
     AdminLogHead,
     StorageVersion,
     ExtraSlots(std::string::String),
+    TemplateMeta(u32),
+    CategoryIndex,
+    ImportState,
+    ImportSnapshotRoot,
 }
 
 pub const USAGE: &str = "usage: ledger-keys <contract-id> <entry> [arg]
@@ -58,7 +62,11 @@ entries:
   admin-log                AdminLog
   admin-log-head           AdminLogHead
   storage-version          StorageVersion
-  extra-slots <address>    ExtraSlots(address)";
+  extra-slots <address>    ExtraSlots(address)
+  template-meta <id>       TemplateMeta(id)
+  category-index           CategoryIndex
+  import-state             ImportState
+  import-snapshot-root     ImportSnapshotRoot";
 
 impl Entry {
     pub fn parse(kind: &str, arg: Option<&str>) -> Result<Entry, std::string::String> {
@@ -94,6 +102,10 @@ impl Entry {
             "admin-log-head" => Entry::AdminLogHead,
             "storage-version" => Entry::StorageVersion,
             "extra-slots" => Entry::ExtraSlots(text()?),
+            "template-meta" => Entry::TemplateMeta(id()?),
+            "category-index" => Entry::CategoryIndex,
+            "import-state" => Entry::ImportState,
+            "import-snapshot-root" => Entry::ImportSnapshotRoot,
             _ => return Err(format!("unknown entry `{kind}`")),
         })
     }
@@ -123,6 +135,10 @@ impl Entry {
             Entry::AdminLogHead => DataKey::AdminLogHead,
             Entry::StorageVersion => DataKey::StorageVersion,
             Entry::ExtraSlots(a) => DataKey::ExtraSlots(addr(a)),
+            Entry::TemplateMeta(id) => DataKey::TemplateMeta(*id),
+            Entry::CategoryIndex => DataKey::CategoryIndex,
+            Entry::ImportState => DataKey::ImportState,
+            Entry::ImportSnapshotRoot => DataKey::ImportSnapshotRoot,
         })
     }
 }

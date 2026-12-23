@@ -39,9 +39,9 @@ use crate::constants;
 use crate::errors::ContractError;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{
-    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
-    PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest,
-    Revocation, Template, TemplatePrice, TextRecord,
+    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, ImportRecord,
+    LeaseConfig, Limits, PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery,
+    RecoveryRequest, Revocation, Template, TemplateMeta, TemplatePrice, TextRecord,
 };
 
 #[contract]
@@ -118,8 +118,22 @@ impl FolderContract {
         access_control::queue_admin_change(&env, &admin, op, &target)
     }
 
-    /// Executes a queued admin change once its ETA ledger has passed. This is
-    /// the only path that mutates the admin set or the contract code.
+    /// Records an admin's approval of a queued admin change. The proposer's
+    /// queueing counts as the first approval; approvals from admins who have
+    /// since been removed no longer count. Emits `adm_ap [admin, op_id,
+    /// approvals]`.
+    pub fn approve_admin_change(
+        env: Env,
+        admin: Address,
+        op_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::approve_admin_change(&env, &admin, op_id)
+    }
+
+    /// Executes a queued admin change once its ETA ledger has passed and at
+    /// least `admin_quorum` current admins have approved it. This is the only
+    /// path that mutates the admin set or the contract code.
     pub fn execute_admin_change(env: Env, admin: Address, op_id: u32) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::execute_admin_change(&env, &admin, op_id)
@@ -751,6 +765,35 @@ impl FolderContract {
         template_registry::get_template(&env, template_id)
     }
 
+    /// Sets the queryable metadata (`category`, `tags`, schema range) for
+    /// `template_id`. Admin or the template's designer only. Emits
+    /// `tpl_meta`.
+    pub fn set_template_meta(
+        env: Env,
+        caller: Address,
+        template_id: u32,
+        meta: TemplateMeta,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        template_registry::set_template_meta(&env, &caller, template_id, &meta)
+    }
+
+    /// Returns the metadata stored for `template_id`, if any.
+    pub fn get_template_meta(env: Env, template_id: u32) -> Option<TemplateMeta> {
+        template_registry::get_template_meta(&env, template_id)
+    }
+
+    /// Lists template IDs registered under `category`, paginated by `start`
+    /// and `limit` (bounded by the per-category index cap).
+    pub fn list_templates_by_category(
+        env: Env,
+        category: soroban_sdk::Symbol,
+        start: u32,
+        limit: u32,
+    ) -> Vec<u32> {
+        template_registry::list_templates_by_category(&env, &category, start, limit)
+    }
+
     pub fn get_template_hash(env: Env, template_id: u32) -> Option<BytesN<32>> {
         storage::get_template_hash(&env, template_id)
     }
@@ -910,6 +953,28 @@ impl FolderContract {
     /// through `get_portfolio_status`); `Hidden` ones do not.
     pub fn verify_portfolio(env: Env, owner: Address) -> Result<bool, ContractError> {
         nft_mint::verify_portfolio(&env, &owner)
+    }
+
+    // ── Import ────────────────────────────────────────────────────────────────
+
+    /// Admin-only bulk import of state records into a fresh deployment. Only
+    /// callable during the `Importing` phase; writes records without fees and
+    /// emits only `imported`. Records the snapshot root for later
+    /// verification.
+    pub fn import_batch(
+        env: Env,
+        admin: Address,
+        records: Vec<ImportRecord>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        storage::import_batch(&env, &admin, &records)
+    }
+
+    /// Admin-only: ends the `Importing` phase and permanently disables
+    /// `import_batch`. Emits `import_done`.
+    pub fn finish_import(env: Env, admin: Address) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        storage::finish_import(&env, &admin)
     }
 
     // ── Config ────────────────────────────────────────────────────────────────

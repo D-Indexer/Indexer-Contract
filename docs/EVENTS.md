@@ -30,6 +30,7 @@ Compatibility rules:
 | `adm_add` | `AdminAdded` | `admin: Address` (caller), `new_admin: Address` | `execute_admin_change` (`Add`) |
 | `adm_rm` | `AdminRemoved` | `admin: Address` (caller), `target: Address` | `execute_admin_change` (`Remove`) |
 | `adm_q` | `AdminChangeQueued` | `admin: Address`, `op_id: u32`, `target: Address`, `eta_ledger: u32`, `wasm_hash: BytesN<32>` (queued upgrades only) | `queue_admin_change` |
+| `adm_ap` | `AdminChangeApproved` | `admin: Address`, `op_id: u32`, `approvals: u32` | `approve_admin_change` |
 | `adm_ex` | `AdminChangeExecuted` | `admin: Address`, `op_id: u32`, `target: Address` | `execute_admin_change` |
 | `adm_cx` | `AdminChangeCancelled` | `admin: Address`, `op_id: u32`, `target: Address` | `cancel_admin_change` |
 | `upgraded` | `ContractUpgraded` | `admin: Address`, `old_version: u32`, `new_wasm_hash: BytesN<32>` | `execute_admin_change` (`Upgrade`) |
@@ -43,6 +44,7 @@ Compatibility rules:
 | `rec_exec` | `RecoveryExecuted` | `owner: Address`, `new_owner: Address` | `execute_recovery` |
 | `tmpl_reg` | `TemplateRegistered` | `template_id: u32`, `metadata_uri: String`, `creator: Address` | `register_template`, `register_template_with_hash` |
 | `tmpl_hash` | `TemplateHashRegistered` | `template_id: u32`, `content_sha256: BytesN<32>` | `register_template_with_hash` |
+| `tmpl_meta` | `TemplateMetaSet` | `template_id: u32`, `category: Symbol`, `tags: Vec<Symbol>`, `min_schema: u32`, `max_schema: u32` | `set_template_meta`, `approve_submission` |
 | `tmpl_set` | `TemplateAssigned` | `owner: Address`, `template_id: u32` | `apply_set_user_template` (via `set_user_template`) |
 | `tmpl_price` | `TemplatePriceSet` | `admin: Address`, `template_id: u32`, `price: i128`, `token: Address` | `set_template_price` |
 | `port_mint` | `PortfolioMinted` | `owner: Address`, `template_id: u32`, `ipfs_cid: String` | `mint_portfolio`, `claim_and_mint` |
@@ -68,6 +70,7 @@ Compatibility rules:
 | `rec_cxl_ref` | `RecoveryCancelRefused` | `owner: Address`, `new_owner: Address`, `approvals: u32`, `override_threshold: u32` | `cancel_recovery` |
 | `migrated` | `Migrated` | `admin: Address`, `from_version: u32`, `to_version: u32` | `migrate` |
 | `tok_backfill` | `TokenIdBackfilled` | `admin: Address`, `owner: Address`, `token_id: u32` | `backfill_token_id` |
+| `imported` | `ImportBatchImported` | `admin: Address`, `count: u32`, `snapshot_root: BytesN<32>` | `import_batch` |
 
 ### Fee mode on `fee_set` (#324)
 
@@ -114,6 +117,56 @@ set changes (`UPGRADE_TIMELOCK_LEDGERS`, 3 days).
 - `upgraded` is now emitted by `execute_admin_change` (not by a direct `upgrade` call) and
   carries `old_version` as an appended second field, followed by `new_wasm_hash`. Decoders that
   read only `admin` keep working; read `old_version` to detect the version transition.
+
+### Template metadata, categories and schema compatibility (#353)
+
+`TemplateMeta { category: Symbol, tags: Vec<Symbol>, min_schema: u32, max_schema: u32 }` is stored
+under a separate key (`TemplateMeta(template_id)`), so the `Template` record layout is unchanged.
+`tags` holds at most 5 symbols; `min_schema <= max_schema` is enforced on write.
+
+- **New:** `tmpl_meta` is emitted whenever the metadata record is written or replaced, by
+  `set_template_meta` (admin) and by `approve_submission` (designer approval flow). Data is
+  `template_id`, `category`, `tags`, `min_schema`, `max_schema` in that order. Indexers should
+  cache `template_id → category, tags, min_schema, max_schema` and can serve
+  `list_templates_by_category(category, start, limit)` from the on-chain per-category index
+  without fetching IPFS metadata.
+- **Semantics:** `mint_portfolio` and `set_user_template` reject a template whose
+  `min_schema..=max_schema` range does not contain the portfolio's declared schema version, with
+  `TemplateSchemaIncompatible`. A rejected mint or switch emits no `port_mint` / `tmpl_set`.
+- **Index bounds:** the per-category index is bounded by `MAX_TEMPLATES_PER_CATEGORY` (256, the
+  same cap as the template count). `list_templates_by_category` returns at most `limit` entries
+  starting at `start`; `start` beyond the end returns an empty vec. The index is append-only and
+  never reorders existing entries, so pagination cursors stay valid across new registrations.
+
+### Admin quorum approvals (#354)
+
+`admin_quorum` (default `1`) is the number of distinct current admins that must approve a queued
+admin change before `execute_admin_change` succeeds. The proposer's queueing counts as the first
+approval.
+
+- **New:** `adm_ap` is emitted by `approve_admin_change(admin, op_id)` with data
+  `admin: Address`, `op_id: u32`, `approvals: u32` (the running count of valid approvals after
+  this one). Admin monitors should track `approvals` against `admin_quorum` and alert when a
+  pending operation is close to executable.
+- **Semantics:** approvals from admins who have since been removed are discounted and no longer
+  count toward the quorum. Removing an admin that would make a pending operation's quorum
+  unreachable fails with `AdminQuorumTooLow`. `execute_admin_change` requires
+  `approvals >= admin_quorum` and the ETA ledger to have passed; otherwise it fails and emits no
+  `adm_ex`.
+
+### State import for contract migration (#356)
+
+A fresh deployment can be seeded from a verifiable snapshot exported from the previous contract
+ID. Import is only callable while the contract is in the `Importing` phase and is permanently
+disabled by `finish_import()`.
+
+- **New:** `imported` is emitted once per `import_batch(records)` call with data
+  `admin: Address`, `count: u32` (number of records written in the batch), and
+  `snapshot_root: BytesN<32>` (the Merkle root of the full snapshot, as recorded on-chain).
+  `import_batch` writes records without fees and emits no other events.
+- **Semantics:** after `finish_import()` the contract leaves the `Importing` phase and any further
+  `import_batch` call fails; indexers should treat the `imported` events as the authoritative
+  record of the imported state and reconcile them with the verification script's output.
 
 ### Resolver semantics (#322)
 
@@ -239,6 +292,7 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `init` | Seed the admin set with `admin` |
 | `adm_add` / `adm_rm` | Add / remove the admin from the admin set |
 | `adm_q` | Record the pending admin change; for upgrades, store `wasm_hash` and fetch/verify the wasm before `eta_ledger` |
+| `adm_ap` | Increment the pending change's approval count; alert when it reaches `admin_quorum` |
 | `adm_ex` | Mark the pending change as executed |
 | `adm_cx` | Mark the pending change as cancelled |
 | `upgraded` | Record the new contract version (`old_version` → `new_wasm_hash`) |
@@ -254,6 +308,7 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `folder_rv` | Delete every record of `owner` and `folder_name` (name mapping, portfolio, template selection, text records, payment address, guardian config, pending claim commit, pending recovery) and mark the name as revoked. `records_removed` is the count of deleted records for audit |
 | `tmpl_reg` | Cache template `template_id → metadata_uri, creator` and fetch the metadata from IPFS |
 | `tmpl_hash` | Cache `template_id → content_sha256`; hash the fetched metadata response bytes with SHA-256 and compare the lowercase hex digest with this value (or `get_template_hash`) before accepting the metadata |
+| `tmpl_meta` | Cache `template_id → category, tags, min_schema, max_schema`; serve category listings from this cache instead of IPFS |
 | `tmpl_set` | Set the owner's template and the portfolio's `template_id` if one is minted |
 | `tmpl_price` | Cache template `template_id → price, token` |
 | `port_mint` | Insert the portfolio (`owner`, `template_id`, `ipfs_cid`), set the owner's template and seed the CID history with `ipfs_cid` |
@@ -270,6 +325,7 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `commit` | Record that `owner` has a pending claim commitment (no hash is published) |
 | `migrated` | Record the contract state version (`from_version → to_version`) |
 | `tok_backfill` | Set the owner's `token_id` to the backfilled value |
+| `imported` | Record the imported batch (`count`, `snapshot_root`) and reconcile with the verification script output |
 
 ### Revocation and recovery escalation
 
@@ -353,40 +409,4 @@ in [`deployments/testnet.json`](../deployments/testnet.json):
 {"ledger":5647878,"event_name":"PortfolioUpdated","prefix_topics":["port_upd"],"params":{"owner":"GAPAMTTVHB7RZ5DQHEINZN3GQYRCXXWNCQNQSY5YAU6RKQUYX2QJT2CM","ipfs_cid":"bafkreifwfa7v77kn2om36djjtqiwqykldpady3ytsfbqkqgcrfilhjqtnu"}}
 ```
 
-The CLI shows `params` with field names decoded from the contract spec. On the wire, the data is
-the positional vec described above.
-
-## Lease horizon
-
-`renew_folder(owner, periods)` charges `quote × periods` at the current price, so renewals are
-capped at `MAX_LEASE_HORIZON_SECS` ahead of the current ledger time. A renewal whose new expiry
-would exceed `now + MAX_LEASE_HORIZON_SECS` fails with `InvalidRenewal`. Renewing in several
-smaller steps up to the horizon is allowed. The horizon is exposed by `get_limits`.
-
-## Royalty claims
-
-Designer royalties are pull-based: minting or switching a template accrues the designer's share
-in `RoyaltyBalance(designer, token)` instead of transferring it during the user's transaction.
-Designers call `claim_royalties(designer, token)` (with the designer's auth) to move the accrued
-amount out; the call returns the amount transferred and emits `roy_claim`. A second claim with
-nothing new accrued returns `0` and emits no event. `get_royalty_balance(designer, token)` reads
-the current accrued balance.
-
-## Error semantics relevant to indexing
-
-- `ContractError` variants are append-only: existing numeric codes never change, and new variants
-  are added at the end of the enum. `errors.json` is generated from `src/errors.rs` by
-  `make errors-json`; do not edit it by hand.
-- A failed call emits no events. In particular, a claim that fails the fee transfer leaves no
-  `folder_cl` and no mapping behind, and a mint or update that fails validation emits no
-  `port_mint` / `port_upd` and performs no token transfer.
-- An expired reveal window is reported with a dedicated error rather than `CommitmentNotFound`,
-  so indexers and frontends can distinguish "too late" from "unknown commitment".
-
-## Known limitations
-
-- Events carry no schema version field ([#137](https://github.com/D-Indexer/Indexer-Contract/issues/137)).
-- The topic list in this file and in README step 2 is checked by a test; adding an event
-  requires updating both.
-- `owner` is in data rather than topics, so RPC topic filters can't select one owner's events.
-  Filter by contract ID and route on `topics[0]` instead.
+The CLI shows `params` with field names decoded from the

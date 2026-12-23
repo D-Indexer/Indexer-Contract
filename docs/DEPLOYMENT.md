@@ -131,6 +131,102 @@ then executes the change and prints the new wasm hash. Use `--queue-only` to sto
 If you need to move to a different contract instead, deploy a new contract, then update
 `CONTRACT_ID` in `Indexer-Frontend` and `Indexer-Backend` and re-index from the new contract.
 
+## Migrating to a new contract ID
+
+An in-place upgrade cannot change the storage layout or split a contract. When that is needed, the
+new version is deployed at a new contract ID and existing Folders and portfolios are moved with the
+export/import tooling below. The move is verifiable: the old contract is snapshotted into a
+canonical JSONL file with a Merkle root, the new contract records that root while importing, and a
+verification script re-reads the new contract and compares it with the snapshot.
+
+### 1. Export the old contract
+
+`tools/state-export` enumerates owners (from the indexer or from the event replay), reads every
+ledger entry through `getLedgerEntries`, and writes a canonical JSONL snapshot plus a Merkle root:
+
+```bash
+cargo run --release --manifest-path tools/state-export/Cargo.toml -- \
+  --network testnet \
+  --contract-id <OLD_CONTRACT_ID> \
+  --owners-from-indexer <INDEXER_URL> \
+  --out snapshots/testnet-<OLD_CONTRACT_ID>.jsonl
+```
+
+The command prints the snapshot root and writes it next to the snapshot as
+`<snapshot>.root`. Keep both files: the root is what the new contract records, and the snapshot is
+what the verifier compares against. The snapshot is canonical (records sorted by key, one JSON
+object per line), so re-running the export against the same ledger state produces the same root.
+
+### 2. Deploy a fresh contract
+
+Deploy the new wasm as usual (`./scripts/deploy.sh <network>` or the offline flow above). Do not
+register templates or call any user-facing entry point yet: the contract must stay in its
+`Importing` phase until the import is finished.
+
+### 3. Enter the Importing phase
+
+The new contract starts in a phase that only accepts admin imports. `import_batch` is admin-only
+and is rejected outside the `Importing` phase, so no user can claim a name or mint while the
+snapshot is being loaded.
+
+### 4. Import the snapshot
+
+`import_batch(Vec<ImportRecord>)` writes records directly, without fees and without emitting any
+event other than `imported`. It also records the snapshot root on the contract. Split the snapshot
+into batches small enough to fit a transaction (the tool does this automatically):
+
+```bash
+cargo run --release --manifest-path tools/state-export/Cargo.toml -- import \
+  --network testnet \
+  --contract-id <NEW_CONTRACT_ID> \
+  --snapshot snapshots/testnet-<OLD_CONTRACT_ID>.jsonl \
+  --root "$(cat snapshots/testnet-<OLD_CONTRACT_ID>.jsonl.root)"
+```
+
+Each batch emits one `imported` event carrying the batch index and the number of records written.
+Re-running a batch that was already applied is a no-op, so an interrupted import can be resumed by
+running the same command again.
+
+### 5. Finish the import
+
+Once every batch is on-chain, call `finish_import()` as the admin. It checks that the recorded
+root matches the root passed to the import and moves the contract out of the `Importing` phase.
+
+**Import is permanently disabled after `finish_import()`.** There is no entry point that re-enters
+the `Importing` phase, and `import_batch` fails with an error once the phase has moved on. This is
+an invariant covered by a test: after `finish_import()`, every `import_batch` call is rejected for
+the lifetime of the contract, including after an in-place upgrade.
+
+### 6. Verify
+
+Re-read the new contract and compare it with the snapshot:
+
+```bash
+cargo run --release --manifest-path tools/state-export/Cargo.toml -- verify \
+  --network testnet \
+  --contract-id <NEW_CONTRACT_ID> \
+  --snapshot snapshots/testnet-<OLD_CONTRACT_ID>.jsonl
+```
+
+The verifier recomputes the Merkle root from the snapshot, reads the root recorded on the new
+contract, and compares every entry in the snapshot with the live state. It exits non-zero on any
+missing, extra or differing record. Only after it passes should `CONTRACT_ID` be updated in
+`Indexer-Frontend` and `Indexer-Backend` and indexing restarted from the new contract's
+`deploy_ledger`.
+
+### Local-network end-to-end check
+
+The whole flow is exercised on a local network:
+
+```bash
+make dev                                   # seed a local network with Folders and portfolios
+# export from the seeded contract, deploy a fresh contract, import, finish, verify
+```
+
+The test seeds state with `make dev`, exports it, deploys a fresh contract, imports the snapshot,
+calls `finish_import()`, and runs the verifier against the new contract. It also asserts that
+`import_batch` is rejected after `finish_import()`.
+
 ## Reproducible build (Docker)
 
 `make docker-build` builds the optimized wasm inside the pinned `linux/amd64`

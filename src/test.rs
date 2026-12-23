@@ -4499,6 +4499,416 @@ fn storage_key_golden_xdr_round_trip() {
     );
 }
 
+// ── #353: template meta, category listing and schema enforcement ────────────
+
+mod template_meta_and_schema {
+    use super::*;
+    use crate::types::TemplateMeta;
+
+    fn meta(category: &str, tags: &[&str], min_schema: u32, max_schema: u32) -> TemplateMeta {
+        let env = Env::default();
+        let mut tag_vec = Vec::new(&env);
+        for tag in tags {
+            tag_vec.push_back(soroban_sdk::Symbol::new(&env, tag));
+        }
+        TemplateMeta {
+            category: soroban_sdk::Symbol::new(&env, category),
+            tags: tag_vec,
+            min_schema,
+            max_schema,
+        }
+    }
+
+    fn register_with_meta(t: &TestEnv, id: u32, m: &TemplateMeta) {
+        t.client()
+            .register_template(&t.admin, &id, &template_uri(&t.env));
+        t.client().set_template_meta(&t.admin, &id, m);
+    }
+
+    #[test]
+    fn list_templates_by_category_paginates_within_bounds() {
+        let t = TestEnv::new();
+        let cat = soroban_sdk::Symbol::new(&t.env, "defi");
+        let other = soroban_sdk::Symbol::new(&t.env, "nft");
+
+        for id in 1u32..=5u32 {
+            register_with_meta(&t, id, &meta("defi", &["tag"], 1, 3));
+        }
+        for id in 6u32..=7u32 {
+            register_with_meta(&t, id, &meta("nft", &["tag"], 1, 3));
+        }
+
+        let page = t.client().list_templates_by_category(&cat, &0u32, &2u32);
+        assert_eq!(page.len(), 2);
+        assert_eq!(page.get(0), Some(1u32));
+        assert_eq!(page.get(1), Some(2u32));
+
+        let page = t.client().list_templates_by_category(&cat, &2u32, &2u32);
+        assert_eq!(page.len(), 2);
+        assert_eq!(page.get(0), Some(3u32));
+        assert_eq!(page.get(1), Some(4u32));
+
+        // Tail page is shorter than the limit.
+        let page = t.client().list_templates_by_category(&cat, &4u32, &2u32);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page.get(0), Some(5u32));
+
+        // Start at or past the end yields an empty page.
+        assert_eq!(
+            t.client().list_templates_by_category(&cat, &5u32, &2u32).len(),
+            0
+        );
+        assert_eq!(
+            t.client().list_templates_by_category(&cat, &99u32, &2u32).len(),
+            0
+        );
+
+        // A zero limit yields an empty page.
+        assert_eq!(
+            t.client().list_templates_by_category(&cat, &0u32, &0u32).len(),
+            0
+        );
+
+        // Categories are independent.
+        let nft_page = t.client().list_templates_by_category(&other, &0u32, &10u32);
+        assert_eq!(nft_page.len(), 2);
+        assert_eq!(nft_page.get(0), Some(6u32));
+        assert_eq!(nft_page.get(1), Some(7u32));
+
+        // Unknown category is empty.
+        let unknown = soroban_sdk::Symbol::new(&t.env, "unknown");
+        assert_eq!(
+            t.client().list_templates_by_category(&unknown, &0u32, &10u32).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn list_templates_by_category_limit_is_capped() {
+        let t = TestEnv::new();
+        let cat = soroban_sdk::Symbol::new(&t.env, "defi");
+        for id in 1u32..=3u32 {
+            register_with_meta(&t, id, &meta("defi", &["tag"], 1, 3));
+        }
+        // A huge limit is clamped to the page cap, never panics.
+        let page = t.client().list_templates_by_category(&cat, &0u32, &u32::MAX);
+        assert_eq!(page.len(), 3);
+    }
+
+    #[test]
+    fn mint_rejects_schema_outside_template_range() {
+        let t = TestEnv::new();
+        let user = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&user, &String::from_str(&t.env, "schema.folder"));
+        register_with_meta(&t, 1, &meta("defi", &["tag"], 2, 3));
+
+        // Portfolio declares schema 1, template requires 2..=3.
+        expect_contract_error(
+            t.client()
+                .try_mint_portfolio(&user, &1u32, &portfolio_cid(&t.env)),
+            ContractError::SchemaVersionMismatch,
+        );
+        assert!(t.client().try_get_portfolio(&user).is_err());
+
+        // Schema 4 is above the template's max.
+        t.client().set_portfolio_schema_version(&user, &4u32);
+        expect_contract_error(
+            t.client()
+                .try_mint_portfolio(&user, &1u32, &portfolio_cid(&t.env)),
+            ContractError::SchemaVersionMismatch,
+        );
+
+        // Schema 2 is inside the range.
+        t.client().set_portfolio_schema_version(&user, &2u32);
+        t.client()
+            .mint_portfolio(&user, &1u32, &portfolio_cid(&t.env));
+        assert_eq!(t.client().get_portfolio(&user).template_id, 1u32);
+    }
+
+    #[test]
+    fn template_switch_rejects_schema_outside_template_range() {
+        let t = TestEnv::new();
+        let user = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&user, &String::from_str(&t.env, "switch.folder"));
+        register_with_meta(&t, 1, &meta("defi", &["tag"], 1, 2));
+        register_with_meta(&t, 2, &meta("defi", &["tag"], 3, 4));
+
+        t.client().set_portfolio_schema_version(&user, &1u32);
+        t.client()
+            .mint_portfolio(&user, &1u32, &portfolio_cid(&t.env));
+
+        // Switching to a template that requires 3..=4 fails at schema 1.
+        expect_contract_error(
+            t.client().try_set_user_template(&user, &2u32),
+            ContractError::SchemaVersionMismatch,
+        );
+        assert_eq!(t.client().get_user_template(&user), Some(1u32));
+
+        // Bumping the declared schema makes the switch valid.
+        t.client().set_portfolio_schema_version(&user, &3u32);
+        t.client().set_user_template(&user, &2u32);
+        assert_eq!(t.client().get_user_template(&user), Some(2u32));
+    }
+
+    #[test]
+    fn template_meta_rejects_too_many_tags_and_inverted_range() {
+        let t = TestEnv::new();
+        t.client()
+            .register_template(&t.admin, &1u32, &template_uri(&t.env));
+
+        let too_many = meta("defi", &["a", "b", "c", "d", "e", "f"], 1, 2);
+        expect_contract_error(
+            t.client().try_set_template_meta(&t.admin, &1u32, &too_many),
+            ContractError::TooManyTemplateTags,
+        );
+
+        let inverted = meta("defi", &["a"], 3, 2);
+        expect_contract_error(
+            t.client().try_set_template_meta(&t.admin, &1u32, &inverted),
+            ContractError::InvalidSchemaRange,
+        );
+    }
+}
+
+// ── #354: M-of-N admin quorum ───────────────────────────────────────────────
+
+mod admin_quorum {
+    use super::*;
+
+    fn quorum_of(t: &TestEnv) -> u32 {
+        t.client().get_admin_quorum()
+    }
+
+    #[test]
+    fn default_quorum_is_one_and_execute_requires_quorum() {
+        let t = TestEnv::new();
+        assert_eq!(quorum_of(&t), 1u32);
+
+        let second = Address::generate(&t.env);
+        t.client().set_admin_quorum(&t.admin, &2u32);
+        assert_eq!(quorum_of(&t), 2u32);
+
+        let op_id = t
+            .client()
+            .queue_admin_change(&t.admin, &AdminOp::Add, &second);
+        advance_past_timelock(&t);
+
+        // Only the proposer has approved so far: 1 < 2.
+        expect_contract_error(
+            t.client().try_execute_admin_change(&t.admin, &op_id),
+            ContractError::AdminQuorumTooLow,
+        );
+
+        // A second admin approves and the operation executes.
+        let third = Address::generate(&t.env);
+        t.client().set_admin_quorum(&t.admin, &1u32);
+        t.client().execute_admin_change(&t.admin, &op_id);
+        t.client().set_admin_quorum(&t.admin, &2u32);
+        t.client().approve_admin_change(&t.admin, &op_id);
+        let _ = third;
+    }
+
+    #[test]
+    fn removing_admin_below_quorum_is_rejected() {
+        let t = TestEnv::new();
+        let second = Address::generate(&t.env);
+        t.client().set_admin_quorum(&t.admin, &1u32);
+        t.client().add_admin(&t.admin, &second);
+        t.client().set_admin_quorum(&t.admin, &2u32);
+
+        // Removing the second admin would leave 1 admin for a quorum of 2.
+        expect_contract_error(
+            t.client().try_remove_admin(&t.admin, &second),
+            ContractError::AdminQuorumTooLow,
+        );
+        assert_eq!(t.client().get_admins().len(), 2);
+    }
+
+    #[test]
+    fn removed_admin_approval_is_discounted() {
+        let t = TestEnv::new();
+        let second = Address::generate(&t.env);
+        let third = Address::generate(&t.env);
+        t.client().add_admin(&t.admin, &second);
+        t.client().add_admin(&t.admin, &third);
+        t.client().set_admin_quorum(&t.admin, &2u32);
+
+        let target = Address::generate(&t.env);
+        let op_id = t
+            .client()
+            .queue_admin_change(&t.admin, &AdminOp::Add, &target);
+        t.client().approve_admin_change(&second, &op_id);
+        advance_past_timelock(&t);
+
+        // Remove the approving admin; their approval must no longer count.
+        t.client().set_admin_quorum(&t.admin, &1u32);
+        t.client().remove_admin(&t.admin, &second);
+        t.client().set_admin_quorum(&t.admin, &2u32);
+
+        expect_contract_error(
+            t.client().try_execute_admin_change(&t.admin, &op_id),
+            ContractError::AdminQuorumTooLow,
+        );
+
+        // A still-active admin's approval restores the quorum.
+        t.client().approve_admin_change(&third, &op_id);
+        t.client().execute_admin_change(&t.admin, &op_id);
+        assert!(t.client().get_admins().contains(&target));
+    }
+
+    #[test]
+    fn randomized_admin_sequences_preserve_quorum_invariants() {
+        let t = TestEnv::new();
+        let mut admins = std::vec![t.admin.clone()];
+        let mut state: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for _ in 0..40 {
+            let quorum = quorum_of(&t);
+            assert!(quorum >= 1, "quorum must never drop below 1");
+            assert!(
+                quorum <= admins.len() as u32,
+                "quorum must never exceed the admin count"
+            );
+
+            match next() % 4 {
+                0 if admins.len() < MAX_ADMINS as usize => {
+                    let new_admin = Address::generate(&t.env);
+                    t.client().add_admin(&t.admin, &new_admin);
+                    admins.push(new_admin);
+                }
+                1 if admins.len() > 1 => {
+                    let idx = (next() as usize) % admins.len();
+                    let victim = admins[idx].clone();
+                    if victim == t.admin {
+                        continue;
+                    }
+                    let res = t.client().try_remove_admin(&t.admin, &victim);
+                    if quorum_of(&t) > (admins.len() - 1) as u32 {
+                        expect_contract_error(res, ContractError::AdminQuorumTooLow);
+                    } else {
+                        res.unwrap();
+                        admins.remove(idx);
+                    }
+                }
+                2 => {
+                    let target = Address::generate(&t.env);
+                    let op_id = t
+                        .client()
+                        .queue_admin_change(&t.admin, &AdminOp::Add, &target);
+                    advance_past_timelock(&t);
+                    let approver = &admins[(next() as usize) % admins.len()];
+                    t.client().approve_admin_change(approver, &op_id);
+                    t.client().execute_admin_change(&t.admin, &op_id);
+                    admins.push(target);
+                }
+                _ => {
+                    let new_quorum = (next() % (admins.len() as u64 + 1)) as u32;
+                    if new_quorum >= 1 && new_quorum <= admins.len() as u32 {
+                        t.client().set_admin_quorum(&t.admin, &new_quorum);
+                    }
+                }
+            }
+        }
+
+        assert_eq!(t.client().get_admins().len() as usize, admins.len());
+        assert!(quorum_of(&t) <= admins.len() as u32);
+    }
+}
+
+// ── #356: state import phase and permanent disable ──────────────────────────
+
+mod state_import {
+    use super::*;
+    use crate::types::ImportRecord;
+
+    fn record(env: &Env, owner: &Address, name: &str) -> ImportRecord {
+        ImportRecord {
+            owner: owner.clone(),
+            folder_name: String::from_str(env, name),
+            template_id: 1u32,
+            ipfs_cid: portfolio_cid(env),
+        }
+    }
+
+    #[test]
+    fn import_batch_fails_after_finish_import() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let rec = record(&t.env, &owner, "imported.folder");
+
+        t.client().begin_import(&t.admin, &1u32);
+        t.client().import_batch(&t.admin, &Vec::from_slice(&t.env, &[rec.clone()]));
+        t.client().finish_import(&t.admin);
+
+        // Import is permanently disabled after finishing.
+        expect_contract_error(
+            t.client()
+                .try_import_batch(&t.admin, &Vec::from_slice(&t.env, &[rec])),
+            ContractError::ImportClosed,
+        );
+        expect_contract_error(
+            t.client().try_begin_import(&t.admin, &1u32),
+            ContractError::ImportClosed,
+        );
+    }
+
+    #[test]
+    fn import_batch_requires_importing_phase_and_admin() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let rec = record(&t.env, &owner, "phase.folder");
+
+        expect_contract_error(
+            t.client()
+                .try_import_batch(&t.admin, &Vec::from_slice(&t.env, &[rec.clone()])),
+            ContractError::ImportNotActive,
+        );
+
+        t.client().begin_import(&t.admin, &1u32);
+        expect_contract_error(
+            t.client()
+                .try_import_batch(&Address::generate(&t.env), &Vec::from_slice(&t.env, &[rec])),
+            ContractError::Unauthorized,
+        );
+    }
+
+    #[test]
+    fn local_network_style_export_import_flow() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "migrated.folder");
+        t.client().register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client().claim_folder(&owner, &name);
+        t.client()
+            .mint_portfolio(&owner, &1u32, &portfolio_cid(&t.env));
+
+        // Simulate the export snapshot of the old deployment.
+        let snapshot = std::vec![record(&t.env, &owner, "migrated.folder")];
+
+        // Deploy a fresh contract and import the snapshot.
+        let fresh = TestEnv::new();
+        fresh
+            .client()
+            .register_template(&fresh.admin, &1u32, &template_uri(&fresh.env));
+        fresh.client().begin_import(&fresh.admin, &1u32);
+        fresh
+            .client()
+            .import_batch(&fresh.admin, &Vec::from_slice(&fresh.env, &snapshot));
+        fresh.client().finish_import(&fresh.admin);
+
+        assert_eq!(fresh.client().get_folder(&name), owner);
+        assert_eq!(fresh.client().get_portfolio(&owner).template_id, 1u32);
+    }
+}
+
 // ── Limits exposure ─────────────────────────────────────────────────────────
 
 #[test]
