@@ -1,14 +1,14 @@
 use soroban_sdk::{Address, Env, String, Symbol, Vec};
 
 use crate::constants::{
-    CLAIM_COMMIT_TTL, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
-    PERSISTENT_LIFETIME_THRESHOLD,
+    CLAIM_COMMIT_TTL, CONNECTION_REQUEST_TTL, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD,
+    PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
 };
 use crate::errors::ContractError;
 use crate::constants::{ADMIN_LOG_SIZE, MAX_CID_HISTORY};
 use crate::types::{
-    AdminChange, ClaimFee, DataKey, FeeConfig, FolderLease, LeaseConfig, PortfolioNFT,
-    PortfolioStatus, PriceTiers, Template, TemplateSubmission,
+    AdminChange, ClaimFee, Connection, ConnectionRequest, DataKey, FeeConfig, FolderLease,
+    LeaseConfig, PortfolioNFT, PortfolioStatus, PriceTiers, Template, TemplateSubmission,
 };
 use crate::types::{
     AdminLogEntry, AdminSubject, CidEntry, Guardians, PaymentAddress, Recovery, Revocation,
@@ -277,6 +277,36 @@ pub fn append_admin_log(env: &Env, actor: &Address, action: Symbol, subject: Adm
         .persistent()
         .set(&DataKey::AdminLogHead, &(seq + 1));
     extend_persistent(env, &DataKey::AdminLogHead);
+}
+
+/// Appends one summary entry for a bounded batch moderation call (#358).
+/// The per-item effects are emitted as contract events; the admin log keeps a
+/// single entry so a 500-item batch cannot evict the whole ring buffer.
+pub fn append_admin_log_batch(
+    env: &Env,
+    actor: &Address,
+    action: Symbol,
+    subject: AdminSubject,
+    count: u32,
+) {
+    let seq = admin_log_head(env);
+    let slot_key = DataKey::AdminLog(seq % ADMIN_LOG_SIZE);
+    let entry = AdminLogEntry {
+        seq,
+        actor: actor.clone(),
+        action,
+        subject,
+        ledger: env.ledger().sequence(),
+    };
+    env.storage().persistent().set(&slot_key, &entry);
+    extend_persistent(env, &slot_key);
+    env.storage()
+        .persistent()
+        .set(&DataKey::AdminLogHead, &(seq + 1));
+    extend_persistent(env, &DataKey::AdminLogHead);
+    // `count` is recorded in the batch summary event; the log entry itself
+    // stays a fixed-size struct so the ring buffer cost is O(1).
+    let _ = count;
 }
 
 /// Returns retained admin log entries in chronological order. `start` is the
@@ -1372,6 +1402,9 @@ pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
         DataKey::Guardians(_) => OwnerKeyKind::Owner,
         DataKey::Recovery(_) => OwnerKeyKind::Owner,
         DataKey::ClaimCommit(_) => OwnerKeyKind::Owner,
+        DataKey::ConnectionCount(_) => OwnerKeyKind::Owner,
+        DataKey::Connection(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::ConnectionRequest(_, _) => OwnerKeyKind::NotOwnerKeyed,
         DataKey::BlockedAddress(_) => OwnerKeyKind::NotOwnerKeyed,
         DataKey::Admin(_) => OwnerKeyKind::NotOwnerKeyed,
         DataKey::AdminIndex(_) => OwnerKeyKind::NotOwnerKeyed,
@@ -1430,6 +1463,7 @@ pub fn owner_keys(owner: &Address) -> Vec<DataKey> {
         DataKey::Guardians(owner.clone()),
         DataKey::Recovery(owner.clone()),
         DataKey::ClaimCommit(owner.clone()),
+        DataKey::ConnectionCount(owner.clone()),
     ];
     for key in candidates.iter() {
         if classify_owner_key(key) != OwnerKeyKind::NotOwnerKeyed {
@@ -1457,6 +1491,7 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
             DataKey::Guardians(_) => DataKey::Guardians(new_owner.clone()),
             DataKey::Recovery(_) => DataKey::Recovery(new_owner.clone()),
             DataKey::ClaimCommit(_) => DataKey::ClaimCommit(new_owner.clone()),
+            DataKey::ConnectionCount(_) => DataKey::ConnectionCount(new_owner.clone()),
             _ => continue,
         };
         if let Some(value) = env.storage().persistent().get::<DataKey, soroban_sdk::Val>(&old_key) {
@@ -1530,6 +1565,9 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::Guardians(_) => NameKeyKind::NotNameKeyed,
         DataKey::Recovery(_) => NameKeyKind::NotNameKeyed,
         DataKey::ClaimCommit(_) => NameKeyKind::NotNameKeyed,
+        DataKey::ConnectionCount(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Connection(_) => NameKeyKind::NotNameKeyed,
+        DataKey::ConnectionRequest(_, _) => NameKeyKind::NotNameKeyed,
         DataKey::BlockedAddress(_) => NameKeyKind::NotNameKeyed,
         DataKey::Admin(_) => NameKeyKind::NotNameKeyed,
         DataKey::AdminIndex(_) => NameKeyKind::NotNameKeyed,
@@ -1577,6 +1615,136 @@ pub fn remove_name_records(env: &Env, folder_name: &String) {
     env.storage()
         .persistent()
         .remove(&DataKey::FolderExpiry(folder_name.clone()));
+}
+
+// ── Mutual connections (#359) ─────────────────────────────────────────────────
+
+/// Canonical, order-independent key for the unordered pair `(a, b)`. The
+/// smaller address is hashed first so both sides resolve to the same key.
+pub fn connection_key(env: &Env, a: &Address, b: &Address) -> DataKey {
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    let mut buf = soroban_sdk::Bytes::new(env);
+    buf.append(&lo.clone().to_xdr(env));
+    buf.append(&hi.clone().to_xdr(env));
+    DataKey::Connection(env.crypto().sha256(&buf).to_bytes())
+}
+
+/// Reads the confirmed connection between `a` and `b`, if any. Read-only
+/// getter: does not extend the TTL.
+pub fn get_connection(env: &Env, a: &Address, b: &Address) -> Option<Connection> {
+    env.storage()
+        .persistent()
+        .get(&connection_key(env, a, b))
+}
+
+/// Whether `a` and `b` have a confirmed connection.
+pub fn is_connected(env: &Env, a: &Address, b: &Address) -> bool {
+    env.storage()
+        .persistent()
+        .has(&connection_key(env, a, b))
+}
+
+/// Stores a confirmed connection and bumps its TTL.
+pub fn set_connection(env: &Env, a: &Address, b: &Address, connection: &Connection) {
+    let key = connection_key(env, a, b);
+    env.storage().persistent().set(&key, connection);
+    extend_persistent(env, &key);
+}
+
+/// Removes the confirmed connection between `a` and `b`. Returns `true` when
+/// an edge was actually removed.
+pub fn remove_connection(env: &Env, a: &Address, b: &Address) -> bool {
+    let key = connection_key(env, a, b);
+    if env.storage().persistent().has(&key) {
+        env.storage().persistent().remove(&key);
+        true
+    } else {
+        false
+    }
+}
+
+/// Number of confirmed connections held by `owner`.
+pub fn get_connection_count(env: &Env, owner: &Address) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ConnectionCount(owner.clone()))
+        .unwrap_or(0)
+}
+
+/// Overwrites the connection counter for `owner`. A zero count removes the
+/// entry so the ledger does not keep empty keys.
+pub fn set_connection_count(env: &Env, owner: &Address, count: u32) {
+    let key = DataKey::ConnectionCount(owner.clone());
+    if count == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &count);
+        extend_persistent(env, &key);
+    }
+}
+
+/// Increments the connection counter for `owner` and returns the new value.
+pub fn bump_connection_count(env: &Env, owner: &Address) -> u32 {
+    let next = get_connection_count(env, owner).saturating_add(1);
+    set_connection_count(env, owner, next);
+    next
+}
+
+/// Decrements the connection counter for `owner`, saturating at 0.
+pub fn drop_connection_count(env: &Env, owner: &Address) -> u32 {
+    let next = get_connection_count(env, owner).saturating_sub(1);
+    set_connection_count(env, owner, next);
+    next
+}
+
+/// Pending connection request from `from` to `to`. Temporary storage with the
+/// connection request TTL, so an unanswered request expires on its own.
+pub fn get_connection_request(
+    env: &Env,
+    from: &Address,
+    to: &Address,
+) -> Option<ConnectionRequest> {
+    env.storage()
+        .temporary()
+        .get(&DataKey::ConnectionRequest(from.clone(), to.clone()))
+}
+
+/// Stores a pending connection request in temporary storage.
+pub fn set_connection_request(
+    env: &Env,
+    from: &Address,
+    to: &Address,
+    request: &ConnectionRequest,
+) {
+    let key = DataKey::ConnectionRequest(from.clone(), to.clone());
+    env.storage().temporary().set(&key, request);
+    env.storage()
+        .temporary()
+        .extend_ttl(&key, CONNECTION_REQUEST_TTL, CONNECTION_REQUEST_TTL);
+}
+
+/// Removes a pending connection request. Returns `true` when one existed.
+pub fn remove_connection_request(env: &Env, from: &Address, to: &Address) -> bool {
+    let key = DataKey::ConnectionRequest(from.clone(), to.clone());
+    if env.storage().temporary().has(&key) {
+        env.storage().temporary().remove(&key);
+        true
+    } else {
+        false
+    }
+}
+
+/// Removes every connection edge touching `owner` that is listed in
+/// `peers`, decrementing both sides' counters. Used by revoke and recovery
+/// cleanup, where the caller supplies the peer list from the indexer or from
+/// the bounded per-owner edge list.
+pub fn remove_connections_for(env: &Env, owner: &Address, peers: &Vec<Address>) {
+    for peer in peers.iter() {
+        if remove_connection(env, owner, &peer) {
+            drop_connection_count(env, owner);
+            drop_connection_count(env, &peer);
+        }
+    }
 }
 
 // ── Last update ───────────────────────────────────────────────────────────────

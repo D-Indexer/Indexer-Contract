@@ -1009,3 +1009,221 @@ pub fn template_price_set(
     }
     .publish(env);
 }
+
+/// Per-item audit event for `block_addresses` (#358). Emitted once for every
+/// address in the batch, in input order, after the batch summary event.
+#[contractevent(topics = ["blk_batch_i"], data_format = "vec")]
+pub struct BatchAddressBlockedItem {
+    pub admin: Address,
+    pub address: Address,
+    pub reason_code: u32,
+    /// Index of the item within the batch, starting at 0.
+    pub index: u32,
+}
+
+/// Summary audit event for `block_addresses` (#358). Emitted once per batch
+/// with the number of items applied.
+#[contractevent(topics = ["blk_batch"], data_format = "vec")]
+pub struct BatchAddressesBlocked {
+    pub admin: Address,
+    pub count: u32,
+}
+
+pub fn batch_address_blocked_item(
+    env: &Env,
+    admin: &Address,
+    address: &Address,
+    reason_code: u32,
+    index: u32,
+) {
+    BatchAddressBlockedItem {
+        admin: admin.clone(),
+        address: address.clone(),
+        reason_code,
+        index,
+    }
+    .publish(env);
+}
+
+pub fn batch_addresses_blocked(env: &Env, admin: &Address, count: u32) {
+    BatchAddressesBlocked {
+        admin: admin.clone(),
+        count,
+    }
+    .publish(env);
+}
+
+/// Per-item audit event for `revoke_folders` (#358).
+#[contractevent(topics = ["rvk_batch_i"], data_format = "vec")]
+pub struct BatchFolderRevokedItem {
+    pub admin: Address,
+    pub owner: Address,
+    pub folder_name: String,
+    pub reason_code: u32,
+    /// Index of the item within the batch, starting at 0.
+    pub index: u32,
+}
+
+/// Summary audit event for `revoke_folders` (#358).
+#[contractevent(topics = ["rvk_batch"], data_format = "vec")]
+pub struct BatchFoldersRevoked {
+    pub admin: Address,
+    pub count: u32,
+}
+
+pub fn batch_folder_revoked_item(
+    env: &Env,
+    admin: &Address,
+    owner: &Address,
+    folder_name: &String,
+    reason_code: u32,
+    index: u32,
+) {
+    BatchFolderRevokedItem {
+        admin: admin.clone(),
+        owner: owner.clone(),
+        folder_name: folder_name.clone(),
+        reason_code,
+        index,
+    }
+    .publish(env);
+}
+
+pub fn batch_folders_revoked(env: &Env, admin: &Address, count: u32) {
+    BatchFoldersRevoked {
+        admin: admin.clone(),
+        count,
+    }
+    .publish(env);
+}
+
+/// Per-item audit event for `flag_portfolios` (#358).
+#[contractevent(topics = ["flg_batch_i"], data_format = "vec")]
+pub struct BatchPortfolioFlaggedItem {
+    pub admin: Address,
+    pub owner: Address,
+    pub flag: u32,
+    pub reason_code: u32,
+    /// Appended field: the typed portfolio status after the change.
+    pub status: PortfolioStatus,
+    /// Index of the item within the batch, starting at 0.
+    pub index: u32,
+}
+
+/// Summary audit event for `flag_portfolios` (#358).
+#[contractevent(topics = ["flg_batch"], data_format = "vec")]
+pub struct BatchPortfoliosFlagged {
+    pub admin: Address,
+    pub count: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn batch_portfolio_flagged_item(
+    env: &Env,
+    admin: &Address,
+    owner: &Address,
+    flag: u32,
+    reason_code: u32,
+    status: &PortfolioStatus,
+    index: u32,
+) {
+    BatchPortfolioFlaggedItem {
+        admin: admin.clone(),
+        owner: owner.clone(),
+        flag,
+        reason_code,
+        status: status.clone(),
+        index,
+    }
+    .publish(env);
+}
+
+pub fn batch_portfolios_flagged(env: &Env, admin: &Address, count: u32) {
+    BatchPortfoliosFlagged {
+        admin: admin.clone(),
+        count,
+    }
+    .publish(env);
+}
+
+/// Emitted when `request_connection` stores a pending connection request (#359).
+#[contractevent(topics = ["conn_req"], data_format = "vec")]
+pub struct ConnectionRequested {
+    pub from: Address,
+    pub to: Address,
+    pub kind: Symbol,
+}
+
+/// Emitted when `accept_connection` confirms a mutual connection (#359).
+#[contractevent(topics = ["conn_acc"], data_format = "vec")]
+pub struct ConnectionAccepted {
+    pub from: Address,
+    pub to: Address,
+    pub kind: Symbol,
+}
+
+/// Emitted when either side removes a connection (#359).
+#[contractevent(topics = ["conn_rm"], data_format = "vec")]
+pub struct ConnectionRemoved {
+    pub from: Address,
+    pub to: Address,
+}
+
+pub fn connection_requested(env: &Env, from: &Address, to: &Address, kind: &Symbol) {
+    ConnectionRequested {
+        from: from.clone(),
+        to: to.clone(),
+        kind: kind.clone(),
+    }
+    .publish(env);
+}
+
+pub fn connection_accepted(env: &Env, from: &Address, to: &Address, kind: &Symbol) {
+    ConnectionAccepted {
+        from: from.clone(),
+        to: to.clone(),
+        kind: kind.clone(),
+    }
+    .publish(env);
+}
+
+pub fn connection_removed(env: &Env, from: &Address, to: &Address) {
+    ConnectionRemoved {
+        from: from.clone(),
+        to: to.clone(),
+    }
+    .publish(env);
+}
+
+/// Emitted when an admin pauses one or more features (#360). Pausing is
+/// immediate; the admin monitor alerts on this event.
+#[contractevent(topics = ["feat_pause"], data_format = "vec")]
+pub struct FeaturePaused {
+    pub admin: Address,
+    /// Bitmask of the features that were paused.
+    pub features: u32,
+}
+
+/// Emitted when a queued unpause is executed after the timelock (#360).
+#[contractevent(topics = ["feat_unp"], data_format = "vec")]
+pub struct FeatureUnpaused {
+    pub admin: Address,
+    /// Bitmask of the features that were unpaused.
+    pub features: u32,
+}
+
+pub fn feature_paused(env: &Env, admin: &Address, features: u32) {
+    FeaturePaused {
+        admin: admin.clone(),
+        features,
+    }
+    .publish(env);
+}
+
+pub fn feature_unpaused(env: &Env, admin: &Address, features: u32) {
+    FeatureUnpaused {
+        admin: admin.clone(),
+        features,
+    }
+    .publish(env);
+}

@@ -2,8 +2,8 @@ use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
 
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
 use crate::constants::{
-    MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
-    SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
+    MAX_CONNECTIONS_PER_OWNER, MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON,
+    MIN_REVEAL_DELAY, REVEAL_WINDOW, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
 };
 use crate::types::Limits;
 use crate::errors::ContractError;
@@ -11,7 +11,7 @@ use crate::events;
 use crate::pricing;
 use crate::storage;
 use crate::time::{Ledgers, Seconds};
-use crate::types::{ClaimCommitment, FolderLease, Revocation};
+use crate::types::{ClaimCommitment, Connection, ConnectionRequest, FolderLease, Revocation};
 use crate::validation;
 
 /// Lease state of a Folder name that has an owner.
@@ -444,13 +444,42 @@ pub fn revoke_folder(
         return Err(ContractError::InvalidReasonCode);
     }
     let owner = storage::get_folder_owner(env, folder_name).ok_or(ContractError::FolderNotFound)?;
+    apply_revoke(env, admin, folder_name, &owner, reason_code);
+    Ok(())
+}
 
+/// Validation phase of a single revocation: checks the admin, the reason code
+/// and that the name has an owner. Reads only; nothing is written.
+pub(crate) fn check_revoke(
+    env: &Env,
+    admin: &Address,
+    folder_name: &String,
+    reason_code: u32,
+) -> Result<Address, ContractError> {
+    require_admin(env, admin)?;
+    if reason_code == 0 || reason_code > MAX_REVOKE_REASON {
+        return Err(ContractError::InvalidReasonCode);
+    }
+    storage::get_folder_owner(env, folder_name).ok_or(ContractError::FolderNotFound)
+}
+
+/// Write phase of a single revocation for an owner already resolved by
+/// `check_revoke`. Infallible: every fallible value was checked beforehand.
+/// Shared by the single-item `revoke_folder` and the bounded batch
+/// `revoke_folders` entry point so both produce identical state and events.
+pub(crate) fn apply_revoke(
+    env: &Env,
+    admin: &Address,
+    folder_name: &String,
+    owner: &Address,
+    reason_code: u32,
+) {
     // Cancel any in-flight recovery for the owner before its state is wiped,
     // so it can never execute and resurrect a half-deleted identity.
-    let recovery_cancelled = crate::recovery::cancel_for_owner(env, &owner);
+    let recovery_cancelled = crate::recovery::cancel_for_owner(env, owner);
 
     // Decrement the usage counter for the owner's template, if any.
-    let template_decremented = if let Some(template_id) = storage::get_owner_template(env, &owner) {
+    let template_decremented = if let Some(template_id) = storage::get_owner_template(env, owner) {
         storage::decrement_template_usage(env, &template_id);
         true
     } else {
@@ -459,12 +488,15 @@ pub fn revoke_folder(
 
     // Burn the portfolio token: drop the TokenOwner mapping without reusing
     // the token id (NextTokenId is left untouched).
-    let token_burned = storage::remove_token_owner(env, &owner);
+    let token_burned = storage::remove_token_owner(env, owner);
+
+    // Connections follow the identity: a revoked owner loses every edge.
+    remove_all_connections(env, owner);
 
     // Delete every owner-scoped and name-scoped record.
-    storage::remove_folder(env, folder_name, &owner);
-    storage::remove_owner_records(env, &owner);
-    storage::clear_portfolio_status(env, &owner);
+    storage::remove_folder(env, folder_name, owner);
+    storage::remove_owner_records(env, owner);
+    storage::clear_portfolio_status(env, owner);
     storage::remove_name_records(env, folder_name);
     storage::set_revocation(
         env,
@@ -477,19 +509,196 @@ pub fn revoke_folder(
     );
 
     if token_burned {
-        events::port_burn(env, &owner);
+        events::port_burn(env, owner);
     }
     events::folder_revoked(
         env,
         admin,
         folder_name,
-        &owner,
+        owner,
         reason_code,
         recovery_cancelled,
         template_decremented,
         token_burned,
     );
+}
+
+// ── Mutual connections ────────────────────────────────────────────────────────
+
+/// Canonical key for an undirected edge: `sha256(min_xdr || max_xdr)`.
+fn connection_key(env: &Env, a: &Address, b: &Address) -> BytesN<32> {
+    let (lo, hi) = if a.to_xdr(env) <= b.to_xdr(env) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let mut preimage = Bytes::new(env);
+    preimage.append(&lo.to_xdr(env));
+    preimage.append(&hi.to_xdr(env));
+    env.crypto().sha256(&preimage).into()
+}
+
+/// Phase 1: `from` asks to connect with the owner of `to_name`. The pending
+/// request lives in temporary storage and expires after
+/// `CONNECTION_REQUEST_TTL_LEDGERS` ledgers. A new request from the same
+/// sender replaces the previous one.
+pub fn request_connection(
+    env: &Env,
+    from: &Address,
+    to_name: &String,
+    kind: &Symbol,
+) -> Result<(), ContractError> {
+    require_owner(env, from)?;
+    require_not_blocked(env, &[from])?;
+    let to = active_owner(env, to_name)?;
+    if &to == from {
+        return Err(ContractError::CannotConnectSelf);
+    }
+    if storage::get_connection(env, &connection_key(env, from, &to)).is_some() {
+        return Err(ContractError::AlreadyConnected);
+    }
+    let now = Ledgers::now(env);
+    storage::set_connection_request(
+        env,
+        from,
+        &to,
+        &ConnectionRequest {
+            kind: kind.clone(),
+            ledger: now.0,
+        },
+    );
+    events::connection_requested(env, from, &to, kind);
     Ok(())
+}
+
+/// Phase 2: `to` accepts the pending request from `from`. Writes the edge and
+/// bumps both owners' connection counters, enforcing the per-owner cap.
+pub fn accept_connection(
+    env: &Env,
+    to: &Address,
+    from_name: &String,
+) -> Result<(), ContractError> {
+    require_owner(env, to)?;
+    require_not_blocked(env, &[to])?;
+    let from = active_owner(env, from_name)?;
+    if &from == to {
+        return Err(ContractError::CannotConnectSelf);
+    }
+    let request = storage::get_connection_request(env, &from, to)
+        .ok_or(ContractError::ConnectionRequestNotFound)?;
+    let now = Ledgers::now(env);
+    if now > Ledgers(request.ledger).saturating_add(Ledgers(crate::constants::CONNECTION_REQUEST_TTL_LEDGERS)) {
+        storage::remove_connection_request(env, &from, to);
+        return Err(ContractError::ConnectionRequestExpired);
+    }
+    let key = connection_key(env, &from, to);
+    if storage::get_connection(env, &key).is_some() {
+        storage::remove_connection_request(env, &from, to);
+        return Err(ContractError::AlreadyConnected);
+    }
+    let from_count = storage::get_connection_count(env, &from);
+    let to_count = storage::get_connection_count(env, to);
+    if from_count >= MAX_CONNECTIONS_PER_OWNER || to_count >= MAX_CONNECTIONS_PER_OWNER {
+        return Err(ContractError::ConnectionLimitReached);
+    }
+    storage::remove_connection_request(env, &from, to);
+    storage::set_connection(
+        env,
+        &key,
+        &Connection {
+            a: from.clone(),
+            b: to.clone(),
+            kind: request.kind.clone(),
+            since: now.0,
+        },
+    );
+    storage::set_connection_count(env, &from, from_count + 1);
+    storage::set_connection_count(env, to, to_count + 1);
+    events::connection_accepted(env, &from, to, &request.kind);
+    Ok(())
+}
+
+/// Removes the edge between `caller` and the owner of `other_name`. Either
+/// side may remove it; the counters of both owners are decremented.
+pub fn remove_connection(
+    env: &Env,
+    caller: &Address,
+    other_name: &String,
+) -> Result<(), ContractError> {
+    require_owner(env, caller)?;
+    let other = active_owner(env, other_name)?;
+    let key = connection_key(env, caller, &other);
+    let connection = storage::get_connection(env, &key).ok_or(ContractError::NotConnected)?;
+    storage::remove_connection(env, &key);
+    let caller_count = storage::get_connection_count(env, caller);
+    if caller_count > 0 {
+        storage::set_connection_count(env, caller, caller_count - 1);
+    }
+    let other_count = storage::get_connection_count(env, &other);
+    if other_count > 0 {
+        storage::set_connection_count(env, &other, other_count - 1);
+    }
+    events::connection_removed(env, caller, &other, &connection.kind);
+    Ok(())
+}
+
+/// Whether `a` and `b` have a confirmed connection. The only on-chain read of
+/// the graph; enumeration is the indexer's job.
+pub fn is_connected(env: &Env, a: &Address, b: &Address) -> bool {
+    storage::get_connection(env, &connection_key(env, a, b)).is_some()
+}
+
+/// Drops every connection of `owner` and decrements the counters of the
+/// peers. Used by revocation and by recovery (which rekeys instead).
+pub(crate) fn remove_all_connections(env: &Env, owner: &Address) {
+    let keys = storage::get_connection_keys(env, owner);
+    for key in keys.iter() {
+        if let Some(connection) = storage::get_connection(env, &key) {
+            let peer = if &connection.a == owner {
+                connection.b.clone()
+            } else {
+                connection.a.clone()
+            };
+            storage::remove_connection(env, &key);
+            let peer_count = storage::get_connection_count(env, &peer);
+            if peer_count > 0 {
+                storage::set_connection_count(env, &peer, peer_count - 1);
+            }
+            events::connection_removed(env, owner, &peer, &connection.kind);
+        }
+    }
+    storage::set_connection_count(env, owner, 0);
+}
+
+/// Rekeys every connection of `old_owner` to `new_owner` after a recovery.
+/// The edge key changes because it is derived from the owner addresses, so
+/// each edge is removed under the old key and written under the new one.
+pub(crate) fn rekey_connections(env: &Env, old_owner: &Address, new_owner: &Address) {
+    let keys = storage::get_connection_keys(env, old_owner);
+    for key in keys.iter() {
+        if let Some(connection) = storage::get_connection(env, &key) {
+            let peer = if &connection.a == old_owner {
+                connection.b.clone()
+            } else {
+                connection.a.clone()
+            };
+            storage::remove_connection(env, &key);
+            let new_key = connection_key(env, new_owner, &peer);
+            storage::set_connection(
+                env,
+                &new_key,
+                &Connection {
+                    a: new_owner.clone(),
+                    b: peer,
+                    kind: connection.kind,
+                    since: connection.since,
+                },
+            );
+        }
+    }
+    let count = storage::get_connection_count(env, old_owner);
+    storage::set_connection_count(env, old_owner, 0);
+    storage::set_connection_count(env, new_owner, count);
 }
 
 fn owned_folder(env: &Env, owner: &Address) -> Result<String, ContractError> {
@@ -845,5 +1054,129 @@ mod tests {
         assert!(new_expiry.is_ok());
         assert_eq!(h.balance(&owner), 700);
         assert_eq!(h.balance(&h.treasury), 300);
+    }
+
+    fn connect(h: &Harness<'_>, from: &Address, to_name: &String, kind: &Symbol) {
+        let env = h.env;
+        env.as_contract(&h.contract, || {
+            request_connection(env, from, to_name, kind).unwrap();
+        });
+    }
+
+    fn accept(h: &Harness<'_>, to: &Address, from_name: &String) {
+        let env = h.env;
+        env.as_contract(&h.contract, || {
+            accept_connection(env, to, from_name).unwrap();
+        });
+    }
+
+    fn connected(h: &Harness<'_>, a: &Address, b: &Address) -> bool {
+        let env = h.env;
+        env.as_contract(&h.contract, || is_connected(env, a, b))
+    }
+
+    #[test]
+    fn connection_request_expires() {
+        let env = Env::default();
+        let h = setup(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let alice_name = name(&env, "alice");
+        let bob_name = name(&env, "bob");
+        assert_eq!(h.claim(&alice, &alice_name), Ok(0));
+        assert_eq!(h.claim(&bob, &bob_name), Ok(0));
+        let kind = Symbol::new(&env, "worked_with");
+        connect(&h, &alice, &bob_name, &kind);
+        env.ledger().set_sequence_number(
+            crate::constants::CONNECTION_REQUEST_TTL_LEDGERS + 1,
+        );
+        let result = env.as_contract(&h.contract, || {
+            accept_connection(&env, &bob, &alice_name)
+        });
+        assert_eq!(result, Err(ContractError::ConnectionRequestExpired));
+        assert!(!connected(&h, &alice, &bob));
+    }
+
+    #[test]
+    fn connection_cap_is_enforced() {
+        let env = Env::default();
+        let h = setup(&env);
+        let hub = Address::generate(&env);
+        let hub_name = name(&env, "hub");
+        assert_eq!(h.claim(&hub, &hub_name), Ok(0));
+        let kind = Symbol::new(&env, "worked_with");
+        for i in 0..MAX_CONNECTIONS_PER_OWNER {
+            let peer = Address::generate(&env);
+            let peer_name = String::from_str(&env, &format!("peer{i}"));
+            assert_eq!(h.claim(&peer, &peer_name), Ok(0));
+            connect(&h, &peer, &hub_name, &kind);
+            accept(&h, &hub, &peer_name);
+        }
+        let extra = Address::generate(&env);
+        let extra_name = name(&env, "extra");
+        assert_eq!(h.claim(&extra, &extra_name), Ok(0));
+        connect(&h, &extra, &hub_name, &kind);
+        let result = env.as_contract(&h.contract, || {
+            accept_connection(&env, &hub, &extra_name)
+        });
+        assert_eq!(result, Err(ContractError::ConnectionLimitReached));
+        assert!(!connected(&h, &hub, &extra));
+    }
+
+    #[test]
+    fn connection_removed_by_either_side() {
+        let env = Env::default();
+        let h = setup(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let alice_name = name(&env, "alice");
+        let bob_name = name(&env, "bob");
+        assert_eq!(h.claim(&alice, &alice_name), Ok(0));
+        assert_eq!(h.claim(&bob, &bob_name), Ok(0));
+        let kind = Symbol::new(&env, "worked_with");
+        connect(&h, &alice, &bob_name, &kind);
+        accept(&h, &bob, &alice_name);
+        assert!(connected(&h, &alice, &bob));
+        env.as_contract(&h.contract, || {
+            remove_connection(&env, &bob, &alice_name).unwrap();
+        });
+        assert!(!connected(&h, &alice, &bob));
+        // Re-establish and remove from the other side.
+        connect(&h, &alice, &bob_name, &kind);
+        accept(&h, &bob, &alice_name);
+        env.as_contract(&h.contract, || {
+            remove_connection(&env, &alice, &bob_name).unwrap();
+        });
+        assert!(!connected(&h, &alice, &bob));
+    }
+
+    #[test]
+    fn connections_follow_recovery_and_are_removed_on_revoke() {
+        let env = Env::default();
+        let h = setup(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let alice_name = name(&env, "alice");
+        let bob_name = name(&env, "bob");
+        assert_eq!(h.claim(&alice, &alice_name), Ok(0));
+        assert_eq!(h.claim(&bob, &bob_name), Ok(0));
+        let kind = Symbol::new(&env, "worked_with");
+        connect(&h, &alice, &bob_name, &kind);
+        accept(&h, &bob, &alice_name);
+        assert!(connected(&h, &alice, &bob));
+
+        // Recovery rekeys the edge to the new owner.
+        let recovered = Address::generate(&env);
+        env.as_contract(&h.contract, || {
+            rekey_connections(&env, &alice, &recovered);
+        });
+        assert!(!connected(&h, &alice, &bob));
+        assert!(connected(&h, &recovered, &bob));
+
+        // Revocation drops every edge of the revoked owner.
+        env.as_contract(&h.contract, || {
+            remove_all_connections(&env, &recovered);
+        });
+        assert!(!connected(&h, &recovered, &bob));
     }
 }

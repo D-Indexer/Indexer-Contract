@@ -358,5 +358,35 @@
     "name": "TreasuryNotSet",
     "description": "The treasury address has not been configured.",
     "user_message": "The treasury has not been set up yet."
+  },
+  {
+    "code": 61,
+    "name": "InvalidDomain",
+    "description": "The link domain is not canonical (must be lowercase, IDNA-normalised, and contain no scheme, path or port).",
+    "user_message": "That domain is not valid. Use a plain lowercase domain such as alice.dev."
+  },
+  {
+    "code": 62,
+    "name": "ConnectionLimitReached",
+    "description": "The owner has reached the maximum number of connections.",
+    "user_message": "This Folder has reached the maximum number of connections."
+  },
+  {
+    "code": 63,
+    "name": "ConnectionNotFound",
+    "description": "No pending connection request or active connection exists for the given pair.",
+    "user_message": "We could not find that connection."
+  },
+  {
+    "code": 64,
+    "name": "ConnectionAlreadyExists",
+    "description": "A connection request or active connection already exists for the given pair.",
+    "user_message": "A connection with that Folder already exists."
+  },
+  {
+    "code": 65,
+    "name": "FeaturePaused",
+    "description": "The requested feature is paused by an operator circuit breaker.",
+    "user_message": "This feature is temporarily paused. Please try again later."
   }
 ]

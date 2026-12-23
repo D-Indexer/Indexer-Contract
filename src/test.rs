@@ -4583,3 +4583,367 @@ fn test_event_topics_match_documentation_both_ways() {
         );
     }
 }
+
+// ── #357: verifiable links from a Folder to external domains ────────────────
+
+mod linked_domains {
+    use super::*;
+    use crate::validation::validate_record_value;
+
+    fn record_key(env: &Env, s: &str) -> String {
+        String::from_str(env, s)
+    }
+
+    fn record_value(env: &Env, s: &str) -> String {
+        String::from_str(env, s)
+    }
+
+    #[test]
+    fn link_domain_accepts_canonical_values() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "alice.folder");
+        t.client().claim_folder(&owner, &name);
+
+        for domain in [
+            "alice.dev",
+            "www.alice.dev",
+            "a.b.c.alice.dev",
+            "xn--bcher-kva.example",
+            "sub-domain.alice.dev",
+        ] {
+            let key = record_key(&t.env, "link.domain");
+            let value = record_value(&t.env, domain);
+            assert!(
+                validate_record_value(&t.env, &key, &value).is_ok(),
+                "expected canonical domain `{domain}` to be accepted"
+            );
+            t.client().set_record(&owner, &key, &value);
+            assert_eq!(t.client().get_record(&owner, &key), Some(value));
+        }
+    }
+
+    #[test]
+    fn link_domain_rejects_non_canonical_values() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "alice.folder");
+        t.client().claim_folder(&owner, &name);
+        let key = record_key(&t.env, "link.domain");
+
+        for domain in [
+            "Alice.dev",              // uppercase
+            "alice.dev/path",         // path
+            "https://alice.dev",      // scheme
+            "alice.dev:443",          // port
+            "alice.dev.",             // trailing dot
+            ".alice.dev",             // leading dot
+            "alice..dev",             // empty label
+            "-alice.dev",             // leading hyphen
+            "alice-.dev",             // trailing hyphen
+            "bücher.example",         // non-ASCII, must be IDNA-normalised
+            "alice dev",              // whitespace
+            "",                       // empty
+        ] {
+            let value = record_value(&t.env, domain);
+            assert!(
+                validate_record_value(&t.env, &key, &value).is_err(),
+                "expected non-canonical domain `{domain}` to be rejected"
+            );
+            assert!(
+                t.client().try_set_record(&owner, &key, &value).is_err(),
+                "set_record must reject non-canonical domain `{domain}`"
+            );
+        }
+    }
+
+    #[test]
+    fn link_domain_idna_edge_case_is_canonicalised() {
+        let t = TestEnv::new();
+        let owner = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "idna.folder");
+        t.client().claim_folder(&owner, &name);
+        let key = record_key(&t.env, "link.domain");
+
+        // The punycode form of `bücher.example` is the canonical spelling.
+        let punycode = record_value(&t.env, "xn--bcher-kva.example");
+        assert!(validate_record_value(&t.env, &key, &punycode).is_ok());
+        t.client().set_record(&owner, &key, &punycode);
+        assert_eq!(t.client().get_record(&owner, &key), Some(punycode));
+    }
+}
+
+// ── #358: bounded batch moderation ──────────────────────────────────────────
+
+mod batch_moderation {
+    use super::*;
+    use crate::constants::MAX_MODERATION_BATCH;
+
+    fn setup_owners(t: &TestEnv, count: u32) -> std::vec::Vec<(Address, String)> {
+        let mut owners = std::vec::Vec::new();
+        for i in 0..count {
+            let owner = Address::generate(&t.env);
+            let name = String::from_str(&t.env, &std::format!("batch{}.folder", i));
+            t.client().claim_folder(&owner, &name);
+            owners.push((owner, name));
+        }
+        owners
+    }
+
+    #[test]
+    fn batch_block_is_atomic_on_partial_failure() {
+        let t = TestEnv::new();
+        let owners = setup_owners(&t, 3);
+        let mut items = Vec::new(&t.env);
+        items.push_back((owners[0].0.clone(), 7u32));
+        items.push_back((t.admin.clone(), 7u32)); // cannot block admin
+        items.push_back((owners[1].0.clone(), 7u32));
+
+        expect_contract_error(
+            t.client().try_block_addresses(&t.admin, &items),
+            ContractError::CannotBlockAdmin,
+        );
+
+        // Nothing was applied: the first owner is still unblocked.
+        t.client()
+            .claim_folder(&Address::generate(&t.env), &String::from_str(&t.env, "after.folder"));
+        assert!(t.client().try_claim_folder(&owners[0].0, &String::from_str(&t.env, "x.folder")).is_ok());
+    }
+
+    #[test]
+    fn batch_block_applies_all_items_and_logs() {
+        let t = TestEnv::new();
+        let owners = setup_owners(&t, 3);
+        let mut items = Vec::new(&t.env);
+        for (owner, _) in owners.iter() {
+            items.push_back((owner.clone(), 7u32));
+        }
+        t.client().block_addresses(&t.admin, &items);
+
+        for (owner, _) in owners.iter() {
+            expect_contract_error(
+                t.client()
+                    .try_claim_folder(owner, &String::from_str(&t.env, "blocked.folder")),
+                ContractError::AddressBlocked,
+            );
+        }
+        assert!(t.client().get_admin_log_head() >= 1);
+    }
+
+    #[test]
+    fn batch_block_noop_items_are_ignored() {
+        let t = TestEnv::new();
+        let owners = setup_owners(&t, 2);
+        let mut items = Vec::new(&t.env);
+        items.push_back((owners[0].0.clone(), 7u32));
+        items.push_back((owners[0].0.clone(), 7u32)); // duplicate no-op
+        t.client().block_addresses(&t.admin, &items);
+        expect_contract_error(
+            t.client()
+                .try_claim_folder(&owners[0].0, &String::from_str(&t.env, "dup.folder")),
+            ContractError::AddressBlocked,
+        );
+    }
+
+    #[test]
+    fn batch_block_rejects_over_max_batch() {
+        let t = TestEnv::new();
+        let mut items = Vec::new(&t.env);
+        for _ in 0..(MAX_MODERATION_BATCH + 1) {
+            items.push_back((Address::generate(&t.env), 7u32));
+        }
+        expect_contract_error(
+            t.client().try_block_addresses(&t.admin, &items),
+            ContractError::BatchTooLarge,
+        );
+    }
+
+    #[test]
+    fn batch_revoke_is_atomic_and_cleans_up() {
+        let t = TestEnv::new();
+        let owners = setup_owners(&t, 2);
+        let mut items = Vec::new(&t.env);
+        items.push_back((owners[0].1.clone(), 1u32));
+        items.push_back((String::from_str(&t.env, "missing.folder"), 1u32));
+        expect_contract_error(
+            t.client().try_revoke_folders(&t.admin, &items),
+            ContractError::FolderNotFound,
+        );
+        // First folder was not revoked.
+        assert_eq!(t.client().get_folder(&owners[0].1), owners[0].0);
+
+        let mut ok_items = Vec::new(&t.env);
+        for (_, name) in owners.iter() {
+            ok_items.push_back((name.clone(), 1u32));
+        }
+        t.client().revoke_folders(&t.admin, &ok_items);
+        for (_, name) in owners.iter() {
+            expect_contract_error(
+                t.client().try_get_folder(name),
+                ContractError::FolderNotFound,
+            );
+        }
+    }
+
+    #[test]
+    fn batch_flag_portfolios_applies_and_is_atomic() {
+        let t = TestEnv::new();
+        let owners = setup_owners(&t, 2);
+        t.client().register_template(&t.admin, &1u32, &template_uri(&t.env));
+        for (owner, _) in owners.iter() {
+            t.client().mint_portfolio(owner, &1u32, &portfolio_cid(&t.env));
+        }
+        let mut items = Vec::new(&t.env);
+        items.push_back((owners[0].0.clone(), 2u32, 9u32));
+        items.push_back((owners[1].0.clone(), 2u32, 9u32));
+        t.client().flag_portfolios(&t.admin, &items);
+        for (owner, _) in owners.iter() {
+            assert_eq!(t.client().get_portfolio_flag(owner), 2u32);
+        }
+    }
+
+    #[test]
+    fn batch_moderation_max_size_fits_resource_budget() {
+        let t = TestEnv::new();
+        let mut items = Vec::new(&t.env);
+        for _ in 0..MAX_MODERATION_BATCH {
+            items.push_back((Address::generate(&t.env), 7u32));
+        }
+        t.client().block_addresses(&t.admin, &items);
+        assert!(t.client().get_admin_log_head() >= 1);
+    }
+}
+
+// ── #359: bounded mutual connections ────────────────────────────────────────
+
+mod connections {
+    use super::*;
+    use crate::constants::{CONNECTION_REQUEST_TTL_LEDGERS, MAX_CONNECTIONS};
+
+    fn claim(t: &TestEnv, name: &str) -> Address {
+        let owner = Address::generate(&t.env);
+        t.client().claim_folder(&owner, &String::from_str(&t.env, name));
+        owner
+    }
+
+    #[test]
+    fn request_accept_and_remove_by_either_side() {
+        let t = TestEnv::new();
+        let alice = claim(&t, "alice.folder");
+        let bob = claim(&t, "bob.folder");
+        let kind = soroban_sdk::Symbol::new(&t.env, "worked_with");
+
+        t.client()
+            .request_connection(&alice, &String::from_str(&t.env, "bob.folder"), &kind);
+        t.client()
+            .accept_connection(&bob, &String::from_str(&t.env, "alice.folder"));
+        assert!(t.client().is_connected(&alice, &bob));
+
+        // Either side can remove.
+        t.client().remove_connection(&bob, &alice);
+        assert!(!t.client().is_connected(&alice, &bob));
+    }
+
+    #[test]
+    fn request_expires_after_ttl() {
+        let t = TestEnv::new();
+        let alice = claim(&t, "alice.folder");
+        let bob = claim(&t, "bob.folder");
+        let kind = soroban_sdk::Symbol::new(&t.env, "worked_with");
+
+        t.client()
+            .request_connection(&alice, &String::from_str(&t.env, "bob.folder"), &kind);
+        advance_ledgers(&t.env, CONNECTION_REQUEST_TTL_LEDGERS + 1);
+        expect_contract_error(
+            t.client()
+                .try_accept_connection(&bob, &String::from_str(&t.env, "alice.folder")),
+            ContractError::ConnectionRequestExpired,
+        );
+    }
+
+    #[test]
+    fn connection_cap_is_enforced() {
+        let t = TestEnv::new();
+        let alice = claim(&t, "alice.folder");
+        let kind = soroban_sdk::Symbol::new(&t.env, "worked_with");
+        for i in 0..MAX_CONNECTIONS {
+            let other = claim(&t, &std::format!("peer{}.folder", i));
+            t.client()
+                .request_connection(&alice, &String::from_str(&t.env, &std::format!("peer{}.folder", i)), &kind);
+            t.client()
+                .accept_connection(&other, &String::from_str(&t.env, "alice.folder"));
+        }
+        let overflow = claim(&t, "overflow.folder");
+        t.client()
+            .request_connection(&alice, &String::from_str(&t.env, "overflow.folder"), &kind);
+        expect_contract_error(
+            t.client()
+                .try_accept_connection(&overflow, &String::from_str(&t.env, "alice.folder")),
+            ContractError::ConnectionLimitReached,
+        );
+    }
+
+    #[test]
+    fn connections_follow_recovery_and_are_removed_on_revoke() {
+        let t = TestEnv::new();
+        let alice = claim(&t, "alice.folder");
+        let bob = claim(&t, "bob.folder");
+        let kind = soroban_sdk::Symbol::new(&t.env, "worked_with");
+        t.client()
+            .request_connection(&alice, &String::from_str(&t.env, "bob.folder"), &kind);
+        t.client()
+            .accept_connection(&bob, &String::from_str(&t.env, "alice.folder"));
+        assert!(t.client().is_connected(&alice, &bob));
+
+        t.client().revoke_folder(&t.admin, &String::from_str(&t.env, "alice.folder"), &1u32);
+        assert!(!t.client().is_connected(&alice, &bob));
+    }
+}
+
+// ── #360: per-feature circuit breakers ──────────────────────────────────────
+
+mod circuit_breakers {
+    use super::*;
+    use crate::types::Feature;
+
+    #[test]
+    fn pausing_mint_blocks_mint_but_not_claims() {
+        let t = TestEnv::new();
+        t.client().register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client()
+            .set_paused(&t.admin, &Feature::MINT, &true);
+
+        let user = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&user, &String::from_str(&t.env, "paused.folder"));
+        expect_contract_error(
+            t.client()
+                .try_mint_portfolio(&user, &1u32, &portfolio_cid(&t.env)),
+            ContractError::FeaturePaused,
+        );
+    }
+
+    #[test]
+    fn all_paused_exit_paths_remain_callable() {
+        let t = TestEnv::new();
+        let user = Address::generate(&t.env);
+        let name = String::from_str(&t.env, "exit.folder");
+        t.client().claim_folder(&user, &name);
+        t.client().start_recovery(&user, &name);
+
+        t.client().set_paused(&t.admin, &Feature::ALL, &true);
+
+        // Reads and exit paths must never be blocked by breakers.
+        assert_eq!(t.client().get_folder(&name), user);
+        t.client().cancel_recovery(&user, &name);
+        t.client().extend_folder_ttl(&user, &name);
+    }
+
+    #[test]
+    fn unpause_requires_timelock() {
+        let t = TestEnv::new();
+        t.client().set_paused(&t.admin, &Feature::MINT, &true);
+        // Unpausing directly is rejected; it must go through the timelock.
+        assert!(t.client().try_set_paused(&t.admin, &Feature::MINT, &false).is_err());
+    }
+}

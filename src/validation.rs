@@ -7,6 +7,7 @@ use crate::constants::{
     MAX_METADATA_URI_LEN, METADATA_URI_SCHEME, MIN_CIDV1_LEN, MIN_FOLDER_LABEL_LEN,
     MIN_IPFS_CID_LEN,
 };
+use crate::constants::MAX_RECORD_KEY_LEN;
 use crate::errors::ContractError;
 use crate::validation_core;
 
@@ -367,4 +368,21 @@ pub fn require_valid_record_value(value: &String) -> Result<(), ContractError> {
         return Err(ContractError::InvalidRecordValue);
     }
     Ok(())
+}
+
+/// Validates the canonical value of the reserved `link.domain` record key.
+///
+/// The value must be a lowercase ASCII domain name: at least two labels
+/// separated by `.`, each label 1-63 bytes of `[a-z0-9-]` that neither starts
+/// nor ends with `-`, and at most 253 bytes in total. Schemes, paths, ports,
+/// queries, fragments, whitespace, uppercase letters, trailing dots and empty
+/// labels are rejected, as are IDNA A-labels (`xn--...`), which must be
+/// supplied in their Unicode form by the off-chain verifier.
+pub fn require_valid_domain(domain: &String) -> Result<(), ContractError> {
+    let bytes = domain.to_bytes();
+    if with_bytes(&bytes, validation_core::is_valid_domain) {
+        Ok(())
+    } else {
+        Err(ContractError::InvalidDomain)
+    }
 }

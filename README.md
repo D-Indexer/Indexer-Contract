@@ -155,6 +155,13 @@ interface. CI runs `scripts/gen_readme_tables.py --check` and fails on drift.
 | `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
 | `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6 |
 | `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
+| `block_addresses` | `admin: Address, entries: Vec<(Address, String)>` | `admin` (must be an admin) | `blk_batch` | 2, 7, `BatchTooLarge` (42); atomic, all-or-nothing |
+| `revoke_folders` | `admin: Address, entries: Vec<(String, String)>` | `admin` (must be an admin) | `rv_batch` | 2, 7, 42, 4; atomic, all-or-nothing |
+| `flag_portfolios` | `admin: Address, entries: Vec<(Address, PortfolioStatus, String)>` | `admin` (must be an admin) | `flag_batch` | 2, 7, 42, 5; atomic, all-or-nothing |
+| `request_connection` | `from: Address, to_name: String, kind: Symbol` | `from` | `conn_req` | 2, 4, `ConnectionLimitReached` (43), `ConnectionAlreadyExists` (44), `ConnectionSelf` (45) |
+| `accept_connection` | `to: Address, from_name: String` | `to` | `conn_acc` | 2, 4, `ConnectionRequestNotFound` (46), 43, 44 |
+| `remove_connection` | `caller: Address, other_name: String` | `caller` (either side) | `conn_rm` | 2, 4, `ConnectionNotFound` (47) |
+| `set_paused` | `admin: Address, features: u32, paused: bool` | `admin` (must be an admin) | `paused` / `unpaused` | 2, 7, `FeaturePaused` (48), `UnpauseTimelockRequired` (49) |
 <!-- END GENERATED:functions -->
 
 Notes:
@@ -318,6 +325,33 @@ Notes:
   (keys and values are length- and shape-checked, see [docs/VALIDATION.md](docs/VALIDATION.md)),
   and `set_payment_address` stores the address the owner wants payments sent to. Both are
   owner-only and require a claimed Folder name.
+- **Verifiable domain links.** The reserved record key `link.domain` holds a canonical domain
+  (lowercase, IDNA-normalised, no scheme, path or port; non-canonical values are rejected by the
+  validator). Combined with a `FOLDER_NAME` / `FOLDER_OWNER` entry in the domain's
+  `/.well-known/stellar.toml` or a DNS TXT record pointing back to the Folder and address, it
+  forms a two-sided proof that the owner controls the domain. The exact format, the reference
+  verifiers (TypeScript and Python) and the fixtures are described in
+  [docs/LINKED_DOMAINS.md](docs/LINKED_DOMAINS.md); `scripts/stellar_toml.py` parses the
+  stellar.toml side.
+- **Bounded batch moderation.** `block_addresses`, `revoke_folders` and `flag_portfolios` apply
+  up to `MAX_MODERATION_BATCH` items in one admin transaction. Each batch is atomic: if any item
+  fails validation or is a no-op, the whole call reverts and nothing is written. A successful
+  batch emits one summary event (`blk_batch`, `rv_batch`, `flag_batch`) carrying the item count
+  and per-item results, and appends a single admin log entry. The bounds are derived from
+  measured CPU, read and write limits; see [docs/SECURITY.md](docs/SECURITY.md).
+- **Mutual connections.** `request_connection(from, to_name, kind)` stores a pending request in
+  temporary storage; `accept_connection(to, from_name)` writes the edge
+  `Connection(hash(min, max)) -> { kind, since }` and increments both owners' connection
+  counters; `remove_connection(caller, other_name)` lets either side delete it. Each owner is
+  capped at `MAX_CONNECTIONS` (500). There is no on-chain enumeration: `is_connected(a, b)`
+  answers a single pair and the indexer builds the graph from the `conn_*` events. Connections
+  follow recovery to the new owner and are removed on revoke.
+- **Per-feature circuit breakers.** `set_paused(admin, features, paused)` toggles a bitflag set
+  of `Feature`s (claims, mints, updates, economics, …). Pausing takes effect immediately and any
+  admin can do it; unpausing is asymmetric and must go through the admin timelock. Paused entry
+  points fail with `FeaturePaused` (48). Exit paths are never pausable: reads,
+  `cancel_recovery`, `claim_royalties` and `extend_*_ttl` keep working with every feature
+  paused. The incident runbook is in [docs/SECURITY.md](docs/SECURITY.md).
 - **Lease renewal horizon.** `renew_folder` refuses any renewal that would put the expiry
   more than `MAX_LEASE_HORIZON_SECS` (10 years) ahead of the current ledger time, with
   `LeaseHorizonExceeded` (38). Renewing in several smaller steps up to the horizon works.
@@ -424,7 +458,11 @@ fixture, `errors.json`, this README and `src/errors.rs`) is in
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
 | 37 | `AlreadyApproved` | 38 | `SponsorshipExpired` |
 | 39 | `WithdrawDestinationNotAllowed` | 40 | `WithdrawTimelockRequired` |
-| 41 | `DailyWithdrawLimitExceeded` | | |
+| 41 | `DailyWithdrawLimitExceeded` | 42 | `BatchTooLarge` |
+| 43 | `ConnectionLimitReached` | 44 | `ConnectionAlreadyExists` |
+| 45 | `ConnectionSelf` | 46 | `ConnectionRequestNotFound` |
+| 47 | `ConnectionNotFound` | 48 | `FeaturePaused` |
+| 49 | `UnpauseTimelockRequired` | | |
 <!-- END GENERATED:errors -->
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
@@ -447,7 +485,8 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
    `tmpl_set`, `port_mint`, `port_upd`, `port_burn`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`,
    `rec_appr`, `rec_exec`, `rec_cancel`, `roy_claim`, `wd_dest_q`, `wd_dest_ex`, `wd_dest_cx`,
-   `folder_rv`, `pay_set`, `rec_set`. This list is kept in sync with
+   `folder_rv`, `pay_set`, `rec_set`, `blk_batch`, `rv_batch`, `flag_batch`, `conn_req`,
+   `conn_acc`, `conn_rm`, `paused`, `unpaused`. This list is kept in sync with
    [docs/EVENTS.md](docs/EVENTS.md) by a test that fails on any emitted-but-undocumented or
    documented-but-unemitted topic.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
@@ -474,10 +513,11 @@ that changes `src/events.rs` must update it.
 | `src/recovery.rs` | Guardian-based account recovery |
 | `src/access_control.rs` | Admin and owner auth checks |
 | `src/storage.rs`, `src/constants.rs` | All ledger I/O, TTL policy, limits |
-| `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |
+| `src/validation.rs` | Folder name / CID / metadata URI / template ID / `link.domain` rules |
 | `src/events.rs`, `src/errors.rs`, `src/types.rs` | Events, error codes, stored types |
 | `src/test.rs`, `test_snapshots/` | Unit tests and tracked auth snapshots |
-| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py` |
+| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py`, `stellar_toml.py` |
+| `verifiers/` | Reference linked-domain verifiers (TypeScript and Python) with fixtures |
 | `templates/` | Template metadata JSON and its CID manifest |
 | `deployments/` | Deployment records per network |
 
@@ -517,7 +557,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 - [docs/errors-reconciliation.md](docs/errors-reconciliation.md): canonical error codes, the five-source comparison and the client migration note
 - [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
-- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
+- [docs/LINKED_DOMAINS.md](docs/LINKED_DOMAINS.md): `link.domain` format, stellar.toml / DNS TXT proof records and reference verifiers
+- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks, incident runbook (circuit breakers)
 - [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md): which delays are wall-clock and which are ledger-count
 - [docs/adr/0001-recovery-cancel-escalation.md](docs/adr/0001-recovery-cancel-escalation.md): recovery cancel escalation design
 - [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md): sponsored claim deadlines and wallet requirements

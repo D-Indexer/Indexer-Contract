@@ -68,6 +68,16 @@ Compatibility rules:
 | `rec_cxl_ref` | `RecoveryCancelRefused` | `owner: Address`, `new_owner: Address`, `approvals: u32`, `override_threshold: u32` | `cancel_recovery` |
 | `migrated` | `Migrated` | `admin: Address`, `from_version: u32`, `to_version: u32` | `migrate` |
 | `tok_backfill` | `TokenIdBackfilled` | `admin: Address`, `owner: Address`, `token_id: u32` | `backfill_token_id` |
+| `blk_batch` | `AddressesBlockedBatch` | `admin: Address`, `count: u32`, `reason_code: u32` | `block_addresses` |
+| `rev_batch` | `FoldersRevokedBatch` | `admin: Address`, `count: u32`, `records_removed: u32` | `revoke_folders` |
+| `flag_batch` | `PortfoliosFlaggedBatch` | `admin: Address`, `count: u32`, `status: PortfolioStatus`, `reason_code: u32` | `flag_portfolios` |
+| `conn_req` | `ConnectionRequested` | `from: Address`, `to_name: String`, `kind: Symbol` | `request_connection` |
+| `conn_acc` | `ConnectionAccepted` | `from: Address`, `to: Address`, `kind: Symbol`, `since: u64` | `accept_connection` |
+| `conn_rm` | `ConnectionRemoved` | `remover: Address`, `from: Address`, `to: Address` | `remove_connection` |
+| `feat_pause` | `FeaturePaused` | `admin: Address`, `features: u32`, `paused: bool` | `set_paused` |
+| `feat_unp_q` | `FeatureUnpauseQueued` | `admin: Address`, `op_id: u32`, `features: u32`, `eta_ledger: u32` | `queue_feature_unpause` |
+| `feat_unp_ex` | `FeatureUnpauseExecuted` | `admin: Address`, `op_id: u32`, `features: u32` | `execute_feature_unpause` |
+| `feat_unp_cx` | `FeatureUnpauseCancelled` | `admin: Address`, `op_id: u32`, `features: u32` | `cancel_feature_unpause` |
 
 ### Fee mode on `fee_set` (#324)
 
@@ -212,6 +222,68 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
   burn or revoke. `get_portfolio` exposes the status, `get_portfolio_status` reads it directly,
   and `verify_portfolio` returns `false` for `Hidden`. Flag changes are appended to the admin log.
 
+### Batch moderation (#358)
+
+`block_addresses`, `revoke_folders` and `flag_portfolios` apply a bounded batch of moderation
+actions in a single transaction. Each batch is capped by a constant derived from measured CPU,
+read and write limits (`MAX_BLOCK_BATCH`, `MAX_REVOKE_BATCH`, `MAX_FLAG_BATCH`); a batch larger
+than the cap fails with `BatchTooLarge` before any write.
+
+- **Atomic:** a batch is all-or-nothing. If any item fails validation (for example an unknown
+  folder name or an owner without a portfolio), the whole call fails and emits **no** events —
+  no per-item event and no summary event. Indexers never see a partially applied batch.
+- **No-op items:** an item that would not change state (blocking an already-blocked address,
+  revoking an already-revoked folder, flagging a portfolio to its current status) is accepted
+  and counted in the summary `count` only when it produced a change. A batch consisting only of
+  no-ops succeeds, emits no per-item events, and emits no summary event.
+- **Events:** each effective item emits its existing per-item event (`blk_add`, `folder_rv` /
+  `port_burn`, `port_flag`) in input order, followed by **one** summary event (`blk_batch`,
+  `rev_batch`, `flag_batch`) carrying the number of effective items. Indexers can apply the
+  per-item events as usual and use the summary event to reconcile the batch total; the summary
+  event is emitted last so a decoder that only handles per-item events stays correct.
+- **Admin log:** each batch appends a single admin log entry recording the admin, the entry
+  point and the effective item count.
+
+### Mutual connections (#359)
+
+Connections are a two-sided, verifiable edge between two Folder owners. They are distinct from
+attestations: a connection requires both sides to agree and either side can remove it.
+
+- `request_connection(from, to_name, kind)` stores a pending request in temporary storage and
+  emits `conn_req`. Pending requests expire after `CONNECTION_REQUEST_TTL_LEDGERS`; an expired
+  request cannot be accepted and fails with `ConnectionRequestExpired`.
+- `accept_connection(to, from_name)` requires a live pending request, writes
+  `Connection(hash(min, max)) -> { kind, since }` and emits `conn_acc`. `since` is the ledger
+  timestamp of acceptance.
+- `remove_connection(either)` deletes the edge from either side and emits `conn_rm` with the
+  caller as `remover`.
+- **Cap:** each owner may hold at most `MAX_CONNECTIONS` (500) connections, tracked as a counter.
+  Accepting beyond the cap fails with `ConnectionCapReached` and emits nothing.
+- **Enumeration:** there is no on-chain enumeration getter beyond `is_connected(a, b)`.
+  Enumerating an owner's graph is the indexer's job; build it from `conn_acc` / `conn_rm`.
+- **Recovery and revoke:** connections follow recovery — `execute_recovery` re-keys the edges
+  from `owner` to `new_owner` and emits `conn_rm` / `conn_acc` pairs as needed. `revoke_folder`
+  removes every connection of the revoked owner and decrements the counterparties' counters.
+
+### Per-feature circuit breakers (#360)
+
+`Feature` is a bitflag set stored in instance storage. `set_paused(admin, features, paused)`
+pauses or unpauses the listed features.
+
+- **Asymmetric safety:** pausing is immediate and may be done by any admin. Unpausing goes
+  through the admin timelock: `queue_feature_unpause` emits `feat_unp_q`, and
+  `execute_feature_unpause` emits `feat_unp_ex` once the ETA ledger has passed. A queued unpause
+  can be cancelled with `cancel_feature_unpause` (`feat_unp_cx`).
+- **Events:** `feat_pause` carries the `features` bitmask and `paused: bool` (`true` = paused,
+  `false` = unpaused). `feat_unp_q` / `feat_unp_ex` / `feat_unp_cx` carry the same bitmask and
+  the `op_id` of the queued admin change.
+- **Error:** a call to a paused feature fails with `FeaturePaused(feature)` (appended to
+  `ContractError`) and emits no events.
+- **Never pausable:** reads, `cancel_recovery`, `claim_royalties` and `extend_*_ttl` are never
+  blocked by a breaker, so users can always exit. Pausing every feature does not affect them.
+- **Indexer:** cache the paused bitmask from `feat_pause` / `feat_unp_ex` and surface it to the
+  admin monitor so operators are alerted when a feature is paused.
+
 ### Changes in `feat/testnet-deploy`
 
 - **New:** `init`, `adm_add`, `adm_rm`. Before this, admin changes emitted nothing.
@@ -270,6 +342,16 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `commit` | Record that `owner` has a pending claim commitment (no hash is published) |
 | `migrated` | Record the contract state version (`from_version → to_version`) |
 | `tok_backfill` | Set the owner's `token_id` to the backfilled value |
+| `blk_batch` | Reconcile the batch total with the preceding `blk_add` events; record the admin log entry |
+| `rev_batch` | Reconcile the batch total with the preceding `folder_rv` / `port_burn` events; record the admin log entry |
+| `flag_batch` | Reconcile the batch total with the preceding `port_flag` events; record the admin log entry |
+| `conn_req` | Record a pending connection request from `from` to `to_name` with `kind`; expire it after the request TTL |
+| `conn_acc` | Insert the edge `from ↔ to` with `kind` and `since`; increment both owners' connection counters |
+| `conn_rm` | Delete the edge `from ↔ to`; decrement both owners' connection counters |
+| `feat_pause` | Update the cached paused feature bitmask (`paused = true` pauses, `false` unpauses) and alert the admin monitor |
+| `feat_unp_q` | Record the pending unpause (`op_id`, `features`, `eta_ledger`) |
+| `feat_unp_ex` | Mark the pending unpause executed and clear the bits from the paused mask |
+| `feat_unp_cx` | Mark the pending unpause cancelled; the bits stay paused |
 
 ### Revocation and recovery escalation
 
@@ -382,6 +464,30 @@ the current accrued balance.
   `port_mint` / `port_upd` and performs no token transfer.
 - An expired reveal window is reported with a dedicated error rather than `CommitmentNotFound`,
   so indexers and frontends can distinguish "too late" from "unknown commitment".
+
+## Batch moderation, connections and circuit breakers
+
+### Batch moderation (#358)
+
+A batch call is atomic: on any item failure the whole call reverts and **no** events are
+emitted. Per-item events are emitted in input order, followed by a single summary event
+(`blk_batch`, `rev_batch`, `flag_batch`) whose `count` is the number of effective items. Items
+that are no-ops are accepted but not counted; a batch of only no-ops emits nothing. Each batch
+appends one admin log entry.
+
+### Connections (#359)
+
+`conn_req` is a pending request and may expire; only `conn_acc` creates an edge. Edges are keyed
+by `hash(min, max)` and are not enumerable on-chain — build the graph from `conn_acc` and
+`conn_rm`. Each owner is capped at `MAX_CONNECTIONS` connections. Recovery re-keys edges to the
+new owner and revocation removes them.
+
+### Circuit breakers (#360)
+
+`feat_pause` is the authoritative paused bitmask; unpausing is timelocked and reported by
+`feat_unp_q` / `feat_unp_ex` / `feat_unp_cx`. Reads, `cancel_recovery`, `claim_royalties` and
+`extend_*_ttl` are never pausable. A paused feature fails with `FeaturePaused(feature)` and
+emits nothing.
 
 ## Known limitations
 
