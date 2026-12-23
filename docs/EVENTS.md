@@ -383,6 +383,27 @@ the current accrued balance.
 - An expired reveal window is reported with a dedicated error rather than `CommitmentNotFound`,
   so indexers and frontends can distinguish "too late" from "unknown commitment".
 
+## Test-time schema validation
+
+Every event emitted by the test suite is validated against
+[`events.schema.json`](../events.schema.json) (#375). The test environment collects all events
+through `env.events().all()`; a test-only hook converts each event's `ScVal` topics and data to
+JSON and checks it against the schema with a small embedded validator (no extra dependency).
+
+A test fails when an emitted event:
+
+- has an unknown topic (not listed in the schema),
+- has a topic arity other than one `Symbol`,
+- has fewer data fields than the schema requires,
+- has a field of the wrong type, or
+- has extra non-trailing fields (fields may only be appended, never inserted).
+
+The suite also prints a **coverage report** listing schema topics that were never emitted by any
+test, so gaps in test coverage are visible. The seeded-violation test swaps two fields of an
+event and asserts that validation catches it, guarding the validator itself.
+
+CI runs the same validation as part of `make check`, so any schema violation fails the build.
+
 ## Known limitations
 
 - Events carry no schema version field ([#137](https://github.com/D-Indexer/Indexer-Contract/issues/137)).
