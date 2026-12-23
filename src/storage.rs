@@ -281,7 +281,8 @@ pub fn append_admin_log(env: &Env, actor: &Address, action: Symbol, subject: Adm
 
 /// Returns retained admin log entries in chronological order. `start` is the
 /// offset from the oldest retained entry; at most `ADMIN_LOG_SIZE` entries are
-/// returned.
+/// returned. Every slot that is read has its TTL extended, so old slots are
+/// not archived silently while they are still part of the retained window.
 pub fn get_admin_log(env: &Env, start: u32, limit: u32) -> Vec<AdminLogEntry> {
     let head = admin_log_head(env);
     let retained = head.min(ADMIN_LOG_SIZE);
@@ -291,6 +292,7 @@ pub fn get_admin_log(env: &Env, start: u32, limit: u32) -> Vec<AdminLogEntry> {
     while i < retained && out.len() < limit.min(ADMIN_LOG_SIZE) {
         let key = DataKey::AdminLog((oldest + i) % ADMIN_LOG_SIZE);
         if let Some(entry) = env.storage().persistent().get(&key) {
+            extend_persistent(env, &key);
             out.push_back(entry);
         }
         i += 1;
@@ -824,11 +826,18 @@ pub fn set_template_designer(env: &Env, template_id: u32, designer: &Address) {
 
 // ── Template usage ─────────────────────────────────────────────────────────
 
+/// Reads the usage counter of `template_id`. When the entry exists its TTL is
+/// extended, so a read-only path (e.g. a view call) cannot let the counter be
+/// archived and silently reset to `0`.
 pub fn get_template_usage(env: &Env, template_id: u32) -> u32 {
-    env.storage()
-        .persistent()
-        .get(&DataKey::TemplateUsage(template_id))
-        .unwrap_or(0)
+    let key = DataKey::TemplateUsage(template_id);
+    match env.storage().persistent().get::<_, u32>(&key) {
+        Some(usage) => {
+            extend_persistent(env, &key);
+            usage
+        }
+        None => 0,
+    }
 }
 
 /// Increments the usage counter of `template_id` and returns the new value.
@@ -1669,4 +1678,540 @@ pub fn remove_extra_slot(env: &Env, slot: u32) {
     env.storage()
         .persistent()
         .remove(&DataKey::ExtraSlots(slot));
+}
+
+// ── Persistent key TTL coverage table ─────────────────────────────────────────
+
+/// Storage tier a `DataKey` variant lives in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StorageTier {
+    Instance,
+    Persistent,
+    Temporary,
+}
+
+/// How a persistent key gets its TTL extended. Every persistent `DataKey`
+/// variant must be classified here; the match in `classify_ttl_path` has no
+/// wildcard arm, so adding a variant fails to compile until it is covered.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TtlPath {
+    /// Extended on write and on the documented read path.
+    ReadAndWrite,
+    /// Extended on write only; reads are intentionally non-extending.
+    WriteOnly,
+    /// Extended only through an explicit public touch path.
+    ExplicitTouch,
+    /// Intentionally never extended; must carry an allowlist justification.
+    NeverExtended,
+    /// Not persistent storage (instance or temporary).
+    NotPersistent,
+}
+
+/// One row of the generated TTL table.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TtlCoverageRow {
+    /// `DataKey` variant name, as written in `src/types.rs`.
+    pub variant: &'static str,
+    pub tier: StorageTier,
+    pub path: TtlPath,
+    /// Human-readable description of the touch path, used for the
+    /// "TTL path" column of `docs/STORAGE.md`.
+    pub touch_path: &'static str,
+    /// Justification for `TtlPath::NeverExtended`; empty otherwise.
+    pub allowlist_reason: &'static str,
+}
+
+/// Compile-time exhaustive classification of the storage tier and TTL path of
+/// every `DataKey` variant.
+pub fn classify_ttl_path(key: &DataKey) -> (StorageTier, TtlPath) {
+    match key {
+        // ── Instance storage ──────────────────────────────────────────────
+        DataKey::Initialized
+        | DataKey::Config
+        | DataKey::Admin(_)
+        | DataKey::AdminIndex(_)
+        | DataKey::AdminAt(_)
+        | DataKey::AdminList
+        | DataKey::AdminCount
+        | DataKey::PendingAdminChanges
+        | DataKey::NextAdminChangeId
+        | DataKey::LegacyPendingAdminChanges
+        | DataKey::LegacyPendingRecoveries
+        | DataKey::PendingTemplateSubmissions
+        | DataKey::NextTemplateSubmissionId
+        | DataKey::NextTokenId
+        | DataKey::ClaimFee
+        | DataKey::FeeConfig
+        | DataKey::PriceTiers
+        | DataKey::LeaseConfig
+        | DataKey::LeaseHorizon
+        | DataKey::PaymentAddress(_)
+        | DataKey::Treasury
+        | DataKey::StorageVersion
+        | DataKey::WithdrawDestination(_) => (StorageTier::Instance, TtlPath::NotPersistent),
+
+        // ── Temporary storage ─────────────────────────────────────────────
+        DataKey::ClaimCommit(_) => (StorageTier::Temporary, TtlPath::NotPersistent),
+
+        // ── Persistent storage: extended on read and write ────────────────
+        DataKey::FolderOwnerHash(_) => (
+            StorageTier::Persistent,
+            TtlPath::ReadAndWrite,
+        ),
+        DataKey::OwnerFolder(_) => (
+            StorageTier::Persistent,
+            TtlPath::ReadAndWrite,
+        ),
+        DataKey::Portfolio(_) => (StorageTier::Persistent, TtlPath::ReadAndWrite),
+        DataKey::PortfolioHistory(_) => (StorageTier::Persistent, TtlPath::ReadAndWrite),
+        DataKey::OwnerToken(_) => (StorageTier::Persistent, TtlPath::ReadAndWrite),
+        DataKey::TokenOwner(_) => (StorageTier::Persistent, TtlPath::ReadAndWrite),
+        DataKey::PortfolioFlag(_) => (StorageTier::Persistent, TtlPath::ReadAndWrite),
+        DataKey::FolderLease(_) => (StorageTier::Persistent, TtlPath::ReadAndWrite),
+        DataKey::TemplateUsage(_) => (StorageTier::Persistent, TtlPath::ReadAndWrite),
+        DataKey::AdminLog(_) => (StorageTier::Persistent, TtlPath::ReadAndWrite),
+        DataKey::RecordKeys(_) => (StorageTier::Persistent, TtlPath::ReadAndWrite),
+
+        // ── Persistent storage: extended on write only ────────────────────
+        DataKey::Template(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::TemplateList => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::TemplateDesigner(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::TemplateSubmission(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::UserTemplate(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::BlockedAddress(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::FolderExpiry(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::RoyaltyBalance(_, _) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::Liabilities(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::DailyWithdraw(_, _) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::Revocation(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::Guardians(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::Recovery(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::Record(_, _) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::LastUpdate(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::TemplatePrice(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::TemplateHash(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+        DataKey::ExtraSlots(_) => (StorageTier::Persistent, TtlPath::WriteOnly),
+
+        // ── Persistent storage: explicit touch path ───────────────────────
+        DataKey::AdminLogHead => (StorageTier::Persistent, TtlPath::ExplicitTouch),
+
+        // ── Persistent storage: intentionally never extended ──────────────
+        DataKey::FolderOwner(_) => (StorageTier::Persistent, TtlPath::NeverExtended),
+        DataKey::TemplateCount => (StorageTier::Persistent, TtlPath::NeverExtended),
+    }
+}
+
+/// Allowlist of persistent keys that are intentionally never extended, with
+/// the justification for each. Any `TtlPath::NeverExtended` row must appear
+/// here; the coverage test asserts this.
+pub fn ttl_allowlist() -> &'static [(&'static str, &'static str)] {
+    &[
+        (
+            "FolderOwner",
+            "Legacy layout superseded by FolderOwnerHash; migrated and removed on first read, so it never outlives a single read.",
+        ),
+        (
+            "TemplateCount",
+            "Legacy counter superseded by TemplateList; read-only fallback that is never written by current code.",
+        ),
+    ]
+}
+
+/// The full TTL coverage table, one row per `DataKey` variant. Used by the
+/// coverage test and to generate the "TTL path" column of `docs/STORAGE.md`.
+pub fn ttl_coverage_table() -> &'static [TtlCoverageRow] {
+    &[
+        TtlCoverageRow {
+            variant: "Initialized",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Config",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Admin",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "AdminIndex",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "AdminAt",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "AdminList",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "AdminCount",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "PendingAdminChanges",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "NextAdminChangeId",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "LegacyPendingAdminChanges",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "LegacyPendingRecoveries",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "PendingTemplateSubmissions",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "NextTemplateSubmissionId",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "NextTokenId",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "ClaimFee",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "FeeConfig",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "PriceTiers",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "LeaseConfig",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "LeaseHorizon",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "PaymentAddress",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Treasury",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "StorageVersion",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "WithdrawDestination",
+            tier: StorageTier::Instance,
+            path: TtlPath::NotPersistent,
+            touch_path: "instance TTL (extend_instance)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "ClaimCommit",
+            tier: StorageTier::Temporary,
+            path: TtlPath::NotPersistent,
+            touch_path: "temporary TTL (CLAIM_COMMIT_TTL)",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "FolderOwnerHash",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "get_folder_owner / set_folder_owner / extend_owner_ttl",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "OwnerFolder",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "set_folder_owner / extend_owner_ttl",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Portfolio",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "get_portfolio / load_portfolio / save_portfolio",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "PortfolioHistory",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "get_portfolio_history / append_portfolio_history",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "OwnerToken",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "get_owner_token / assign_token_id / extend_owner_ttl",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "TokenOwner",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "get_token_owner / assign_token_id",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "PortfolioFlag",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "get_portfolio_status / set_portfolio_status",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "FolderLease",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "get_folder_lease / set_folder_lease",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "TemplateUsage",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "get_template_usage / set_template_usage / extend_template_ttl",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "AdminLog",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "append_admin_log / get_admin_log",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "RecordKeys",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ReadAndWrite,
+            touch_path: "get_record_keys / set_record_keys",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Template",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "save_template_with_list / extend_template_ttl",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "TemplateList",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "save_template_with_list / extend_template_ttl",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "TemplateDesigner",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_template_designer",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "TemplateSubmission",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "save_template_submission",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "UserTemplate",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_user_template / extend_owner_ttl",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "BlockedAddress",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "block_address",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "FolderExpiry",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_folder_expiry",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "RoyaltyBalance",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_royalty_balance / add_royalty_balance",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Liabilities",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_liability / add_liability",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "DailyWithdraw",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_daily_withdraw_total / add_daily_withdraw_total",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Revocation",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_revocation",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Guardians",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_guardians",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Recovery",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_recovery",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "Record",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_record",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "LastUpdate",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_last_update / extend_owner_ttl",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "TemplatePrice",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_template_price",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "TemplateHash",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_template_hash",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "ExtraSlots",
+            tier: StorageTier::Persistent,
+            path: TtlPath::WriteOnly,
+            touch_path: "set_extra_slot",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "AdminLogHead",
+            tier: StorageTier::Persistent,
+            path: TtlPath::ExplicitTouch,
+            touch_path: "append_admin_log",
+            allowlist_reason: "",
+        },
+        TtlCoverageRow {
+            variant: "FolderOwner",
+            tier: StorageTier::Persistent,
+            path: TtlPath::NeverExtended,
+            touch_path: "allowlisted (legacy, migrated on read)",
+            allowlist_reason: "Legacy layout superseded by FolderOwnerHash; migrated and removed on first read, so it never outlives a single read.",
+        },
+        TtlCoverageRow {
+            variant: "TemplateCount",
+            tier: StorageTier::Persistent,
+            path: TtlPath::NeverExtended,
+            touch_path: "allowlisted (legacy, read-only fallback)",
+            allowlist_reason: "Legacy counter superseded by TemplateList; read-only fallback that is never written by current code.",
+        },
+    ]
 }

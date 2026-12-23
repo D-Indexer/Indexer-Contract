@@ -131,16 +131,59 @@ then executes the change and prints the new wasm hash. Use `--queue-only` to sto
 If you need to move to a different contract instead, deploy a new contract, then update
 `CONTRACT_ID` in `Indexer-Frontend` and `Indexer-Backend` and re-index from the new contract.
 
-## Reproducible build (Docker)
+## Reproducible build
 
-`make docker-build` builds the optimized wasm inside the pinned `linux/amd64`
-image from the `Dockerfile` (base image by digest, rustup and Stellar CLI
-checksum-verified, non-root user, fixed paths) and prints its sha256. Apple
-Silicon runs the same image under emulation. `.devcontainer/` opens the `dev`
-stage of the same image. CI checks that the Docker and native hashes match.
+`make verify-deployment` assumes that rebuilding the source with the pinned toolchain reproduces
+the deployed wasm hash. That only holds if every input to the build is deterministic: the
+toolchain, the host target, the build paths and the optimizer.
 
-Expected hash: at `8fc9510` both `make docker-build` and the native
-`make build-optimized` produced
-`b262c3163359fb81adb20f0c6d6623579a5df02ee6221f4bf31d76487fb32055` on
-x86_64 Linux. The current `main` does not compile (see the PR description),
-so its hash will be recorded once that is fixed.
+### Supported environments
+
+The optimized wasm is expected to be byte-identical across all of these:
+
+| Environment | How it is built | Notes |
+| --- | --- | --- |
+| Ubuntu x86_64 (GitHub `ubuntu-latest`) | `make build-optimized` | Native build, `wasm32v1-none` target |
+| Ubuntu arm64 (GitHub `ubuntu-24.04-arm`) | `make build-optimized` | Native build, `wasm32v1-none` target |
+| Docker image (`Dockerfile`) | `make docker-build` | Pinned `linux/amd64` base image by digest, fixed paths, non-root user |
+| macOS developer machine | `make build-optimized` | Apple Silicon runs the Docker image under emulation |
+
+Anything else (a different Rust or Stellar CLI version, a different `wasm-opt`, a host without the
+pinned target, or a build outside the repository root with an unpinned path) is unsupported and may
+produce a different hash.
+
+### Pinned toolchain requirements
+
+- Rust and the `wasm32v1-none` target exactly as pinned in `rust-toolchain.toml` (installed
+  automatically by `rustup`).
+- Stellar CLI 28.1.0, as recorded in `deployments/<network>.json` and checked by
+  `make verify-deployment`.
+- `wasm-opt` from the version pinned by the build (the Docker image installs it by checksum).
+- The release profile strips symbols, and SEP-0055 metadata must contain no timestamp or local
+  path. Do not add build scripts, `env!`-style path captures or `--remap-path-prefix` overrides that
+  reintroduce them.
+
+### Verifying hashes across hosts
+
+CI runs a matrix job (`.github/workflows/release.yml`) that builds the optimized wasm on Ubuntu
+x86_64, Ubuntu arm64 and in the Docker image, each from a different checkout path, and compares the
+sha256 of every artifact. On a mismatch the job fails and uploads both wasms plus a
+`wasm-objdump`/`diffoscope` diff as artifacts.
+
+To check locally against a deployed contract:
+
+```bash
+make build-optimized
+sha256sum target/wasm32v1-none/release/<contract>.wasm
+make docker-build
+make verify-deployment NETWORK=testnet
+```
+
+`make docker-build` builds the optimized wasm inside the pinned `linux/amd64` image from the
+`Dockerfile` (base image by digest, rustup and Stellar CLI checksum-verified, non-root user, fixed
+paths) and prints its sha256. Apple Silicon runs the same image under emulation. `.devcontainer/`
+opens the `dev` stage of the same image.
+
+Expected hash: at `8fc9510` both `make docker-build` and the native `make build-optimized` produced
+`b262c3163359fb81adb20f0c6d6623579a5df02ee6221f4bf31d76487fb32055` on x86_64 Linux. The current
+`main` does not compile (see the PR description), so its hash will be recorded once that is fixed.

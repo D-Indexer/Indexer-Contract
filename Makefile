@@ -1,9 +1,15 @@
-.PHONY: errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
+.PHONY: errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash wasm-hash-file repro-wasm script-check snapshot-list check clean docker-build ttl-coverage perf-budget
 
 STELLAR_CLI_VERSION ?= 28.1.0
 WASM_OUT_DIR := target/stellar
 OPTIMIZED_WASM := $(WASM_OUT_DIR)/indexer_contract.wasm
 DOCKER_WASM := target/docker/indexer_contract.wasm
+# Where the reproducibility matrix writes the sha256 of the optimized wasm.
+WASM_HASH_FILE ?= $(WASM_OUT_DIR)/indexer_contract.wasm.sha256
+# Optional checkout path used by the reproducibility matrix (defaults to the
+# current directory). Kept separate from the build so CI can build from a
+# different path without touching the source tree.
+REPRO_CHECKOUT ?= .
 
 help:
 	@echo "Available targets:"
@@ -15,7 +21,11 @@ help:
 	@echo "  build-wasm    Build release WASM with Stellar CLI (unoptimized)"
 	@echo "  build-optimized Build optimized WASM with Stellar CLI -> $(OPTIMIZED_WASM)"
 	@echo "  wasm-hash     Print the sha256 (on-chain wasm hash) of the optimized WASM"
+	@echo "  wasm-hash-file Write the sha256 of the optimized WASM to $(WASM_HASH_FILE)"
+	@echo "  repro-wasm    Build the optimized WASM from REPRO_CHECKOUT and record its hash"
 	@echo "  verify-deployment Verify a deployment's source commit and wasm hash (NETWORK=testnet)"
+	@echo "  ttl-coverage  Run the persistent-key TTL coverage test"
+	@echo "  perf-budget   Run the max-fill read budget tests"
 	@echo "  script-check  Validate scripts, errors.json and README table drift"
 	@echo "  errors-json   Regenerate errors.json from src/errors.rs"
 	@echo "  errors-lock   Verify errors.lock.json is append-only and matches errors.json"
@@ -72,6 +82,30 @@ optimize-wasm: build-optimized
 
 wasm-hash: build-optimized
 	@sha256sum $(OPTIMIZED_WASM) | cut -d' ' -f1
+
+# Record the optimized wasm hash in a file so CI jobs can compare it across
+# runners, toolchains and checkout paths.
+wasm-hash-file: build-optimized
+	@sha256sum $(OPTIMIZED_WASM) | cut -d' ' -f1 > $(WASM_HASH_FILE)
+	@cat $(WASM_HASH_FILE)
+
+# Reproducibility matrix entry point: build the optimized wasm from
+# REPRO_CHECKOUT (which may be a different path than the current directory)
+# and write its hash to WASM_HASH_FILE.
+repro-wasm:
+	@test -d "$(REPRO_CHECKOUT)" || { echo "REPRO_CHECKOUT '$(REPRO_CHECKOUT)' is not a directory" >&2; exit 1; }
+	$(MAKE) -C "$(REPRO_CHECKOUT)" build-optimized WASM_OUT_DIR="$(abspath $(WASM_OUT_DIR))"
+	@sha256sum "$(abspath $(WASM_OUT_DIR))/indexer_contract.wasm" | cut -d' ' -f1 > "$(WASM_HASH_FILE)"
+	@cat "$(WASM_HASH_FILE)"
+
+# Persistent-key TTL coverage: every persistent DataKey must have an extension
+# path or an allowlist entry (see docs/STORAGE.md).
+ttl-coverage:
+	cargo test --locked --test ttl_coverage -- --nocapture
+
+# Worst-case resource budgets for every collection read at maximum fill.
+perf-budget:
+	cargo test --locked --test perf_budget -- --nocapture
 
 verify-deployment:
 	@./scripts/verify-deployment.sh "$(NETWORK)"
@@ -142,7 +176,7 @@ snapshot-check:
 		exit 1; \
 	}
 
-check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check sdk-guard lockfile-check errors-lock
+check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check sdk-guard lockfile-check errors-lock ttl-coverage perf-budget
 
 # Reproducible build in the pinned linux/amd64 image (see Dockerfile).
 docker-build:
