@@ -2,8 +2,8 @@ use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
 
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
 use crate::constants::{
-    MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
-    SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
+    MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MAX_TTL_LEDGERS, MIN_REVEAL_DELAY,
+    REVEAL_WINDOW, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
 };
 use crate::types::Limits;
 use crate::errors::ContractError;
@@ -250,6 +250,9 @@ pub(crate) struct ClaimPlan {
     expiry: Option<u64>,
     /// Fee quote snapshot (token, treasury, amount) for this claim.
     fee: pricing::FeeQuote,
+    /// Optional custom persistent-entry TTL (in ledgers) requested at claim
+    /// time, already validated against the network maximum.
+    ttl_ledgers: Option<u32>,
 }
 
 /// Validation phase of a claim: checks every rule without writing to
@@ -258,6 +261,17 @@ pub(crate) fn check_claim(
     env: &Env,
     owner: &Address,
     folder_name: &String,
+) -> Result<ClaimPlan, ContractError> {
+    check_claim_with_ttl(env, owner, folder_name, None)
+}
+
+/// Same as `check_claim`, but lets the caller request a custom persistent
+/// entry TTL (in ledgers) bounded by the network maximum.
+pub(crate) fn check_claim_with_ttl(
+    env: &Env,
+    owner: &Address,
+    folder_name: &String,
+    ttl_ledgers: Option<u32>,
 ) -> Result<ClaimPlan, ContractError> {
     validation::require_valid_folder_name(folder_name)?;
     if storage::get_revocation(env, folder_name).is_some() {
@@ -292,7 +306,30 @@ pub(crate) fn check_claim(
         release_previous,
         expiry,
         fee,
+        ttl_ledgers,
     })
+}
+
+/// Maximum persistent-entry TTL (in ledgers) the network allows. Read from
+/// the host where available, otherwise the constant validated in tests.
+pub fn max_entry_ttl_ledgers(env: &Env) -> u32 {
+    let host_max = env.ledger().max_entry_ttl();
+    if host_max == 0 {
+        MAX_TTL_LEDGERS
+    } else {
+        host_max
+    }
+}
+
+/// Validates a requested persistent-entry TTL against the network maximum.
+/// `None` means "use the default horizon".
+pub fn validate_ttl_ledgers(env: &Env, ttl_ledgers: Option<u32>) -> Result<Option<u32>, ContractError> {
+    match ttl_ledgers {
+        None => Ok(None),
+        Some(0) => Err(ContractError::InvalidTtl),
+        Some(ttl) if ttl > max_entry_ttl_ledgers(env) => Err(ContractError::InvalidTtl),
+        Some(ttl) => Ok(Some(ttl)),
+    }
 }
 
 /// Write phase of a claim: collects the quoted fee, writes the mappings and
@@ -343,8 +380,24 @@ pub(crate) fn apply_claim(
             },
         );
     }
+    if let Some(ttl) = plan.ttl_ledgers {
+        storage::extend_owner_ttl(env, owner, ttl);
+    }
     events::folder_claimed(env, owner, folder_name, fee_paid);
     fee_paid
+}
+
+/// Extends every persistent entry keyed by `owner` to a custom TTL horizon
+/// (in ledgers), bounded by the network maximum. TTL is a storage-rent
+/// horizon, not ownership: it never changes who owns the name.
+pub fn extend_owner_ttl_to(env: &Env, owner: &Address, ledgers: u32) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    if storage::is_blocked(env, owner) {
+        return Err(ContractError::AddressBlocked);
+    }
+    let ttl = validate_ttl_ledgers(env, Some(ledgers))?.ok_or(ContractError::InvalidTtl)?;
+    storage::extend_owner_ttl(env, owner, ttl);
+    Ok(())
 }
 
 /// Extends the owner's lease by `periods` lease periods, counted from the
@@ -664,6 +717,19 @@ mod tests {
             })
         }
 
+        fn claim_with_ttl(
+            &self,
+            owner: &Address,
+            name: &String,
+            ttl_ledgers: Option<u32>,
+        ) -> Result<i128, ContractError> {
+            let env = self.env;
+            env.as_contract(&self.contract, || {
+                let plan = check_claim_with_ttl(env, owner, name, ttl_ledgers)?;
+                Ok(apply_claim(env, owner, owner, name, plan))
+            })
+        }
+
         fn owner_of(&self, name: &String) -> Option<Address> {
             let env = self.env;
             env.as_contract(&self.contract, || storage::get_folder_owner(env, name))
@@ -845,5 +911,35 @@ mod tests {
         assert!(new_expiry.is_ok());
         assert_eq!(h.balance(&owner), 700);
         assert_eq!(h.balance(&h.treasury), 300);
+    }
+
+    #[test]
+    fn custom_ttl_is_bounded_by_network_max() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice");
+        let max = max_entry_ttl_ledgers(&env);
+        assert!(h.claim_with_ttl(&owner, &n, Some(max + 1)).is_err());
+        assert!(h.claim_with_ttl(&owner, &n, Some(0)).is_err());
+        assert_eq!(h.owner_of(&n), None);
+        assert_eq!(h.claim_with_ttl(&owner, &n, Some(max)), Ok(0));
+        assert_eq!(h.owner_of(&n), Some(owner.clone()));
+    }
+
+    #[test]
+    fn extend_owner_ttl_to_rejects_out_of_range() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice");
+        assert_eq!(h.claim(&owner, &n), Ok(0));
+        let max = max_entry_ttl_ledgers(&env);
+        let too_big = env.as_contract(&h.contract, || extend_owner_ttl_to(&env, &owner, max + 1));
+        assert!(too_big.is_err());
+        let zero = env.as_contract(&h.contract, || extend_owner_ttl_to(&env, &owner, 0));
+        assert!(zero.is_err());
+        let ok = env.as_contract(&h.contract, || extend_owner_ttl_to(&env, &owner, max));
+        assert_eq!(ok, Ok(()));
     }
 }

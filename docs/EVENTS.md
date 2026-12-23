@@ -68,6 +68,7 @@ Compatibility rules:
 | `rec_cxl_ref` | `RecoveryCancelRefused` | `owner: Address`, `new_owner: Address`, `approvals: u32`, `override_threshold: u32` | `cancel_recovery` |
 | `migrated` | `Migrated` | `admin: Address`, `from_version: u32`, `to_version: u32` | `migrate` |
 | `tok_backfill` | `TokenIdBackfilled` | `admin: Address`, `owner: Address`, `token_id: u32` | `backfill_token_id` |
+| `ttl_ext` | `OwnerTtlExtended` | `owner: Address`, `ttl_ledgers: u32` | `extend_owner_ttl_to` |
 
 ### Fee mode on `fee_set` (#324)
 
@@ -135,6 +136,24 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 - Both paths share one validation phase and one write phase, so `folder_cl.fee_paid` is always
   the amount actually transferred by the fee token (0 when no fee is configured), and no token
   transfer happens if any validation fails.
+
+### Prepaid rent horizon (#361)
+
+- **New:** `ttl_ext` is emitted by `extend_owner_ttl_to(owner, ledgers)` with the owner and the
+  requested `ttl_ledgers`. It is emitted only when the call succeeds; a request above
+  `max_entry_ttl` fails with `InvalidTtl` and emits nothing.
+- **New argument:** `claim_and_mint_v2(..., ttl_ledgers: Option<u32>)` accepts an optional
+  horizon for the persistent entries written by the claim. `None` keeps the default horizon
+  (~120 days); `Some(n)` is bounded by the network `max_entry_ttl` (~180 days). The emitted
+  events are unchanged (`folder_cl`, then `port_mint`); the TTL is not part of the event data.
+- **Semantics:** TTL is a rent prepayment, not ownership. Extending TTL never changes the
+  `owner ↔ folder_name` mapping, the lease expiry, or the portfolio; it only keeps the storage
+  entries alive longer. Indexers should not treat `ttl_ext` as a claim, renewal or transfer.
+- **Fee previews:** `can_claim` previews report the claim fee only. The resource fee for the
+  longer TTL is charged by the network and is not part of the preview; clients should read it
+  from a transaction simulation (`simulateTransaction`) of the claim call.
+- **Indexer:** on `ttl_ext`, optionally record the owner's last requested horizon for display.
+  No identity or portfolio state changes.
 
 ### Fee reporting (`folder_cl.fee_paid`)
 
@@ -270,6 +289,7 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `commit` | Record that `owner` has a pending claim commitment (no hash is published) |
 | `migrated` | Record the contract state version (`from_version → to_version`) |
 | `tok_backfill` | Set the owner's `token_id` to the backfilled value |
+| `ttl_ext` | Optionally record the owner's requested storage horizon; no identity, lease or portfolio change |
 
 ### Revocation and recovery escalation
 
@@ -363,6 +383,26 @@ capped at `MAX_LEASE_HORIZON_SECS` ahead of the current ledger time. A renewal w
 would exceed `now + MAX_LEASE_HORIZON_SECS` fails with `InvalidRenewal`. Renewing in several
 smaller steps up to the horizon is allowed. The horizon is exposed by `get_limits`.
 
+## Storage TTL and prepaid rent
+
+Every persistent entry written by a claim is extended to a default horizon of roughly 120 days.
+Users who want their Folder's storage to stay live longer can prepay a longer horizon:
+
+- `claim_and_mint_v2(..., ttl_ledgers: Option<u32>)` sets the horizon for the entries written by
+  the claim. `None` uses the default; `Some(n)` is bounded by the network `max_entry_ttl`
+  (~180 days).
+- `extend_owner_ttl_to(owner, ledgers)` extends an existing owner's entries to `ledgers` and
+  emits `ttl_ext`. Requests above `max_entry_ttl` fail with `InvalidTtl`.
+
+What a user is buying: TTL is **rent**, not ownership. Extending TTL keeps the contract's storage
+entries alive so the record is not archived; it does not change who owns the name, when the lease
+expires, or the portfolio. A longer TTL can be topped up again later, and the rent pool or keeper
+can continue extending beyond the network maximum in successive calls.
+
+The rent cost is a network resource fee, not a contract fee. `can_claim` previews report only the
+claim fee; to show the total cost of a longer horizon, simulate the claim call
+(`simulateTransaction`) and read the resource fee from the simulation result.
+
 ## Royalty claims
 
 Designer royalties are pull-based: minting or switching a template accrues the designer's share
@@ -382,6 +422,8 @@ the current accrued balance.
   `port_mint` / `port_upd` and performs no token transfer.
 - An expired reveal window is reported with a dedicated error rather than `CommitmentNotFound`,
   so indexers and frontends can distinguish "too late" from "unknown commitment".
+- A TTL request above the network `max_entry_ttl` is rejected with `InvalidTtl`; no `ttl_ext`
+  event is emitted and no storage is extended.
 
 ## Known limitations
 

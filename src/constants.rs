@@ -191,3 +191,16 @@ const _: () = assert!(DAY_IN_LEDGERS == (SECONDS_PER_DAY / 5) as u32);
 const _: () = assert!(PERSISTENT_BUMP_AMOUNT < 3_110_400);
 const _: () = assert!(PERSISTENT_LIFETIME_THRESHOLD < PERSISTENT_BUMP_AMOUNT);
 const _: () = assert!(INSTANCE_LIFETIME_THRESHOLD < INSTANCE_BUMP_AMOUNT);
+
+/// Network maximum entry TTL, in ledgers (~180 days). This mirrors the
+/// host's `max_entry_ttl`; any extension request above it would be clamped
+/// by the host, so custom TTL horizons are bounded by this value.
+pub const MAX_ENTRY_TTL_LEDGERS: u32 = 3_110_400;
+
+/// Default persistent entry TTL, in ledgers (~120 days). Used when a caller
+/// does not request a custom horizon.
+pub const DEFAULT_PERSISTENT_TTL_LEDGERS: u32 = 120 * DAY_IN_LEDGERS;
+
+const _: () = assert!(DEFAULT_PERSISTENT_TTL_LEDGERS <= MAX_ENTRY_TTL_LEDGERS);
+const _: () = assert!(PERSISTENT_BUMP_AMOUNT <= MAX_ENTRY_TTL_LEDGERS);
+const _: () = assert!(DEFAULT_PERSISTENT_TTL_LEDGERS > 0);

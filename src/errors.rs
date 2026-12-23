@@ -209,6 +209,9 @@ pub enum ContractError {
     /// The recovery escalation cooldown has not elapsed yet.
     /// User message: The recovery cooldown has not elapsed yet. Please try again later.
     RecoveryCooldownActive = 68,
+    /// The requested TTL is zero, below the minimum, or above the network maximum.
+    /// User message: That storage duration is not valid. Please choose a duration within the allowed range.
+    InvalidTtl = 69,
 }
 
 #[cfg(test)]
@@ -286,6 +289,7 @@ mod tests {
         ("DailyWithdrawLimitExceeded", 66),
         ("RecoveryNotCancellable", 67),
         ("RecoveryCooldownActive", 68),
+        ("InvalidTtl", 69),
     ];
 
     #[test]
@@ -360,6 +364,7 @@ mod tests {
                 "DailyWithdrawLimitExceeded" => ContractError::DailyWithdrawLimitExceeded,
                 "RecoveryNotCancellable" => ContractError::RecoveryNotCancellable,
                 "RecoveryCooldownActive" => ContractError::RecoveryCooldownActive,
+                "InvalidTtl" => ContractError::InvalidTtl,
                 other => panic!("unknown variant in table: {other}"),
             };
             assert_eq!(variant as u32, *code, "code mismatch for {name}");
