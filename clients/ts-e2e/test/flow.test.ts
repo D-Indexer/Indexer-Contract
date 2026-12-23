@@ -15,6 +15,7 @@ import {
   waitForLedger,
 } from "../src/env";
 import { contractErrorCode, ErrorCode } from "../src/errors";
+import { withRestore } from "../src/restore";
 
 const CID_1 = "bafkreicu2xn7aesolgx3umlcnw3tozt4xibpu42wa2i34dg3bz6kxgy7y4";
 const CID_2 = "QmU3p6RJzZsp4ZTsi6JWeCDxD3JPinVgsZB2uRUS6APEce";
@@ -274,5 +275,81 @@ describe("sponsored claims", () => {
 
     const holder = (await ownerClient.get_folder({ folder_name: name })).result;
     expect(holder.unwrap()).toBe(owner.publicKey());
+  });
+});
+
+describe("archived entries", () => {
+  let archived: Keypair;
+  let archivedClient: Client;
+  let archivedFolder: string;
+
+  beforeAll(async () => {
+    archived = await fundedAccount();
+    archivedClient = clientFor(archived);
+    archivedFolder = `arch${Date.now().toString(36)}.folder`;
+
+    const claim = await archivedClient.claim_folder({
+      owner: archived.publicKey(),
+      folder_name: archivedFolder,
+    });
+    expect((await claim.signAndSend()).result.isOk()).toBe(true);
+
+    const mint = await archivedClient.mint_portfolio({
+      owner: archived.publicKey(),
+      template_id: TEMPLATE_ID,
+      ipfs_cid: CID_1,
+    });
+    expect((await mint.signAndSend()).result.isOk()).toBe(true);
+  });
+
+  it("restores archived entries and retries the original call", async () => {
+    // Fast-forward the ledger until the contract's persistent entries expire.
+    // The local network is configured with short TTL limits (see
+    // `clients/ts-e2e/README.md`), so waiting for the TTL is enough to force
+    // archival without any extra tooling.
+    const ttl = await archivedClient.get_min_update_interval();
+    expect(typeof ttl.result).toBe("number");
+
+    const latest = (await server.getLatestLedger()).sequence;
+    const archivalLedger = latest + Math.max(ttl.result, 1) + 1;
+    await waitForLedger(archivalLedger);
+
+    // The write now fails in simulation with an archived-entry error, and the
+    // RPC response carries a `restorePreamble`.
+    const pending = archivedClient.update_portfolio({
+      owner: archived.publicKey(),
+      ipfs_cid: CID_2,
+    });
+
+    const confirmations: Array<{ fee: string; keys: number }> = [];
+    const restored = await withRestore(pending, {
+      enabled: true,
+      onConfirm: async ({ fee, keys }) => {
+        confirmations.push({ fee, keys });
+        return true;
+      },
+    });
+
+    expect(confirmations.length).toBeGreaterThan(0);
+    expect(confirmations[0].keys).toBeGreaterThan(0);
+
+    const { result } = await restored.signAndSend();
+    expect(result.isOk()).toBe(true);
+
+    const nft = (await archivedClient.get_portfolio({
+      owner: archived.publicKey(),
+    })).result.unwrap();
+    expect(nft.ipfs_cid).toBe(CID_2);
+  });
+
+  it("does not restore when the opt-in is disabled", async () => {
+    const pending = archivedClient.update_portfolio({
+      owner: archived.publicKey(),
+      ipfs_cid: CID_1,
+    });
+
+    await expect(
+      withRestore(pending, { enabled: false }),
+    ).rejects.toThrow();
   });
 });

@@ -358,5 +358,29 @@
     "name": "TreasuryNotSet",
     "description": "The treasury address has not been configured.",
     "user_message": "The treasury has not been set up yet."
+  },
+  {
+    "code": 61,
+    "name": "InvalidSignature",
+    "description": "The off-chain signature does not verify against the owner public key and payload.",
+    "user_message": "The signature for this update is not valid."
+  },
+  {
+    "code": 62,
+    "name": "SignatureExpired",
+    "description": "The signed payload deadline has passed.",
+    "user_message": "This signed update has expired. Please sign it again."
+  },
+  {
+    "code": 63,
+    "name": "NonceAlreadyUsed",
+    "description": "The signed payload nonce is not greater than the last nonce consumed for this owner.",
+    "user_message": "This signed update has already been used."
+  },
+  {
+    "code": 64,
+    "name": "ClaimLimitExceeded",
+    "description": "The claim throughput limit for the current ledger window has been reached.",
+    "user_message": "Too many claims right now. Please try again in a few seconds."
   }
 ]

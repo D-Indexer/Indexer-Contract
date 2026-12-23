@@ -134,8 +134,56 @@ Constants are in [`src/constants.rs`](../src/constants.rs). One day is about 17,
 - The 30-day gap between the two values means each entry pays for an extension at most about
   once a month.
 - An entry that nobody touches for about 120 days is archived. It can be restored with
-  `stellar contract restore`; it is not lost.
+  `stellar contract restore`; it is not lost. See [When entries are archived](#when-entries-are-archived).
 - Read-only calls that are only simulated, never submitted, don't persist extensions.
+
+## When entries are archived
+
+When a persistent entry's TTL reaches zero the network moves it out of the live ledger into the
+archive. The data is not deleted: the entry can be restored by paying rent for it again. Until
+then, any transaction that reads or writes that entry fails in simulation with an
+archived-entry error, and calls that look up an owner's portfolio report `PortfolioNotFound`.
+
+In practice this happens to an owner who set up a portfolio and then did not touch it for about
+120 days. The entries that can be archived for an owner are the ones keyed by their address or
+by their Folder name:
+
+- `Portfolio(owner)`, `OwnerFolder(owner)`, `UserTemplate(owner)`, `FolderOwner(folder)`
+- `PaymentAddress(folder)`, `FolderRecord(folder, key)`, `FolderRecordKeys(folder)`
+- `Revocation(owner)`, `ClaimCommit(owner)`, `Guardians(owner)`, `Recovery(owner)`,
+  `LastUpdate(owner)`, `ExtraSlots(owner)`
+
+Instance storage and the contract code are extended on every state-changing call, so they only
+expire if the whole contract is idle.
+
+### Restoring an owner's entries
+
+`simulateTransaction` reports the entries a call needs restored in its `restorePreamble`. The
+client SDK uses it to restore and retry transparently: when a call fails because an entry is
+archived, the SDK builds a `RestoreFootprintOp` transaction for the preamble's footprint, asks
+for confirmation (showing the fee), submits it, and retries the original call. This is opt-in;
+without it the archived-entry error is surfaced to the caller.
+
+From the command line, restore every key belonging to an owner with:
+
+```sh
+scripts/restore-owner.sh <owner-address>
+```
+
+The script derives the owner's keys with [`tools/ledger-keys`](../tools/ledger-keys), builds a
+single restore transaction covering all of them, and submits it. Restoring costs a small fee
+plus the rent for the extended TTL; the entries then behave as before and the owner's data is
+intact.
+
+### Keeping active owners alive
+
+Owners who are active do not need to do anything: every read or write of an entry extends its
+TTL. For owners who are only read (for example a shared portfolio that verifiers keep opening),
+the treasury funds a rent pool: a keeper bot calls `extend_owners_ttl(owners)` in bounded
+batches, paying from the treasury, for owners whose entries are about to expire. See
+[`scripts/ttl_keeper.py`](../scripts/ttl_keeper.py) and the scheduled workflow that runs it
+under a per-run budget cap.
+=======
 
 ## Upgrades
 

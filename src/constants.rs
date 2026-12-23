@@ -172,6 +172,25 @@ pub const MAX_CID_HISTORY: u32 = 10;
 /// of the persistent log returned by the admin log query. Unit: count.
 pub const ADMIN_LOG_SIZE: u32 = 50;
 
+/// Maximum number of signed portfolio updates accepted in a single
+/// `batch_update_signed` invocation. Bounds the work done per call so the
+/// batch cannot exceed the ledger's resource limits. Unit: count.
+pub const MAX_SIGNED_UPDATE_BATCH: u32 = 20;
+
+/// Domain-separation prefix mixed into the signed-update payload hash before
+/// the contract ID and network passphrase hash are appended. Keeps signatures
+/// produced for this contract's update payload from being replayed against
+/// any other contract or message format.
+pub const SIGNED_UPDATE_DOMAIN: &[u8] = b"folder:update_portfolio_signed:v1";
+
+/// Default maximum number of claims allowed per ledger window, globally.
+/// Zero disables the global claim throughput limit.
+pub const DEFAULT_MAX_CLAIMS_PER_WINDOW: u32 = 0;
+
+/// Default length of a claim throughput window, in ledgers. Zero disables
+/// the claim throughput limit entirely.
+pub const DEFAULT_CLAIM_WINDOW_LEDGERS: u32 = 0;
+
 // Compile-time invariants between the protocol constants. These encode the
 // security relationships documented above so a future edit cannot silently
 // weaken the protocol.
@@ -182,6 +201,8 @@ const _: () = assert!(MAX_GUARDIANS > 0);
 const _: () = assert!(MAX_CID_HISTORY > 0);
 const _: () = assert!(ADMIN_LOG_SIZE > 0);
 const _: () = assert!(MAX_RECORDS > 0);
+const _: () = assert!(MAX_SIGNED_UPDATE_BATCH > 0);
+const _: () = assert!(!SIGNED_UPDATE_DOMAIN.is_empty());
 const _: () = assert!(MAX_REVOKE_REASON > 0);
 const _: () = assert!(MAX_UPDATE_INTERVAL_LEDGERS > 0);
 const _: () = assert!(SECONDS_PER_DAY == 86_400);

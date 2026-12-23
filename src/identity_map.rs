@@ -3,7 +3,6 @@ use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
 use crate::constants::{
     MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
-    SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
 };
 use crate::types::Limits;
 use crate::errors::ContractError;
@@ -159,9 +158,45 @@ pub fn sponsored_claim(
     if fee > max_fee {
         return Err(ContractError::FeeExceedsMax);
     }
-    storage::record_sponsor_claim(env, sponsor, now, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW)?;
+    // Per-sponsor throughput limit, keyed by the sponsor so one sponsor's
+    // activity never consumes another sponsor's budget.
+    enforce_claim_limit(env, Some(sponsor))?;
     let fee_paid = claim(env, sponsor, owner, folder_name)?;
     events::claim_sponsored(env, sponsor, owner, folder_name, fee_paid);
+    Ok(())
+}
+
+/// Enforces the global and (when `sponsor` is set) per-sponsor claim
+/// throughput limits for the current ledger window.
+///
+/// Counters live in temporary storage under bucketed keys
+/// (`ClaimBucket(window_id)`), so writes spread across keys and expire on
+/// their own. When `window_ledgers` is 0 the limits are disabled and nothing
+/// is written. Returns `ClaimLimitExceeded` when either limit is reached.
+fn enforce_claim_limit(env: &Env, sponsor: Option<&Address>) -> Result<(), ContractError> {
+    let Some(config) = storage::get_claim_limit_config(env) else {
+        return Ok(());
+    };
+    if config.window_ledgers == 0 {
+        return Ok(());
+    }
+    let window = config.window_ledgers;
+    let window_id = Ledgers::now(env).0 / window;
+    let ttl = window.saturating_add(1);
+    if config.max_claims_per_window > 0 {
+        let count = storage::increment_claim_bucket(env, None, window_id, ttl);
+        if count > config.max_claims_per_window {
+            return Err(ContractError::ClaimLimitExceeded);
+        }
+    }
+    if let Some(sponsor) = sponsor {
+        if config.max_sponsor_claims_per_window > 0 {
+            let count = storage::increment_claim_bucket(env, Some(sponsor), window_id, ttl);
+            if count > config.max_sponsor_claims_per_window {
+                return Err(ContractError::ClaimLimitExceeded);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -260,6 +295,7 @@ pub(crate) fn check_claim(
     folder_name: &String,
 ) -> Result<ClaimPlan, ContractError> {
     validation::require_valid_folder_name(folder_name)?;
+    enforce_claim_limit(env, None)?;
     if storage::get_revocation(env, folder_name).is_some() {
         return Err(ContractError::FolderRevoked);
     }
@@ -295,6 +331,28 @@ pub(crate) fn check_claim(
     })
 }
 
+/// Records a claim against the global and per-sponsor throughput counters.
+/// Called from the write phase so a failed claim never consumes budget.
+pub(crate) fn record_claim_limit(env: &Env, sponsor: Option<&Address>) {
+    let Some(config) = storage::get_claim_limit_config(env) else {
+        return;
+    };
+    if config.window_ledgers == 0 {
+        return;
+    }
+    let window = config.window_ledgers;
+    let window_id = Ledgers::now(env).0 / window;
+    let ttl = window.saturating_add(1);
+    if config.max_claims_per_window > 0 {
+        storage::increment_claim_bucket(env, None, window_id, ttl);
+    }
+    if let Some(sponsor) = sponsor {
+        if config.max_sponsor_claims_per_window > 0 {
+            storage::increment_claim_bucket(env, Some(sponsor), window_id, ttl);
+        }
+    }
+}
+
 /// Write phase of a claim: collects the quoted fee, writes the mappings and
 /// emits `folder_cl`. Infallible: every fallible value was computed by
 /// `check_claim`. Only call it with a plan from `check_claim` in the same
@@ -318,6 +376,7 @@ pub(crate) fn apply_claim(
     // invocation, so no name mapping is written.
     let fee_paid = pricing::collect_fee(env, payer, &plan.fee);
 
+    record_claim_limit(env, None);
     storage::set_folder_owner(env, folder_name, owner);
     if let Some(lease) = storage::get_lease_config(env) {
         let expiry = Seconds::now(env)

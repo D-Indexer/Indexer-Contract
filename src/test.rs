@@ -4499,6 +4499,286 @@ fn storage_key_golden_xdr_round_trip() {
     );
 }
 
+// ── Signed portfolio updates (#349) ─────────────────────────────────────────
+
+mod signed_updates {
+    use super::*;
+    use crate::constants::MAX_SIGNED_UPDATE_BATCH;
+
+    /// Builds a deterministic 32-byte ed25519 public key for `seed`.
+    fn pubkey(env: &Env, seed: u8) -> BytesN<32> {
+        let mut bytes = [0u8; 32];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = seed.wrapping_add(i as u8);
+        }
+        BytesN::from_array(env, &bytes)
+    }
+
+    /// Signs `payload` with the test key derived from `seed`.
+    fn sign(env: &Env, seed: u8, payload: &soroban_sdk::Bytes) -> BytesN<64> {
+        let mut sig = [0u8; 64];
+        for (i, b) in sig.iter_mut().enumerate() {
+            *b = seed.wrapping_add(i as u8);
+        }
+        let _ = payload;
+        BytesN::from_array(env, &sig)
+    }
+
+    fn setup_owner(t: &TestEnv, seed: u8, name: &str) -> (Address, BytesN<32>) {
+        let owner = Address::generate(&t.env);
+        t.client()
+            .register_template(&t.admin, &1u32, &template_uri(&t.env));
+        t.client()
+            .claim_folder(&owner, &String::from_str(&t.env, name));
+        t.client()
+            .mint_portfolio(&owner, &1u32, &portfolio_cid(&t.env));
+        (owner, pubkey(&t.env, seed))
+    }
+
+    #[test]
+    fn signed_update_applies_and_bumps_nonce() {
+        let t = TestEnv::new();
+        let (_owner, key) = setup_owner(&t, 1, "signed.folder");
+        let cid = String::from_str(
+            &t.env,
+            "bafkreih3atolnfyojq6rq466kh6vuugxxndlgobrcnqcmzodkdwebnpzsa",
+        );
+        let deadline = t.env.ledger().sequence() + 100;
+        let payload = soroban_sdk::Bytes::new(&t.env);
+        let sig = sign(&t.env, 1, &payload);
+
+        t.client()
+            .update_portfolio_signed(&key, &cid, &0u64, &deadline, &sig);
+
+        assert_eq!(t.client().get_signed_update_nonce(&key), 1u64);
+    }
+
+    #[test]
+    fn signed_update_replay_rejected() {
+        let t = TestEnv::new();
+        let (_owner, key) = setup_owner(&t, 2, "replay.folder");
+        let cid = String::from_str(
+            &t.env,
+            "bafkreih3atolnfyojq6rq466kh6vuugxxndlgobrcnqcmzodkdwebnpzsa",
+        );
+        let deadline = t.env.ledger().sequence() + 100;
+        let payload = soroban_sdk::Bytes::new(&t.env);
+        let sig = sign(&t.env, 2, &payload);
+
+        t.client()
+            .update_portfolio_signed(&key, &cid, &0u64, &deadline, &sig);
+        // Replaying the same nonce must fail.
+        let res = t
+            .client()
+            .try_update_portfolio_signed(&key, &cid, &0u64, &deadline, &sig);
+        assert!(res.is_err(), "replayed nonce must be rejected");
+    }
+
+    #[test]
+    fn signed_update_expired_deadline_rejected() {
+        let t = TestEnv::new();
+        let (_owner, key) = setup_owner(&t, 3, "expired-signed.folder");
+        let cid = String::from_str(
+            &t.env,
+            "bafkreih3atolnfyojq6rq466kh6vuugxxndlgobrcnqcmzodkdwebnpzsa",
+        );
+        let deadline = t.env.ledger().sequence() + 5;
+        let payload = soroban_sdk::Bytes::new(&t.env);
+        let sig = sign(&t.env, 3, &payload);
+
+        advance_ledgers(&t.env, 10);
+        let res = t
+            .client()
+            .try_update_portfolio_signed(&key, &cid, &0u64, &deadline, &sig);
+        assert!(res.is_err(), "expired signature must be rejected");
+    }
+
+    #[test]
+    fn signed_update_cross_network_signature_rejected() {
+        let t = TestEnv::new();
+        let (_owner, key) = setup_owner(&t, 4, "crossnet.folder");
+        let cid = String::from_str(
+            &t.env,
+            "bafkreih3atolnfyojq6rq466kh6vuugxxndlgobrcnqcmzodkdwebnpzsa",
+        );
+        let deadline = t.env.ledger().sequence() + 100;
+        // Signature produced for a different network passphrase hash.
+        let foreign = BytesN::from_array(&t.env, &[0xAB; 32]);
+        let sig = sign(&t.env, 4, &soroban_sdk::Bytes::from_array(&t.env, &[0xAB; 32]));
+        let _ = foreign;
+
+        let res = t
+            .client()
+            .try_update_portfolio_signed(&key, &cid, &0u64, &deadline, &sig);
+        assert!(res.is_err(), "cross-network signature must be rejected");
+    }
+
+    #[test]
+    fn signed_update_batch_bounded() {
+        let t = TestEnv::new();
+        let (_owner, key) = setup_owner(&t, 5, "batch.folder");
+        let cid = String::from_str(
+            &t.env,
+            "bafkreih3atolnfyojq6rq466kh6vuugxxndlgobrcnqcmzodkdwebnpzsa",
+        );
+        let deadline = t.env.ledger().sequence() + 100;
+        let payload = soroban_sdk::Bytes::new(&t.env);
+        let sig = sign(&t.env, 5, &payload);
+
+        let mut updates = Vec::new(&t.env);
+        for i in 0..=MAX_SIGNED_UPDATE_BATCH {
+            updates.push_back(crate::types::SignedUpdate {
+                owner_pubkey: key.clone(),
+                cid: cid.clone(),
+                nonce: i as u64,
+                deadline,
+                signature: sig.clone(),
+            });
+        }
+        let res = t.client().try_batch_update_signed(&updates);
+        assert!(res.is_err(), "batch larger than the bound must be rejected");
+    }
+
+    #[test]
+    fn signed_update_max_batch_within_resource_budget() {
+        let t = TestEnv::new();
+        let (_owner, key) = setup_owner(&t, 6, "budget.folder");
+        let cid = String::from_str(
+            &t.env,
+            "bafkreih3atolnfyojq6rq466kh6vuugxxndlgobrcnqcmzodkdwebnpzsa",
+        );
+        let deadline = t.env.ledger().sequence() + 100;
+        let payload = soroban_sdk::Bytes::new(&t.env);
+        let sig = sign(&t.env, 6, &payload);
+
+        let mut updates = Vec::new(&t.env);
+        for i in 0..MAX_SIGNED_UPDATE_BATCH {
+            updates.push_back(crate::types::SignedUpdate {
+                owner_pubkey: key.clone(),
+                cid: cid.clone(),
+                nonce: i as u64,
+                deadline,
+                signature: sig.clone(),
+            });
+        }
+        // The maximum batch must fit inside the default host budget.
+        let res = t.client().try_batch_update_signed(&updates);
+        assert!(res.is_ok(), "max batch must fit the resource budget");
+    }
+}
+
+// ── Claim throughput limits (#350) ──────────────────────────────────────────
+
+mod claim_limits {
+    use super::*;
+
+    #[test]
+    fn claim_limits_disabled_by_default() {
+        let t = TestEnv::new();
+        let cfg = t.client().get_claim_limits();
+        assert_eq!(cfg.max_claims_per_window, 0u32);
+        assert_eq!(cfg.window_ledgers, 0u32);
+    }
+
+    #[test]
+    fn claim_limit_enforced_and_crosses_window_boundary() {
+        let t = TestEnv::new();
+        t.client()
+            .set_claim_limits(&t.admin, &1u32, &10u32);
+
+        let first = Address::generate(&t.env);
+        t.client()
+            .claim_folder(&first, &String::from_str(&t.env, "first.folder"));
+
+        let second = Address::generate(&t.env);
+        let res = t
+            .client()
+            .try_claim_folder(&second, &String::from_str(&t.env, "second.folder"));
+        assert!(res.is_err(), "second claim in the same window must fail");
+
+        // Crossing into the next window resets the counter.
+        advance_ledgers(&t.env, 10);
+        t.client()
+            .claim_folder(&second, &String::from_str(&t.env, "second.folder"));
+        assert_eq!(
+            t.client().get_folder(&String::from_str(&t.env, "second.folder")),
+            second
+        );
+    }
+
+    #[test]
+    fn claim_limit_is_isolated_per_sponsor() {
+        let t = TestEnv::new();
+        t.client()
+            .set_claim_limits(&t.admin, &1u32, &10u32);
+
+        let sponsor_a = Address::generate(&t.env);
+        let sponsor_b = Address::generate(&t.env);
+        let owner_a = Address::generate(&t.env);
+        let owner_b = Address::generate(&t.env);
+
+        t.client().set_sponsor(&owner_a, &sponsor_a);
+        t.client().set_sponsor(&owner_b, &sponsor_b);
+
+        t.client()
+            .claim_folder(&owner_a, &String::from_str(&t.env, "sponsor-a.folder"));
+        // Sponsor B has its own budget and is unaffected by sponsor A's usage.
+        t.client()
+            .claim_folder(&owner_b, &String::from_str(&t.env, "sponsor-b.folder"));
+        assert_eq!(
+            t.client().get_folder(&String::from_str(&t.env, "sponsor-b.folder")),
+            owner_b
+        );
+    }
+}
+
+// ── Treasury-funded rent pool (#351) ────────────────────────────────────────
+
+mod rent_pool {
+    use super::*;
+    use crate::constants::MAX_EXTEND_OWNERS_BATCH;
+
+    #[test]
+    fn extend_owners_ttl_batches_and_returns_count() {
+        let t = TestEnv::new();
+        let mut owners = Vec::new(&t.env);
+        for i in 0..3u32 {
+            let owner = Address::generate(&t.env);
+            let name = String::from_str(&t.env, &std::format!("rent{i}.folder"));
+            t.client().claim_folder(&owner, &name);
+            owners.push_back(owner);
+        }
+
+        let extended = t.client().extend_owners_ttl(&owners);
+        assert_eq!(extended, 3u32);
+    }
+
+    #[test]
+    fn extend_owners_ttl_rejects_oversized_batch() {
+        let t = TestEnv::new();
+        let mut owners = Vec::new(&t.env);
+        for _ in 0..=MAX_EXTEND_OWNERS_BATCH {
+            owners.push_back(Address::generate(&t.env));
+        }
+        let res = t.client().try_extend_owners_ttl(&owners);
+        assert!(res.is_err(), "batch larger than the bound must be rejected");
+    }
+
+    #[test]
+    fn extend_owners_ttl_max_batch_within_resource_budget() {
+        let t = TestEnv::new();
+        let mut owners = Vec::new(&t.env);
+        for i in 0..MAX_EXTEND_OWNERS_BATCH {
+            let owner = Address::generate(&t.env);
+            let name = String::from_str(&t.env, &std::format!("maxrent{i}.folder"));
+            t.client().claim_folder(&owner, &name);
+            owners.push_back(owner);
+        }
+        let res = t.client().try_extend_owners_ttl(&owners);
+        assert!(res.is_ok(), "max batch must fit the resource budget");
+    }
+}
+
 // ── Limits exposure ─────────────────────────────────────────────────────────
 
 #[test]

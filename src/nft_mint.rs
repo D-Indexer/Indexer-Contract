@@ -1,7 +1,9 @@
-use soroban_sdk::{Address, Env, String, Vec};
+use soroban_sdk::{Address, Bytes, BytesN, Env, String, Vec};
 
 use crate::access_control::{require_admin, require_owner};
-use crate::constants::{MAX_CID_HISTORY, MAX_UPDATE_INTERVAL_LEDGERS};
+use crate::constants::{
+    MAX_CID_HISTORY, MAX_SIGNED_UPDATE_BATCH, MAX_UPDATE_INTERVAL_LEDGERS,
+};
 use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
@@ -9,7 +11,7 @@ use crate::royalties;
 use crate::storage;
 use crate::template_registry::{require_schema_supported, require_template_allowed};
 use crate::time::Ledgers;
-use crate::types::{CidEntry, PortfolioNFT, PortfolioStatus};
+use crate::types::{CidEntry, PortfolioNFT, PortfolioStatus, SignedUpdate};
 use crate::validation;
 
 /// Validated, side-effect-free description of a portfolio mint.
@@ -199,6 +201,105 @@ pub fn update_portfolio(
 ) -> Result<(), ContractError> {
     let plan = plan_update_portfolio(env, owner, ipfs_cid)?;
     apply_update_portfolio(env, &plan);
+    Ok(())
+}
+
+/// Domain-separated message signed by the owner for an off-chain update.
+///
+/// Layout: `"portfolio_update" || contract_id (32) || network_id (32) ||
+/// owner_pubkey (32) || cid_len (4, big endian) || cid bytes || nonce (8, big
+/// endian) || deadline (4, big endian)`. Binding the contract ID and the
+/// network passphrase hash prevents cross-contract and cross-network replay.
+fn signed_update_payload(
+    env: &Env,
+    owner_pubkey: &BytesN<32>,
+    ipfs_cid: &String,
+    nonce: u64,
+    deadline: u32,
+) -> Bytes {
+    let mut payload = Bytes::new(env);
+    payload.append_slice(b"portfolio_update");
+    payload.extend_from_array(&env.current_contract_address().to_xdr(env));
+    payload.extend_from_array(&env.ledger().network_id().to_array());
+    payload.extend_from_array(&owner_pubkey.to_array());
+    let cid_bytes = ipfs_cid.to_bytes();
+    payload.extend_from_array(&(cid_bytes.len() as u32).to_be_bytes());
+    payload.append(&cid_bytes);
+    payload.extend_from_array(&nonce.to_be_bytes());
+    payload.extend_from_array(&deadline.to_be_bytes());
+    payload
+}
+
+/// Validates a signed update without writing: verifies the signature, the
+/// deadline and the per-owner nonce, then reuses the regular update plan.
+fn plan_update_portfolio_signed(
+    env: &Env,
+    owner_pubkey: &BytesN<32>,
+    ipfs_cid: &String,
+    nonce: u64,
+    deadline: u32,
+    sig: &BytesN<64>,
+) -> Result<(Address, UpdatePortfolioPlan), ContractError> {
+    if env.ledger().sequence() > deadline {
+        return Err(ContractError::SignatureExpired);
+    }
+
+    let payload = signed_update_payload(env, owner_pubkey, ipfs_cid, nonce, deadline);
+    env.crypto()
+        .ed25519_verify(sig, &payload, owner_pubkey);
+
+    let owner = Address::from_pubkey(owner_pubkey);
+    let expected = storage::get_signed_update_nonce(env, &owner).saturating_add(1);
+    if nonce != expected {
+        return Err(ContractError::InvalidNonce);
+    }
+
+    let plan = plan_update_portfolio(env, &owner, ipfs_cid)?;
+    Ok((owner, plan))
+}
+
+/// Applies a signed portfolio update submitted by any relayer.
+///
+/// The owner's `Address` is derived from `owner_pubkey`, so the relayer never
+/// needs the owner's account. Replay protection is a per-owner monotonic
+/// nonce; `deadline` is a ledger sequence number.
+pub fn update_portfolio_signed(
+    env: &Env,
+    owner_pubkey: &BytesN<32>,
+    ipfs_cid: &String,
+    nonce: u64,
+    deadline: u32,
+    sig: &BytesN<64>,
+) -> Result<(), ContractError> {
+    let (owner, plan) =
+        plan_update_portfolio_signed(env, owner_pubkey, ipfs_cid, nonce, deadline, sig)?;
+    storage::set_signed_update_nonce(env, &owner, nonce);
+    apply_update_portfolio(env, &plan);
+    Ok(())
+}
+
+/// Applies up to `MAX_SIGNED_UPDATE_BATCH` signed updates in one invocation.
+///
+/// Each entry is validated and applied in order, so a later entry for the same
+/// owner must use the next nonce. The whole call fails on the first invalid
+/// entry.
+pub fn batch_update_signed(
+    env: &Env,
+    updates: &Vec<SignedUpdate>,
+) -> Result<(), ContractError> {
+    if updates.len() > MAX_SIGNED_UPDATE_BATCH {
+        return Err(ContractError::BatchTooLarge);
+    }
+    for update in updates.iter() {
+        update_portfolio_signed(
+            env,
+            &update.owner_pubkey,
+            &update.ipfs_cid,
+            update.nonce,
+            update.deadline,
+            &update.sig,
+        )?;
+    }
     Ok(())
 }
 

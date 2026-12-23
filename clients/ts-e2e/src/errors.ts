@@ -7,6 +7,110 @@ export interface SimulatedTx {
   simulation?: object;
 }
 
+/** The part of a `simulateTransaction` response these helpers read. */
+export interface RestorePreamble {
+  /** Base64 XDR of the transaction that restores the archived entries. */
+  transactionData: string;
+  /** Minimum resource fee (in stroops) required to submit the restore. */
+  minResourceFee?: string | number | bigint;
+}
+
+/** The part of a `simulateTransaction` response these helpers read. */
+export interface SimulationWithRestore {
+  restorePreamble?: RestorePreamble | null;
+  error?: unknown;
+}
+
+/** Details passed to the confirmation callback before a restore is submitted. */
+export interface RestoreConfirmation {
+  /** Minimum resource fee for the restore transaction, in stroops. */
+  minResourceFee: bigint;
+  /** Base64 XDR of the restore transaction (for display or inspection). */
+  transactionData: string;
+}
+
+/**
+ * Opt-in restore-and-retry configuration. When `confirm` resolves to `false`
+ * (or throws), the restore is aborted and the original error is rethrown.
+ */
+export interface RestoreOptions {
+  /** Ask the user (or UI) to confirm the restore and show the fee. */
+  confirm: (details: RestoreConfirmation) => boolean | Promise<boolean>;
+  /**
+   * Submits the restore transaction built from `transactionData` and returns
+   * its hash (or any value). Defaults to `submitRestore` from the caller.
+   */
+  submit?: (transactionData: string) => Promise<unknown>;
+  /** Maximum number of restore-and-retry attempts. Defaults to 1. */
+  maxAttempts?: number;
+}
+
+/** Thrown when the user declines a restore, or the restore cannot be built. */
+export class RestoreDeclinedError extends Error {
+  constructor(message = "restore declined by user") {
+    super(message);
+    this.name = "RestoreDeclinedError";
+  }
+}
+
+/** Extracts the restore preamble from a simulation response, if present. */
+export function restorePreambleOf(
+  tx: SimulatedTx | SimulationWithRestore,
+): RestorePreamble | undefined {
+  const sim = (tx as { simulation?: SimulationWithRestore } | undefined)
+    ?.simulation as SimulationWithRestore | undefined;
+  const preamble = sim?.restorePreamble ?? (tx as SimulationWithRestore).restorePreamble;
+  if (!preamble || typeof preamble.transactionData !== "string") return undefined;
+  return preamble;
+}
+
+function toBigIntFee(fee: string | number | bigint | undefined): bigint {
+  if (fee === undefined || fee === null) return 0n;
+  try {
+    return BigInt(fee);
+  } catch {
+    return 0n;
+  }
+}
+
+/**
+ * Runs `call` and, if the simulation reports a `restorePreamble`, asks the
+ * caller to confirm the restore, submits the restore transaction, and retries
+ * the original call. Opt-in: without `options` this simply awaits `call`.
+ *
+ * The `call` factory is invoked again on retry so a fresh transaction is
+ * assembled (the previous one is invalidated by the restore).
+ */
+export async function withRestore<T extends SimulatedTx>(
+  call: () => Promise<T>,
+  options?: RestoreOptions,
+): Promise<T> {
+  const maxAttempts = options?.maxAttempts ?? 1;
+  let attempt = 0;
+  for (;;) {
+    const tx = await call();
+    if (!options) return tx;
+    const preamble = restorePreambleOf(tx);
+    if (!preamble) return tx;
+    if (attempt >= maxAttempts) {
+      throw new Error(
+        `archived entries still require restore after ${maxAttempts} attempt(s)`,
+      );
+    }
+    attempt += 1;
+    const details: RestoreConfirmation = {
+      minResourceFee: toBigIntFee(preamble.minResourceFee),
+      transactionData: preamble.transactionData,
+    };
+    const confirmed = await options.confirm(details);
+    if (!confirmed) throw new RestoreDeclinedError();
+    if (!options.submit) {
+      throw new Error("restorePreamble present but no submit callback provided");
+    }
+    await options.submit(preamble.transactionData);
+  }
+}
+
 /** Numeric `ContractError` codes (src/errors.rs). Codes are never renumbered. */
 export const ErrorCode = {
   AlreadyInitialized: 1,
@@ -97,6 +201,30 @@ export async function contractErrorCode(
   let tx: SimulatedTx;
   try {
     tx = await call;
+  } catch (err) {
+    const code = parseContractErrorCode(String((err as Error)?.message ?? err));
+    if (code === undefined) throw err;
+    return code;
+  }
+  const code = simulationErrorCode(tx);
+  if (code === undefined) {
+    throw new Error("expected a contract error, but the simulation succeeded");
+  }
+  return code;
+}
+
+/**
+ * Like `contractErrorCode`, but transparently restores archived entries first
+ * when `options` is supplied and the simulation returns a `restorePreamble`.
+ */
+export async function contractErrorCodeWithRestore(
+  call: () => Promise<SimulatedTx>,
+  options?: RestoreOptions,
+): Promise<number> {
+  if (!options) return contractErrorCode(call());
+  let tx: SimulatedTx | undefined;
+  try {
+    tx = await withRestore(call, options);
   } catch (err) {
     const code = parseContractErrorCode(String((err as Error)?.message ?? err));
     if (code === undefined) throw err;
