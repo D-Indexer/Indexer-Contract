@@ -209,6 +209,24 @@ pub enum ContractError {
     /// The recovery escalation cooldown has not elapsed yet.
     /// User message: The recovery cooldown has not elapsed yet. Please try again later.
     RecoveryCooldownActive = 68,
+    /// The portfolio schema version is outside the template's supported range.
+    /// User message: That template does not support this portfolio schema version.
+    SchemaVersionMismatch = 69,
+    /// The template metadata attributes are invalid (too many tags or an inverted schema range).
+    /// User message: The template metadata is not valid.
+    InvalidTemplateMeta = 70,
+    /// The admin change does not yet have enough approvals to execute.
+    /// User message: That admin change does not have enough approvals yet.
+    AdminQuorumNotReached = 71,
+    /// The contract is not in the importing phase.
+    /// User message: Importing is not active on this contract.
+    ImportNotActive = 72,
+    /// The importing phase has already been finished.
+    /// User message: Importing has already been finished.
+    ImportAlreadyFinished = 73,
+    /// The imported snapshot root does not match the recorded root.
+    /// User message: The import snapshot root does not match.
+    ImportRootMismatch = 74,
 }
 
 #[cfg(test)]
@@ -286,6 +304,12 @@ mod tests {
         ("DailyWithdrawLimitExceeded", 66),
         ("RecoveryNotCancellable", 67),
         ("RecoveryCooldownActive", 68),
+        ("SchemaVersionMismatch", 69),
+        ("InvalidTemplateMeta", 70),
+        ("AdminQuorumNotReached", 71),
+        ("ImportNotActive", 72),
+        ("ImportAlreadyFinished", 73),
+        ("ImportRootMismatch", 74),
     ];
 
     #[test]
@@ -360,6 +384,12 @@ mod tests {
                 "DailyWithdrawLimitExceeded" => ContractError::DailyWithdrawLimitExceeded,
                 "RecoveryNotCancellable" => ContractError::RecoveryNotCancellable,
                 "RecoveryCooldownActive" => ContractError::RecoveryCooldownActive,
+                "SchemaVersionMismatch" => ContractError::SchemaVersionMismatch,
+                "InvalidTemplateMeta" => ContractError::InvalidTemplateMeta,
+                "AdminQuorumNotReached" => ContractError::AdminQuorumNotReached,
+                "ImportNotActive" => ContractError::ImportNotActive,
+                "ImportAlreadyFinished" => ContractError::ImportAlreadyFinished,
+                "ImportRootMismatch" => ContractError::ImportRootMismatch,
                 other => panic!("unknown variant in table: {other}"),
             };
             assert_eq!(variant as u32, *code, "code mismatch for {name}");

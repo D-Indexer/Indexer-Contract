@@ -1009,3 +1009,71 @@ pub fn template_price_set(
     }
     .publish(env);
 }
+
+/// Emitted when a template's queryable metadata (category, tags and supported
+/// schema range) is written or replaced.
+#[contractevent(topics = ["tmpl_meta"], data_format = "vec")]
+pub struct TemplateMetaSet {
+    pub template_id: u32,
+    pub category: Symbol,
+    pub tags: Vec<Symbol>,
+    pub min_schema: u32,
+    pub max_schema: u32,
+}
+
+/// Emits `tmpl_meta` with fields
+/// `(template_id, category, tags, min_schema, max_schema)`.
+pub fn template_meta_set(
+    env: &Env,
+    template_id: u32,
+    category: &Symbol,
+    tags: &Vec<Symbol>,
+    min_schema: u32,
+    max_schema: u32,
+) {
+    TemplateMetaSet {
+        template_id,
+        category: category.clone(),
+        tags: tags.clone(),
+        min_schema,
+        max_schema,
+    }
+    .publish(env);
+}
+
+/// Emitted when an admin approves a queued admin change. `approvals` is the
+/// number of currently valid approvals after this one.
+#[contractevent(topics = ["adm_ap"], data_format = "vec")]
+pub struct AdminChangeApproved {
+    pub admin: Address,
+    pub op_id: u32,
+    pub approvals: u32,
+}
+
+/// Emits `adm_ap` with fields `(admin, op_id, approvals)`.
+pub fn admin_change_approved(env: &Env, admin: &Address, op_id: u32, approvals: u32) {
+    AdminChangeApproved {
+        admin: admin.clone(),
+        op_id,
+        approvals,
+    }
+    .publish(env);
+}
+
+/// Emitted once per accepted `import_batch` during the `Importing` phase.
+#[contractevent(topics = ["imported"], data_format = "vec")]
+pub struct Imported {
+    pub admin: Address,
+    pub count: u32,
+    pub snapshot_root: BytesN<32>,
+}
+
+/// Emits `imported` with fields `(admin, count, snapshot_root)`.
+pub fn imported(env: &Env, admin: &Address, count: u32, snapshot_root: &BytesN<32>) {
+    Imported {
+        admin: admin.clone(),
+        count,
+        snapshot_root: snapshot_root.clone(),
+    }
+    .publish(env);
+}

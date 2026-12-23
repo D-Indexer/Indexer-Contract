@@ -10,6 +10,44 @@ use crate::storage;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{AdminChange, AdminOp};
 
+/// Returns the configured admin quorum (M of N). Defaults to 1 so that
+/// deployments created before the quorum feature keep working unchanged.
+pub fn admin_quorum(env: &Env) -> u32 {
+    storage::get_admin_quorum(env).max(1)
+}
+
+/// Counts the approvals on a pending change that still belong to current
+/// admins. Approvals from admins who have since been removed are discounted.
+fn effective_approvals(env: &Env, change: &AdminChange) -> u32 {
+    let mut count = 0u32;
+    for i in 0..change.approvals.len() {
+        if let Some(approver) = change.approvals.get(i) {
+            if storage::is_admin(env, &approver) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Returns `true` when `approver` has already approved `change`.
+fn has_approved(change: &AdminChange, approver: &Address) -> bool {
+    for i in 0..change.approvals.len() {
+        if change.approvals.get(i) == Some(approver.clone()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates that a quorum value is reachable with the current admin set.
+fn validate_quorum(env: &Env, quorum: u32) -> Result<(), ContractError> {
+    if quorum == 0 || quorum > storage::admin_count(env) {
+        return Err(ContractError::AdminQuorumTooLow);
+    }
+    Ok(())
+}
+
 /// Single enforcement point for blocklist semantics (see `docs/SECURITY.md`).
 ///
 /// Returns `ContractError::AddressBlocked` if any of the supplied addresses is
@@ -115,6 +153,9 @@ pub fn queue_admin_change(
     let now_ts = Seconds::now(env);
     let eta_ledger = now_ledger.add(delay).raw();
     let eta_timestamp = now_ts.add(delay.to_seconds()).raw();
+    // The proposer's queueing counts as the first approval.
+    let mut approvals: Vec<Address> = Vec::new(env);
+    approvals.push_back(caller.clone());
     pending.push_back((
         op_id,
         AdminChange {
@@ -122,6 +163,7 @@ pub fn queue_admin_change(
             target: target.clone(),
             eta_ledger,
             eta_timestamp,
+            approvals,
         },
     ));
     storage::save_pending_admin_changes(env, &pending);
@@ -134,6 +176,36 @@ pub fn queue_admin_change(
         }
     }
     Ok(op_id)
+}
+
+/// Records an admin's approval for a queued admin change.
+///
+/// The proposer's queueing already counts as the first approval, so a proposer
+/// calling this again is rejected as a duplicate. Approvals from admins who
+/// have since been removed are discounted when the quorum is evaluated.
+pub fn approve_admin_change(env: &Env, admin: &Address, op_id: u32) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    let pending = storage::get_pending_admin_changes(env);
+    let mut updated: Vec<(u32, AdminChange)> = Vec::new(env);
+    let mut found: Option<AdminChange> = None;
+    for i in 0..pending.len() {
+        let entry = pending.get(i).unwrap();
+        if entry.0 == op_id {
+            found = Some(entry.1);
+        } else {
+            updated.push_back(entry);
+        }
+    }
+    let mut change = found.ok_or(ContractError::AdminChangeNotFound)?;
+    if has_approved(&change, admin) {
+        return Err(ContractError::AdminAlreadyApproved);
+    }
+    change.approvals.push_back(admin.clone());
+    let approvals = effective_approvals(env, &change);
+    updated.push_back((op_id, change));
+    storage::save_pending_admin_changes(env, &updated);
+    events::admin_change_approved(env, admin, op_id, approvals);
+    Ok(())
 }
 
 /// Executes a queued admin change once its ETA has passed. The entry is
@@ -155,11 +227,15 @@ pub fn execute_admin_change(env: &Env, caller: &Address, op_id: u32) -> Result<(
     if !admin_change_ready(env, &change) {
         return Err(ContractError::AdminChangeNotReady);
     }
+    if effective_approvals(env, &change) < admin_quorum(env) {
+        return Err(ContractError::AdminQuorumTooLow);
+    }
     storage::save_pending_admin_changes(env, &remaining);
     match change.op {
         AdminOp::Add => apply_add_admin(env, caller, &change.target)?,
         AdminOp::Remove => apply_remove_admin(env, caller, &change.target)?,
         AdminOp::Upgrade(wasm_hash) => apply_upgrade(env, caller, &wasm_hash)?,
+        AdminOp::SetQuorum(quorum) => apply_set_quorum(env, caller, quorum)?,
     }
     events::admin_change_executed(env, caller, op_id, &change.target);
     Ok(())
@@ -218,8 +294,45 @@ fn apply_remove_admin(env: &Env, caller: &Address, target: &Address) -> Result<(
     if storage::admin_count(env) == 1 {
         return Err(ContractError::CannotRemoveLastAdmin);
     }
+    // Removing an admin must not make the quorum unreachable.
+    let remaining_admins = storage::admin_count(env) - 1;
+    if admin_quorum(env) > remaining_admins {
+        return Err(ContractError::AdminQuorumTooLow);
+    }
+    // Removing an admin must not leave any pending operation unexecutable:
+    // approvals from the removed admin are discounted, so every pending
+    // change must still be able to reach the quorum with the remaining set.
+    let pending = storage::get_pending_admin_changes(env);
+    let quorum = admin_quorum(env);
+    for i in 0..pending.len() {
+        let (_, change) = pending.get(i).unwrap();
+        let mut effective = 0u32;
+        for j in 0..change.approvals.len() {
+            if let Some(approver) = change.approvals.get(j) {
+                if approver != *target && storage::is_admin(env, &approver) {
+                    effective += 1;
+                }
+            }
+        }
+        if effective > remaining_admins {
+            // Defensive: cannot happen while quorum <= remaining_admins.
+            return Err(ContractError::AdminQuorumTooLow);
+        }
+        if effective < quorum && remaining_admins < quorum {
+            return Err(ContractError::AdminQuorumTooLow);
+        }
+    }
     storage::remove_admin_entry(env, target);
     events::admin_removed(env, caller, target);
+    Ok(())
+}
+
+/// Applies a queued quorum change. The new quorum must be reachable with the
+/// current admin set.
+fn apply_set_quorum(env: &Env, caller: &Address, quorum: u32) -> Result<(), ContractError> {
+    validate_quorum(env, quorum)?;
+    storage::set_admin_quorum(env, quorum);
+    events::admin_quorum_changed(env, caller, quorum);
     Ok(())
 }
 
@@ -254,6 +367,10 @@ pub fn resign_admin(env: &Env, admin: &Address) -> Result<(), ContractError> {
     match found_index {
         Some(i) => {
             if admins.len() <= crate::constants::MIN_ADMINS_AFTER_RESIGN {
+                return Err(ContractError::AdminQuorumTooLow);
+            }
+            let remaining_admins = admins.len() - 1;
+            if admin_quorum(env) > remaining_admins {
                 return Err(ContractError::AdminQuorumTooLow);
             }
             admins.remove(i);

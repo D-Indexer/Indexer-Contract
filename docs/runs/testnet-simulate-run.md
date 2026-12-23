@@ -24,3 +24,39 @@ SIM_MINT_OWNER=GAKWF44LBBRVG4NWTJJM4YIT5ZVUCQ4HTAJUJOEODELGVBMEIDRJ23DB \
 | 4 | `verify_portfolio` | `GAPAMTTVHB7RZ5DQHEINZN3GQYRCXXWNCQNQSY5YAU6RKQUYX2QJT2CM` | returned `true` | 0.0006734 XLM |
 
 OK: simulate run passed; source sequence unchanged (25036575549161472), 0 transactions submitted
+
+## Three-contract split measurements (`--sim-only`)
+
+Recorded with the reproducible script committed at
+[`scripts/measure-split-costs.sh`](../../scripts/measure-split-costs.sh), which runs the
+`spike/` three-contract prototype (registry, templates, portfolio) against testnet with
+`--sim-only` and prints the resource fee per call. Nothing is submitted; the source
+sequence is checked before and after the run.
+
+```sh
+SIM_MINT_OWNER=<owner with a folder but no portfolio> \
+  SIM_PORTFOLIO_OWNER=<owner with an existing portfolio> \
+  ./scripts/measure-split-costs.sh
+```
+
+The script also reports the instance-entry size of each contract so the monolith's
+instance storage (admins, config, fees, pending changes, loaded on every call) can be
+compared against the three smaller instances.
+
+| # | Call | Contract | Result | Resource fee |
+|---|---|---|---|---|
+| 1 | `claim_folder` | registry | ok (read-back skipped) | _pending_ |
+| 2 | `mint_portfolio` | portfolio | ok (read-back skipped) | _pending_ |
+| 3 | `update_portfolio` | portfolio | ok (read-back skipped) | _pending_ |
+| 4 | `claim_and_mint` | registry + portfolio | ok (read-back skipped) | _pending_ |
+| 5 | recovery execution | portfolio | ok (read-back skipped) | _pending_ |
+
+| Contract | Instance entry size (bytes) |
+|---|---|
+| registry | _pending_ |
+| templates | _pending_ |
+| portfolio | _pending_ |
+| monolith (for comparison) | _pending_ |
+
+The numbers above are filled in from the script output and feed the decision recorded in
+the ADR for #355.

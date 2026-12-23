@@ -27,7 +27,7 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-PRIVILEGED = {"init", "adm_add", "adm_rm", "adm_ex", "tmpl_reg", "treas_set", "tmpl_price",
+PRIVILEGED = {"init", "adm_add", "adm_rm", "adm_ap", "adm_ex", "tmpl_reg", "treas_set", "tmpl_price",
               "lease_set", "tiers_set", "upd_int",
               "upgrade", "pause", "unpause"}
 # Event data is a vec of the event struct's fields (see src/events.rs).
@@ -35,6 +35,7 @@ FIELDS = {
     "init": ["admin"],
     "adm_add": ["admin", "new_admin"],
     "adm_rm": ["admin", "target"],
+    "adm_ap": ["admin", "op_id", "approvals"],
     "adm_ex": ["admin", "action", "target"],
     "tmpl_reg": ["template_id", "metadata_uri", "creator"],
     "treas_set": ["admin", "treasury"],
@@ -213,6 +214,12 @@ def evaluate(decoded, expected_admins, executed=None):
             reasons.append(
                 f"admin set changed via `{decoded['event']}` without a preceding "
                 f"timelocked `adm_ex` (bypasses ADMIN_TIMELOCK_LEDGERS)")
+    if decoded["event"] == "adm_ap":
+        approvals = decoded["details"].get("approvals")
+        if isinstance(approvals, int):
+            reasons.append(
+                f"quorum approval #{approvals} recorded for admin op "
+                f"{decoded['details'].get('op_id')}")
     return {**decoded, "priority": "high" if reasons else "normal", "reasons": reasons}
 
 
@@ -246,6 +253,8 @@ def render_alert(alert, network, contract_id):
     lines += [f"- ⚠️ {reason}" for reason in alert["reasons"]]
     lines += ["", "**Details:**"]
     lines += [f"- {key}: `{value}`" for key, value in alert["details"].items()]
+    if alert["event"] == "adm_ap" and "approvals" in alert["details"]:
+        lines.append(f"- Approvals so far: `{alert['details']['approvals']}`")
     lines += [
         "",
         f"- Transaction: {explorer(network, 'tx', alert['tx_hash'])}",
