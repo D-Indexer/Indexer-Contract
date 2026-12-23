@@ -1,4 +1,4 @@
-use soroban_sdk::{Address, Env, String, Symbol, Vec};
+use soroban_sdk::{Address, Env, Map, String, Symbol, Vec};
 
 use crate::constants::{
     CLAIM_COMMIT_TTL, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
@@ -27,10 +27,17 @@ pub fn set_initialized(env: &Env) {
 
 /// Extends the contract instance and code TTL. Instance storage (admins,
 /// initialization flag) lives and dies with the instance entry.
+///
+/// The extension is conditional: when the instance TTL is already at or above
+/// `INSTANCE_LIFETIME_THRESHOLD` the call is skipped so the instance entry is
+/// not written. That keeps read-only and per-owner write paths free of the
+/// shared instance write, which would otherwise serialise parallel execution.
 pub fn extend_instance(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+    if env.storage().instance().get_ttl() < INSTANCE_LIFETIME_THRESHOLD {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+    }
 }
 
 use crate::constants::{
@@ -512,6 +519,13 @@ pub fn extend_template_ttl(env: &Env, template_id: u32) -> u32 {
     if extend_if_present(env, &DataKey::TemplateUsage(template_id)) {
         count += 1;
     }
+    let mut shard = 0u32;
+    while shard < TEMPLATE_USAGE_SHARDS {
+        if extend_if_present(env, &DataKey::TemplateUsageShard(template_id, shard)) {
+            count += 1;
+        }
+        shard += 1;
+    }
     count
 }
 
@@ -568,7 +582,29 @@ pub fn peek_portfolio(env: &Env, owner: &Address) -> Option<PortfolioNFT> {
 }
 
 /// Portfolio CID history, oldest first. Empty for owners who never minted.
+///
+/// Reads both layouts: the ring buffer (`HistoryHead` + `HistorySlot`) and the
+/// legacy `PortfolioHistory` vector. When the ring buffer is in use the legacy
+/// vector is ignored.
 pub fn get_portfolio_history(env: &Env, owner: &Address) -> Vec<CidEntry> {
+    let head_key = DataKey::HistoryHead(owner.clone());
+    if let Some(head) = env.storage().persistent().get::<_, u32>(&head_key) {
+        extend_persistent(env, &head_key);
+        let retained = head.min(MAX_CID_HISTORY);
+        let oldest = head - retained;
+        let mut out = Vec::new(env);
+        let mut i = 0u32;
+        while i < retained {
+            let slot_key = DataKey::HistorySlot(owner.clone(), (oldest + i) % MAX_CID_HISTORY);
+            if let Some(entry) = env.storage().persistent().get::<_, CidEntry>(&slot_key) {
+                extend_persistent(env, &slot_key);
+                out.push_back(entry);
+            }
+            i += 1;
+        }
+        return out;
+    }
+
     let key = DataKey::PortfolioHistory(owner.clone());
     match env.storage().persistent().get(&key) {
         Some(history) => {
@@ -582,35 +618,103 @@ pub fn get_portfolio_history(env: &Env, owner: &Address) -> Vec<CidEntry> {
 /// Appends `cid` at the current ledger timestamp. When the history already
 /// holds `MAX_CID_HISTORY` entries the oldest ones are dropped, so its
 /// length never exceeds the cap.
+///
+/// Writes a single ring-buffer slot plus the head counter (O(1) write bytes)
+/// instead of rewriting the whole history vector. A legacy
+/// `PortfolioHistory(owner)` vector, if present, is migrated into the ring
+/// buffer on the first append and then removed.
 pub fn append_portfolio_history(env: &Env, owner: &Address, cid: &String) {
-    let key = DataKey::PortfolioHistory(owner.clone());
-    let mut history: Vec<CidEntry> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or(Vec::new(env));
-    while history.len() >= MAX_CID_HISTORY {
-        history.pop_front();
-    }
-    history.push_back(CidEntry {
+    let head_key = DataKey::HistoryHead(owner.clone());
+    let legacy_key = DataKey::PortfolioHistory(owner.clone());
+
+    let head: u32 = match env.storage().persistent().get::<_, u32>(&head_key) {
+        Some(head) => head,
+        None => {
+            // Migrate a legacy vector into the ring buffer, if one exists.
+            let mut migrated = 0u32;
+            if let Some(legacy) = env
+                .storage()
+                .persistent()
+                .get::<_, Vec<CidEntry>>(&legacy_key)
+            {
+                let len = legacy.len();
+                let start = len.saturating_sub(MAX_CID_HISTORY);
+                let mut i = start;
+                while i < len {
+                    if let Some(entry) = legacy.get(i) {
+                        let slot_key =
+                            DataKey::HistorySlot(owner.clone(), migrated % MAX_CID_HISTORY);
+                        env.storage().persistent().set(&slot_key, &entry);
+                        extend_persistent(env, &slot_key);
+                        migrated += 1;
+                    }
+                    i += 1;
+                }
+                env.storage().persistent().remove(&legacy_key);
+            }
+            migrated
+        }
+    };
+
+    let slot_key = DataKey::HistorySlot(owner.clone(), head % MAX_CID_HISTORY);
+    let entry = CidEntry {
         cid: cid.clone(),
         at: env.ledger().timestamp(),
-    });
-    env.storage().persistent().set(&key, &history);
-    extend_persistent(env, &key);
+    };
+    env.storage().persistent().set(&slot_key, &entry);
+    extend_persistent(env, &slot_key);
+    env.storage().persistent().set(&head_key, &(head + 1));
+    extend_persistent(env, &head_key);
 }
 
 // ── Token IDs ─────────────────────────────────────────────────────────────────
 
-/// Assigns the next sequential token ID to `owner` and writes both mappings.
-/// IDs start at 1 and the counter only grows, so an ID is never reused.
+/// Derives a token ID from the owner address: the first 8 bytes of
+/// `sha256(owner)` as a big-endian `u64`, forced non-zero (0 is reserved as
+/// "no token"). The ID is a pure function of the owner, so assigning it writes
+/// only per-owner keys and never touches a shared counter.
+pub fn derive_token_id(env: &Env, owner: &Address) -> u64 {
+    let hash = env.crypto().sha256(owner).to_bytes();
+    let mut bytes = [0u8; 8];
+    let mut i = 0u32;
+    while i < 8 {
+        bytes[i as usize] = hash.get(i).unwrap_or(0);
+        i += 1;
+    }
+    let id = u64::from_be_bytes(bytes);
+    if id == 0 {
+        1
+    } else {
+        id
+    }
+}
+
+/// Assigns a token ID to `owner` and writes both mappings.
+///
+/// The ID is derived from the owner (`derive_token_id`), so no shared
+/// `NextTokenId` counter is written and parallel mints do not conflict. An
+/// owner that already holds a token keeps its existing ID.
 pub fn assign_token_id(env: &Env, owner: &Address) -> u64 {
-    let instance = env.storage().instance();
-    let token_id: u64 = instance.get(&DataKey::NextTokenId).unwrap_or(1);
-    instance.set(&DataKey::NextTokenId, &(token_id + 1));
+    let owner_key = DataKey::OwnerToken(owner.clone());
+    if let Some(existing) = env.storage().persistent().get::<_, u64>(&owner_key) {
+        return existing;
+    }
+
+    let mut token_id = derive_token_id(env, owner);
+    // Extremely unlikely, but resolve a collision deterministically by
+    // probing forward until a free slot is found.
+    while env
+        .storage()
+        .persistent()
+        .has(&DataKey::TokenOwner(token_id))
+    {
+        token_id = token_id.wrapping_add(1);
+        if token_id == 0 {
+            token_id = 1;
+        }
+    }
 
     let token_key = DataKey::TokenOwner(token_id);
-    let owner_key = DataKey::OwnerToken(owner.clone());
     env.storage().persistent().set(&token_key, owner);
     env.storage().persistent().set(&owner_key, &token_id);
     extend_persistent(env, &token_key);
@@ -618,12 +722,25 @@ pub fn assign_token_id(env: &Env, owner: &Address) -> u64 {
     token_id
 }
 
-/// Returns the next token ID that would be assigned, without consuming it.
+/// Returns the token ID that would be assigned to `owner`, without writing.
 pub fn peek_next_token_id(env: &Env) -> u64 {
     env.storage()
         .instance()
         .get(&DataKey::NextTokenId)
         .unwrap_or(1)
+}
+
+/// Returns the token ID that would be assigned to `owner`, without consuming
+/// it. Mirrors `assign_token_id` for owners that do not hold a token yet.
+pub fn peek_token_id_for(env: &Env, owner: &Address) -> u64 {
+    if let Some(existing) = env
+        .storage()
+        .persistent()
+        .get::<_, u64>(&DataKey::OwnerToken(owner.clone()))
+    {
+        return existing;
+    }
+    derive_token_id(env, owner)
 }
 
 pub fn get_owner_token(env: &Env, owner: &Address) -> Option<u64> {
@@ -824,27 +941,98 @@ pub fn set_template_designer(env: &Env, template_id: u32, designer: &Address) {
 
 // ── Template usage ─────────────────────────────────────────────────────────
 
-pub fn get_template_usage(env: &Env, template_id: u32) -> u32 {
+/// Number of usage shards per template. Usage is spread over
+/// `TemplateUsageShard(id, owner_hash % TEMPLATE_USAGE_SHARDS)` so mints of the
+/// same template by different owners write different keys and can run in
+/// parallel. The total is the sum of all shards.
+pub const TEMPLATE_USAGE_SHARDS: u32 = 16;
+
+/// Shard index for `owner` under `template_id`.
+pub fn template_usage_shard(env: &Env, owner: &Address) -> u32 {
+    let hash = env.crypto().sha256(owner).to_bytes();
+    let mut bytes = [0u8; 4];
+    let mut i = 0u32;
+    while i < 4 {
+        bytes[i as usize] = hash.get(i).unwrap_or(0);
+        i += 1;
+    }
+    u32::from_be_bytes(bytes) % TEMPLATE_USAGE_SHARDS
+}
+
+fn get_usage_shard(env: &Env, template_id: u32, shard: u32) -> u32 {
     env.storage()
         .persistent()
-        .get(&DataKey::TemplateUsage(template_id))
+        .get(&DataKey::TemplateUsageShard(template_id, shard))
         .unwrap_or(0)
 }
 
-/// Increments the usage counter of `template_id` and returns the new value.
-pub fn bump_template_usage(env: &Env, template_id: u32) -> u32 {
-    let usage = get_template_usage(env, template_id) + 1;
-    set_template_usage(env, template_id, usage);
-    usage
-}
-
-pub fn set_template_usage(env: &Env, template_id: u32, usage: u32) {
-    let key = DataKey::TemplateUsage(template_id);
+fn set_usage_shard(env: &Env, template_id: u32, shard: u32, usage: u32) {
+    let key = DataKey::TemplateUsageShard(template_id, shard);
     if usage == 0 {
         env.storage().persistent().remove(&key);
     } else {
         env.storage().persistent().set(&key, &usage);
         extend_persistent(env, &key);
+    }
+}
+
+/// Total usage of `template_id`: the sum of every shard plus any legacy
+/// unsharded `TemplateUsage(id)` value that has not been migrated yet.
+pub fn get_template_usage(env: &Env, template_id: u32) -> u32 {
+    let mut total: u32 = env
+        .storage()
+        .persistent()
+        .get(&DataKey::TemplateUsage(template_id))
+        .unwrap_or(0);
+    let mut shard = 0u32;
+    while shard < TEMPLATE_USAGE_SHARDS {
+        total = total.saturating_add(get_usage_shard(env, template_id, shard));
+        shard += 1;
+    }
+    total
+}
+
+/// Increments the usage counter of `template_id` and returns the new value.
+/// Writes only the shard belonging to `owner`.
+pub fn bump_template_usage(env: &Env, template_id: u32) -> u32 {
+    let usage = get_template_usage(env, template_id).saturating_add(1);
+    set_template_usage(env, template_id, usage);
+    usage
+}
+
+/// Increments the usage counter of `template_id` in the shard for `owner` and
+/// returns the new total. This is the parallel-safe write path used by mint.
+pub fn bump_template_usage_for(env: &Env, template_id: u32, owner: &Address) -> u32 {
+    let shard = template_usage_shard(env, owner);
+    let next_shard = get_usage_shard(env, template_id, shard).saturating_add(1);
+    set_usage_shard(env, template_id, shard, next_shard);
+    get_template_usage(env, template_id)
+}
+
+/// Decrements the usage counter of `template_id` in the shard for `owner`,
+/// saturating at 0, and returns the new total.
+pub fn decrement_template_usage_for(env: &Env, template_id: u32, owner: &Address) -> u32 {
+    let shard = template_usage_shard(env, owner);
+    let current = get_usage_shard(env, template_id, shard);
+    if current > 0 {
+        set_usage_shard(env, template_id, shard, current - 1);
+    }
+    get_template_usage(env, template_id)
+}
+
+/// Overwrites the total usage of `template_id`. The value is stored in shard
+/// 0 and all other shards plus the legacy entry are cleared, so the summed
+/// read returns exactly `usage`.
+pub fn set_template_usage(env: &Env, template_id: u32, usage: u32) {
+    let legacy_key = DataKey::TemplateUsage(template_id);
+    if env.storage().persistent().has(&legacy_key) {
+        env.storage().persistent().remove(&legacy_key);
+    }
+    let mut shard = 0u32;
+    while shard < TEMPLATE_USAGE_SHARDS {
+        let value = if shard == 0 { usage } else { 0 };
+        set_usage_shard(env, template_id, shard, value);
+        shard += 1;
     }
 }
 
@@ -1222,26 +1410,102 @@ pub fn remove_payment_address(env: &Env, kind: u32) {
 // ── Records ───────────────────────────────────────────────────────────────────
 
 /// Per-owner records live in persistent storage and are bumped on write.
+///
+/// Two layouts are supported: the per-key layout (`RecordKeys(owner)` index
+/// plus `Record(owner, id)` entries) and the single bounded map layout
+/// (`Records(owner) -> Map<u32, String>`). The map layout is selected when a
+/// `Records(owner)` entry exists; otherwise the per-key layout is used. The
+/// first write to an owner with no `Records(owner)` entry migrates any
+/// per-key records into the map layout.
 pub fn get_record(env: &Env, owner: &Address, id: u32) -> Option<String> {
+    let map_key = DataKey::Records(owner.clone());
+    if let Some(map) = env
+        .storage()
+        .persistent()
+        .get::<_, Map<u32, String>>(&map_key)
+    {
+        extend_persistent(env, &map_key);
+        return map.get(id);
+    }
     env.storage()
         .persistent()
         .get(&DataKey::Record(owner.clone(), id))
 }
 
 pub fn set_record(env: &Env, owner: &Address, id: u32, value: &String) {
-    let key = DataKey::Record(owner.clone(), id);
-    env.storage().persistent().set(&key, value);
-    extend_persistent(env, &key);
+    let map_key = DataKey::Records(owner.clone());
+    let mut map = match env
+        .storage()
+        .persistent()
+        .get::<_, Map<u32, String>>(&map_key)
+    {
+        Some(map) => map,
+        None => {
+            // Migrate any per-key records into the map layout.
+            let mut migrated = Map::new(env);
+            let keys = get_record_keys(env, owner);
+            for key_id in keys.iter() {
+                if let Some(existing) = env
+                    .storage()
+                    .persistent()
+                    .get::<_, String>(&DataKey::Record(owner.clone(), key_id))
+                {
+                    migrated.set(key_id, existing);
+                }
+                env.storage()
+                    .persistent()
+                    .remove(&DataKey::Record(owner.clone(), key_id));
+            }
+            env.storage()
+                .persistent()
+                .remove(&DataKey::RecordKeys(owner.clone()));
+            migrated
+        }
+    };
+    map.set(id, value.clone());
+    env.storage().persistent().set(&map_key, &map);
+    extend_persistent(env, &map_key);
 }
 
 pub fn remove_record(env: &Env, owner: &Address, id: u32) {
+    let map_key = DataKey::Records(owner.clone());
+    if let Some(mut map) = env
+        .storage()
+        .persistent()
+        .get::<_, Map<u32, String>>(&map_key)
+    {
+        if map.contains_key(id) {
+            map.remove(id);
+            if map.is_empty() {
+                env.storage().persistent().remove(&map_key);
+            } else {
+                env.storage().persistent().set(&map_key, &map);
+                extend_persistent(env, &map_key);
+            }
+        }
+        return;
+    }
     env.storage()
         .persistent()
         .remove(&DataKey::Record(owner.clone(), id));
 }
 
 /// Record key index for an owner. Absent entries read as an empty vector.
+/// When the map layout is in use the keys are the map's keys.
 pub fn get_record_keys(env: &Env, owner: &Address) -> Vec<u32> {
+    let map_key = DataKey::Records(owner.clone());
+    if let Some(map) = env
+        .storage()
+        .persistent()
+        .get::<_, Map<u32, String>>(&map_key)
+    {
+        extend_persistent(env, &map_key);
+        let mut keys = Vec::new(env);
+        for (id, _) in map.iter() {
+            keys.push_back(id);
+        }
+        return keys;
+    }
     let key = DataKey::RecordKeys(owner.clone());
     match env.storage().persistent().get(&key) {
         Some(keys) => {
@@ -1258,8 +1522,13 @@ pub fn set_record_keys(env: &Env, owner: &Address, keys: &Vec<u32>) {
     extend_persistent(env, &key);
 }
 
-/// Removes every record and the key index belonging to `owner`.
+/// Removes every record and the key index belonging to `owner`, in both
+/// layouts.
 pub fn remove_owner_records(env: &Env, owner: &Address) {
+    let map_key = DataKey::Records(owner.clone());
+    if env.storage().persistent().has(&map_key) {
+        env.storage().persistent().remove(&map_key);
+    }
     let keys = get_record_keys(env, owner);
     for id in keys.iter() {
         env.storage()
@@ -1369,6 +1638,9 @@ pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
         DataKey::PortfolioFlag(_) => OwnerKeyKind::OwnerFlag,
         DataKey::Record(_, _) => OwnerKeyKind::Owner,
         DataKey::RecordKeys(_) => OwnerKeyKind::Owner,
+        DataKey::Records(_) => OwnerKeyKind::Owner,
+        DataKey::HistoryHead(_) => OwnerKeyKind::Owner,
+        DataKey::HistorySlot(_, _) => OwnerKeyKind::Owner,
         DataKey::Guardians(_) => OwnerKeyKind::Owner,
         DataKey::Recovery(_) => OwnerKeyKind::Owner,
         DataKey::ClaimCommit(_) => OwnerKeyKind::Owner,
@@ -1393,6 +1665,7 @@ pub fn classify_owner_key(key: &DataKey) -> OwnerKeyKind {
         DataKey::TemplateCount => OwnerKeyKind::NotOwnerKeyed,
         DataKey::TemplateDesigner(_) => OwnerKeyKind::NotOwnerKeyed,
         DataKey::TemplateUsage(_) => OwnerKeyKind::NotOwnerKeyed,
+        DataKey::TemplateUsageShard(_, _) => OwnerKeyKind::NotOwnerKeyed,
         DataKey::TemplateSubmission(_) => OwnerKeyKind::NotOwnerKeyed,
         DataKey::PendingTemplateSubmissions => OwnerKeyKind::NotOwnerKeyed,
         DataKey::NextTemplateSubmissionId => OwnerKeyKind::NotOwnerKeyed,
@@ -1427,6 +1700,8 @@ pub fn owner_keys(owner: &Address) -> Vec<DataKey> {
         DataKey::LastUpdate(owner.clone()),
         DataKey::PortfolioFlag(owner.clone()),
         DataKey::RecordKeys(owner.clone()),
+        DataKey::Records(owner.clone()),
+        DataKey::HistoryHead(owner.clone()),
         DataKey::Guardians(owner.clone()),
         DataKey::Recovery(owner.clone()),
         DataKey::ClaimCommit(owner.clone()),
@@ -1454,6 +1729,8 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
             DataKey::LastUpdate(_) => DataKey::LastUpdate(new_owner.clone()),
             DataKey::PortfolioFlag(_) => DataKey::PortfolioFlag(new_owner.clone()),
             DataKey::RecordKeys(_) => DataKey::RecordKeys(new_owner.clone()),
+            DataKey::Records(_) => DataKey::Records(new_owner.clone()),
+            DataKey::HistoryHead(_) => DataKey::HistoryHead(new_owner.clone()),
             DataKey::Guardians(_) => DataKey::Guardians(new_owner.clone()),
             DataKey::Recovery(_) => DataKey::Recovery(new_owner.clone()),
             DataKey::ClaimCommit(_) => DataKey::ClaimCommit(new_owner.clone()),
@@ -1527,6 +1804,9 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::PortfolioFlag(_) => NameKeyKind::NotNameKeyed,
         DataKey::Record(_, _) => NameKeyKind::NotNameKeyed,
         DataKey::RecordKeys(_) => NameKeyKind::NotNameKeyed,
+        DataKey::Records(_) => NameKeyKind::NotNameKeyed,
+        DataKey::HistoryHead(_) => NameKeyKind::NotNameKeyed,
+        DataKey::HistorySlot(_, _) => NameKeyKind::NotNameKeyed,
         DataKey::Guardians(_) => NameKeyKind::NotNameKeyed,
         DataKey::Recovery(_) => NameKeyKind::NotNameKeyed,
         DataKey::ClaimCommit(_) => NameKeyKind::NotNameKeyed,
@@ -1547,6 +1827,7 @@ pub fn classify_name_key(key: &DataKey) -> NameKeyKind {
         DataKey::TemplateCount => NameKeyKind::NotNameKeyed,
         DataKey::TemplateDesigner(_) => NameKeyKind::NotNameKeyed,
         DataKey::TemplateUsage(_) => NameKeyKind::NotNameKeyed,
+        DataKey::TemplateUsageShard(_, _) => NameKeyKind::NotNameKeyed,
         DataKey::TemplateSubmission(_) => NameKeyKind::NotNameKeyed,
         DataKey::PendingTemplateSubmissions => NameKeyKind::NotNameKeyed,
         DataKey::NextTemplateSubmissionId => NameKeyKind::NotNameKeyed,

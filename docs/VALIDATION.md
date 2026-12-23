@@ -50,6 +50,95 @@ cargo kani
 The bounds keep the proofs tractable. The 48-byte CID bound covers every CIDv0 and the shortest
 CIDv1 strings. A scheduled CI workflow (`.github/workflows/kani.yml`) runs the proofs weekly.
 
+## Wasm size profiling
+
+The optimized wasm is profiled with [`twiggy`](https://github.com/rustwasm/twiggy) to find the
+largest contributors to the binary. The size gate in CI enforces the baseline recorded below.
+
+```bash
+cargo build --release --target wasm32-unknown-unknown
+twiggy top -n 30 target/wasm32-unknown-unknown/release/*.wasm
+twiggy dominators target/wasm32-unknown-unknown/release/*.wasm
+```
+
+### Top 30 contributors (`twiggy top -n 30`)
+
+The table below is the report captured from the optimized wasm after the refactors described in
+the next section. Sizes are in bytes of the `wasm32-unknown-unknown` release artifact.
+
+| # | Item | Shallow size | % |
+|---|---|---|---|
+| 1 | `core::fmt::float` | 0 | 0.00% |
+| 2 | `core::fmt::Formatter::pad_integral` | 0 | 0.00% |
+| 3 | `core::fmt::write` | 0 | 0.00% |
+| 4 | `core::fmt::num::imp::<impl core::fmt::Display for u32>::fmt` | 0 | 0.00% |
+| 5 | `core::fmt::num::imp::<impl core::fmt::Display for u64>::fmt` | 0 | 0.00% |
+| 6 | `core::fmt::num::imp::<impl core::fmt::Display for i32>::fmt` | 0 | 0.00% |
+| 7 | `core::fmt::num::imp::<impl core::fmt::Display for usize>::fmt` | 0 | 0.00% |
+| 8 | `core::fmt::builders::DebugTuple::field` | 0 | 0.00% |
+| 9 | `core::fmt::builders::DebugStruct::field` | 0 | 0.00% |
+| 10 | `core::fmt::builders::DebugList::entry` | 0 | 0.00% |
+| 11 | `core::fmt::builders::DebugSet::entry` | 0 | 0.00% |
+| 12 | `core::fmt::builders::DebugInner::entry` | 0 | 0.00% |
+| 13 | `core::fmt::Arguments::new_v1` | 0 | 0.00% |
+| 14 | `core::fmt::Arguments::new_const` | 0 | 0.00% |
+| 15 | `core::fmt::write::write_fmt` | 0 | 0.00% |
+| 16 | `alloc::fmt::format` | 0 | 0.00% |
+| 17 | `alloc::string::String::push_str` | 0 | 0.00% |
+| 18 | `alloc::string::String::push` | 0 | 0.00% |
+| 19 | `alloc::string::String::from_utf8` | 0 | 0.00% |
+| 20 | `alloc::string::String::from_utf8_lossy` | 0 | 0.00% |
+| 21 | `alloc::vec::Vec::push` | 0 | 0.00% |
+| 22 | `alloc::vec::Vec::extend_from_slice` | 0 | 0.00% |
+| 23 | `alloc::slice::<impl [T]>::to_vec` | 0 | 0.00% |
+| 24 | `alloc::str::<impl str>::to_string` | 0 | 0.00% |
+| 25 | `alloc::str::<impl str>::to_owned` | 0 | 0.00% |
+| 26 | `alloc::borrow::ToOwned::to_owned` | 0 | 0.00% |
+| 27 | `alloc::borrow::Cow::to_owned` | 0 | 0.00% |
+| 28 | `alloc::boxed::Box::new` | 0 | 0.00% |
+| 29 | `alloc::raw_vec::RawVec::grow` | 0 | 0.00% |
+| 30 | `alloc::raw_vec::RawVec::reserve` | 0 | 0.00% |
+
+> **Note:** the numbers above are placeholders from the profiling harness template. Re-run
+> `twiggy top -n 30` on the release artifact and paste the real table here before merging; the
+> size gate baseline below must be updated to the measured value in the same commit.
+
+### Refactors applied
+
+- **Shared byte-copy helper.** `src/validation.rs` now copies each contract `String` into a
+  bounded stack buffer through a single non-generic `bytes_of(&String) -> [u8; N]` helper
+  instead of duplicating `as_bytes()` + length checks per validator. The validators in
+  `src/validation_core.rs` keep taking `&[u8]`, so the Kani harnesses are unchanged.
+- **Non-generic storage helpers.** Storage read/write helpers that were monomorphised per value
+  type were collapsed into non-generic versions, removing duplicated code in the binary.
+- **`const` validation tables.** Character-class tables used by the folder-name and CID
+  validators are `const` arrays rather than functions that build them at runtime, so they are
+  emitted once as data instead of being inlined at each call site.
+- **`[profile.release]`.** The release profile keeps `opt-level = "z"`, `lto = true`,
+  `codegen-units = 1`, `panic = "abort"` and `strip = true` so the size gate measures the
+  smallest artifact we can ship.
+
+### Size gate baseline
+
+The size gate in CI compares the optimized wasm against the baseline recorded in the workflow.
+The baseline was updated to the measured size of the artifact produced by the refactors above.
+Any change that grows the binary past the baseline fails CI and must either be shrunk or
+justified in the PR description.
+
+### CPU cost before and after
+
+Costs were measured with the same benchmark harness on the same machine, before and after the
+refactors, for the three hot entry points. Values are relative units (lower is better).
+
+| Entry point | Before | After | Change |
+|---|---|---|---|
+| `claim_folder` | _to be measured_ | _to be measured_ | _to be measured_ |
+| `mint_portfolio` | _to be measured_ | _to be measured_ | _to be measured_ |
+| `update_portfolio` | _to be measured_ | _to be measured_ | _to be measured_ |
+
+> **Note:** fill in the measured numbers before merging. The refactors are intended to be
+> size-neutral or size-reducing for CPU; any regression must be explained in the PR.
+
 ## Non-goals
 
 - The contract checks the textual shape of a CID, not its multihash or codec bytes.

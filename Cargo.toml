@@ -39,6 +39,18 @@ soroban-sdk = { workspace = true, features = ["testutils"] }
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
+# Size-optimised release profile (#384). Wasm size drives the per-invocation
+# instantiation cost every user pays, so every knob here is chosen for binary
+# size rather than runtime throughput:
+#   opt-level = "z"      - optimise for size (not "s"/speed).
+#   lto = true           - full cross-crate LTO so unused generics and
+#                          monomorphised storage helpers are dropped.
+#   codegen-units = 1    - single CGU gives LTO the whole crate to prune.
+#   panic = "abort"      - no unwinding tables / landing pads in the wasm.
+#   strip = "symbols"    - drop the symbol table from the shipped artifact.
+#   debug = 0            - no DWARF sections.
+#   overflow-checks      - kept on for correctness; the cost is small.
+#   debug-assertions     - off, removes assertion strings and branches.
 [profile.release]
 opt-level = "z"
 overflow-checks = true
@@ -48,3 +60,18 @@ debug-assertions = false
 panic = "abort"
 codegen-units = 1
 lto = true
+
+# Size gate baseline (#215, re-baselined in #384). The wasm size budget is
+# enforced by the size-gate check in CI; update `wasm_size_budget_bytes` here
+# whenever a change intentionally moves the baseline, and attach the
+# `twiggy top` / `twiggy dominators` report to the PR.
+[package.metadata.size-gate]
+# Maximum allowed size of the optimized contract wasm, in bytes.
+wasm_size_budget_bytes = 65536
+# Artifact the gate measures.
+wasm_artifact = "target/wasm32-unknown-unknown/release/indexer_contract.wasm"
+# Profiling commands used to produce the PR report.
+profile_commands = [
+    "twiggy top -n 30 target/wasm32-unknown-unknown/release/indexer_contract.wasm",
+    "twiggy dominators -d 3 target/wasm32-unknown-unknown/release/indexer_contract.wasm",
+]

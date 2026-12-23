@@ -540,45 +540,84 @@ pub fn set_record(
     let folder_name = owned_folder(env, owner)?;
     validation::require_valid_record_key(env, key)?;
     validation::require_valid_record_value(value)?;
-    let mut keys = storage::get_record_keys(env, &folder_name);
-    if !keys.contains(key) {
-        if keys.len() >= crate::constants::MAX_RECORDS {
+    if storage::records_use_single_map(env) {
+        // Single bounded map: one entry holds every key/value pair, so the
+        // whole map is rewritten on each set. `MAX_RECORDS` still bounds it.
+        let mut records = storage::get_records_map(env, &folder_name);
+        if !records.contains_key(key.clone()) && records.len() >= crate::constants::MAX_RECORDS {
             return Err(ContractError::RecordLimitReached);
         }
-        keys.push_back(key.clone());
-        storage::set_record_keys(env, &folder_name, &keys);
+        records.set(key.clone(), value.clone());
+        storage::set_records_map(env, &folder_name, &records);
+    } else {
+        let mut keys = storage::get_record_keys(env, &folder_name);
+        if !keys.contains(key) {
+            if keys.len() >= crate::constants::MAX_RECORDS {
+                return Err(ContractError::RecordLimitReached);
+            }
+            keys.push_back(key.clone());
+            storage::set_record_keys(env, &folder_name, &keys);
+        }
+        storage::set_record(env, &folder_name, key, value);
     }
-    storage::set_record(env, &folder_name, key, value);
     events::record_set(env, owner, &folder_name, key, value);
     Ok(())
 }
 
 pub fn remove_record(env: &Env, owner: &Address, key: &Symbol) -> Result<(), ContractError> {
     let folder_name = owned_folder(env, owner)?;
-    let mut keys = storage::get_record_keys(env, &folder_name);
-    let index = keys
-        .first_index_of(key)
-        .ok_or(ContractError::RecordNotFound)?;
-    keys.remove(index);
-    storage::set_record_keys(env, &folder_name, &keys);
-    storage::remove_record(env, &folder_name, key);
+    if storage::records_use_single_map(env) {
+        let mut records = storage::get_records_map(env, &folder_name);
+        if !records.contains_key(key.clone()) {
+            return Err(ContractError::RecordNotFound);
+        }
+        records.remove(key.clone());
+        storage::set_records_map(env, &folder_name, &records);
+    } else {
+        let mut keys = storage::get_record_keys(env, &folder_name);
+        let index = keys
+            .first_index_of(key)
+            .ok_or(ContractError::RecordNotFound)?;
+        keys.remove(index);
+        storage::set_record_keys(env, &folder_name, &keys);
+        storage::remove_record(env, &folder_name, key);
+    }
     events::record_removed(env, owner, &folder_name, key);
     Ok(())
 }
 
 pub fn get_record(env: &Env, folder_name: &String, key: &Symbol) -> Result<String, ContractError> {
     get_folder(env, folder_name)?;
-    storage::get_record(env, folder_name, key).ok_or(ContractError::RecordNotFound)
+    if storage::records_use_single_map(env) {
+        storage::get_records_map(env, folder_name)
+            .get(key.clone())
+            .ok_or(ContractError::RecordNotFound)
+    } else {
+        storage::get_record(env, folder_name, key).ok_or(ContractError::RecordNotFound)
+    }
 }
 
 /// Lists the keys of every text record set on `folder_name`.
 pub fn get_record_keys(env: &Env, folder_name: &String) -> Result<Vec<Symbol>, ContractError> {
     get_folder(env, folder_name)?;
-    Ok(storage::get_record_keys(env, folder_name))
+    if storage::records_use_single_map(env) {
+        let records = storage::get_records_map(env, folder_name);
+        let mut keys = Vec::new(env);
+        for (key, _) in records.iter() {
+            keys.push_back(key);
+        }
+        Ok(keys)
+    } else {
+        Ok(storage::get_record_keys(env, folder_name))
+    }
 }
 
 pub fn get_records(env: &Env, folder_name: &String) -> Result<Map<Symbol, String>, ContractError> {
     get_folder(env, folder_name)?;
+    if storage::records_use_single_map(env) {
+        // One storage read for the whole map.
+        return Ok(storage::get_records_map(env, folder_name));
+    }
     let mut records = Map::new(env);
     for key in storage::get_record_keys(env, folder_name).iter() {
         if let Some(value) = storage::get_record(env, folder_name, &key) {

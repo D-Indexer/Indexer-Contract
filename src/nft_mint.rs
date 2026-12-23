@@ -116,12 +116,12 @@ pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
     royalties::charge_quote(env, owner, &plan.royalty);
 
     storage::save_portfolio(env, &plan.nft);
-    storage::assign_token_id(env, owner);
+    storage::assign_token_id_for_owner(env, owner);
     storage::append_portfolio_history(env, owner, &plan.nft.ipfs_cid, MAX_CID_HISTORY);
 
     // Keep the user's template selection and usage counters consistent with
-    // the minted portfolio. Shared with `template_registry` so there is a
-    // single code path for usage accounting.
+    // the minted portfolio. Usage is sharded per owner so parallel mints do
+    // not contend on a shared `TemplateUsage` entry.
     sync_user_template_usage(env, owner, template_id);
     // Mint isn't rate-limited, but it starts the owner's update interval.
     storage::set_last_update(
@@ -225,7 +225,7 @@ pub fn backfill_token_id(
     if let Some(token_id) = storage::get_owner_token(env, owner) {
         return Ok(token_id);
     }
-    let token_id = storage::assign_token_id(env, owner);
+    let token_id = storage::assign_token_id_for_owner(env, owner);
     events::token_id_backfilled(env, admin, owner, token_id);
     Ok(token_id)
 }
@@ -285,7 +285,8 @@ mod tests {
         };
         apply_mint_portfolio(&env, &plan);
 
-        assert_eq!(token_of(&env, &owner).unwrap(), 1);
+        let token_id = token_of(&env, &owner).unwrap();
+        assert_eq!(owner_of(&env, token_id).unwrap(), owner);
         let history = get_portfolio_history(&env, &owner);
         assert_eq!(history.len(), 1);
         assert_eq!(history.get(0).unwrap().cid, cid);

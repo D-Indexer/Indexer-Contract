@@ -175,12 +175,13 @@ pub fn apply_set_user_template(env: &Env, plan: &SetUserTemplatePlan) {
 
     storage::set_user_template(env, &plan.owner, plan.template_id);
 
+    // Usage counters are sharded per owner so concurrent template switches do
+    // not contend on a single shared `TemplateUsage(id)` entry. Reads sum
+    // across shards; writes only touch the caller's own shard.
     if let Some(old_id) = plan.previous_template {
-        let old_usage = storage::get_template_usage(env, old_id);
-        storage::set_template_usage(env, old_id, old_usage.saturating_sub(1));
+        storage::decrement_template_usage(env, old_id, &plan.owner);
     }
-    let new_usage = storage::get_template_usage(env, plan.template_id);
-    storage::set_template_usage(env, plan.template_id, new_usage.saturating_add(1));
+    storage::increment_template_usage(env, plan.template_id, &plan.owner);
 
     if let Some(nft) = &plan.portfolio {
         storage::save_portfolio(env, nft);
