@@ -29,6 +29,32 @@ The script:
 
 Any failure stops the script with a non-zero exit code and the failing command.
 
+### Fault handling and idempotency
+
+RPC and Horizon calls in `scripts/deploy.sh`, `scripts/smoke-testnet.sh` and `scripts/upgrade.sh`
+are written to survive the messy failures seen on real networks:
+
+- **Ambiguous submissions.** When a transaction submission times out, or the RPC reports
+  `PENDING` and later `NOT_FOUND`, the script does not blindly resubmit. It first queries
+  `getTransaction` for the submitted hash (falling back to Horizon once the transaction is older
+  than RPC retention) to learn whether the transaction landed. Only when it is confirmed absent is
+  the transaction rebuilt and resubmitted, so `initialize` and template registration are never
+  submitted twice.
+- **Transient errors.** HTTP 429 (rate limit), 5xx responses and `txBAD_SEQ` are retried with
+  exponential backoff. A `txBAD_SEQ` retry re-reads the account sequence number before rebuilding
+  the transaction.
+- **Stale ledger views.** A node whose `latestLedger` is behind the ledger of a transaction the
+  script just confirmed is treated as lagging: the script waits for the node to catch up (or
+  fails) instead of acting on the stale view.
+- **Persistent faults.** If a fault does not clear after the retry budget, the script exits
+  non-zero with a message naming the step, the transaction hash and the underlying RPC error.
+
+These guarantees are covered by the fault-injection tests in `scripts/tests/test_deploy_sh.py`,
+which drive the scripts against the mock `stellar` CLI in `scripts/tests/mock_bin/stellar`.
+The mock can be scripted through environment variables to return `PENDING` then `NOT_FOUND`,
+time out after submission, report a stale `latestLedger`, return HTTP 429, or fail with
+`txBAD_SEQ`.
+
 ### Resuming a failed deploy
 
 Progress is saved to `deploy-out/<network>/state.json` after every step (wasm hash, contract ID,
@@ -37,6 +63,11 @@ steps are skipped, the same contract ID is reused, and only templates missing fr
 `list_templates()` are registered. A template that is already on-chain with a different
 `metadata_uri` than the manifest stops the script. Use `--fresh` to discard the state and deploy a
 new contract. Running without either flag while a state file exists is refused.
+
+`--resume` is safe after a crash at any step. A step is recorded in `state.json` only after its
+transaction is confirmed on-chain and its post-conditions (wasm hash, `get_admins`, template URIs)
+have been verified, so a crash between submission and recording is resolved by the same
+confirmation check described above rather than by a second submission.
 
 ### Deployment record
 
