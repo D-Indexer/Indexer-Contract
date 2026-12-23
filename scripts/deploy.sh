@@ -30,6 +30,11 @@
 #   STELLAR_RPC_URL    RPC endpoint (default: the network's public RPC).
 #   TEMPLATES_MANIFEST Template manifest to register (default: templates/manifest.json).
 #                      Set to an empty string to skip template registration.
+#   TX_CONFIRM_TIMEOUT Seconds to wait for a submitted transaction to reach a
+#                      final status (default: 60).
+#   TX_POLL_INTERVAL   Seconds between status polls (default: 2).
+#   RPC_MAX_ATTEMPTS   Attempts for retryable RPC failures (429/5xx, default: 5).
+#   RPC_RETRY_BASE     Base delay in seconds for exponential backoff (default: 1).
 #
 # Writes deployments/<network>.json once every step is done, after validating
 # it against deployments/schema.json. Exits non-zero on the first failure.
@@ -90,6 +95,11 @@ STATE="$STATE_DIR/state.json"
 NET_ARGS=(--network "$NETWORK" --rpc-url "$RPC_URL" --network-passphrase "$PASSPHRASE")
 LOG_DIR="$(mktemp -d)"
 trap 'rm -rf "$LOG_DIR"' EXIT
+TX_CONFIRM_TIMEOUT="${TX_CONFIRM_TIMEOUT:-60}"
+TX_POLL_INTERVAL="${TX_POLL_INTERVAL:-2}"
+RPC_MAX_ATTEMPTS="${RPC_MAX_ATTEMPTS:-5}"
+RPC_RETRY_BASE="${RPC_RETRY_BASE:-1}"
+CURRENT_STEP=""
 
 for cmd in stellar cargo make jq python3 sha256sum; do
   command -v "$cmd" >/dev/null 2>&1 || die "missing required command: $cmd"
@@ -114,12 +124,19 @@ state_set() {
 }
 step_done() { jq -e --arg s "$1" '.steps[$s]' "$STATE" >/dev/null; }
 tx_ledger() { python3 -I scripts/backfill_ledgers.py ledger "$1" --rpc-url "$RPC_URL" --network "$NETWORK"; }
-# record_step STEP TX — marks STEP done with its tx hash and ledger.
+# record_step STEP TX — marks STEP done with its tx hash and ledger. Callers
+# must verify on-chain state first: a step marker is only written after the
+# effect is observed, so a crash resumes without re-submitting.
 record_step() {
   local ledger="null"
-  if [[ "$2" =~ ^[0-9a-f]{64}$ ]]; then ledger="$(tx_ledger "$2")"; fi
+  if [[ -n "${CONFIRMED_LEDGER:-}" && "$CONFIRMED_LEDGER" =~ ^[0-9]+$ ]]; then
+    ledger="$CONFIRMED_LEDGER"
+  elif [[ "$2" =~ ^[0-9a-f]{64}$ ]]; then
+    ledger="$(tx_ledger "$2")"
+  fi
   state_set '.steps[$s] = {tx: $tx, ledger: $l} | del(.pending)' \
     --arg s "$1" --arg tx "$2" --argjson l "$ledger"
+  CONFIRMED_LEDGER=""
 }
 
 # Runs a stellar CLI command, echoes stdout, and stores the tx hash (if any)
@@ -127,18 +144,155 @@ record_step() {
 # Command substitution runs in a subshell, so the last tx hash is passed
 # through a file rather than a variable.
 last_tx() { cat "$LOG_DIR/last_tx" 2>/dev/null || true; }
+# Retryable RPC failures: rate limits, server errors and transient transport
+# errors. Anything else (bad sequence, contract error) is not retried here.
+is_retryable_error() {
+  grep -qiE 'HTTP[^0-9]*(429|5[0-9][0-9])|status[^0-9]*(429|5[0-9][0-9])|too many requests|rate.?limit|timed? ?out|connection reset|temporarily unavailable' <<<"$1"
+}
 run_stellar() {
   local err="$LOG_DIR/stderr"
-  local out
-  if ! out="$(stellar "$@" 2>"$err")"; then
+  local out attempt=1 delay="$RPC_RETRY_BASE"
+  while :; do
+    if out="$(stellar "$@" 2>"$err")"; then
+      break
+    fi
+    if ((attempt < RPC_MAX_ATTEMPTS)) && is_retryable_error "$(cat "$err")"; then
+      echo "deploy.sh: ${CURRENT_STEP:+step $CURRENT_STEP: }stellar $1 $2 failed with a retryable RPC error; retrying in ${delay}s (attempt $attempt/$RPC_MAX_ATTEMPTS)" >&2
+      sleep "$delay"
+      delay=$((delay * 2))
+      attempt=$((attempt + 1))
+      continue
+    fi
     cat "$err" >&2
-    die "stellar $1 $2 failed"
-  fi
+    die "${CURRENT_STEP:+step $CURRENT_STEP: }stellar $1 $2 failed"
+  done
   # The CLI logs "Signing transaction: <hash>" for every submitted tx. A wasm
   # upload that is already on-chain submits nothing, leaving last_tx empty.
   { grep -oE '(Signing transaction: |tx/)[0-9a-f]{64}' "$err" | tail -1 | grep -oE '[0-9a-f]{64}' || true; } >"$LOG_DIR/last_tx"
   printf '%s' "$out"
 }
+
+# --- RPC health, transaction confirmation and sequence handling -------------
+# rpc_call METHOD JSON — calls the Soroban RPC JSON-RPC endpoint and prints the
+# result object. Retries 429/5xx with exponential backoff.
+rpc_call() {
+  local method="$1" params="$2" body out attempt=1 delay="$RPC_RETRY_BASE"
+  body="$(jq -cn --arg m "$method" --argjson p "$params" '{jsonrpc: "2.0", id: 1, method: $m, params: $p}')"
+  while :; do
+    if out="$(curl -sS --max-time 30 -H 'Content-Type: application/json' -d "$body" -w '\n%{http_code}' "$RPC_URL" 2>"$LOG_DIR/curl.err")"; then
+      local code="${out##*$'\n'}"
+      local payload="${out%$'\n'*}"
+      if [[ "$code" == "200" ]] && jq -e '.result' >/dev/null 2>&1 <<<"$payload"; then
+        jq -c '.result' <<<"$payload"
+        return 0
+      fi
+      if [[ "$code" == "429" || "$code" == 5?? ]] && ((attempt < RPC_MAX_ATTEMPTS)); then
+        echo "deploy.sh: RPC $method returned HTTP $code; retrying in ${delay}s (attempt $attempt/$RPC_MAX_ATTEMPTS)" >&2
+        sleep "$delay"
+        delay=$((delay * 2))
+        attempt=$((attempt + 1))
+        continue
+      fi
+      die "RPC $method failed (HTTP $code): $(jq -c '.error // .' <<<"$payload" 2>/dev/null || printf '%s' "$payload")"
+    fi
+    if ((attempt < RPC_MAX_ATTEMPTS)); then
+      echo "deploy.sh: RPC $method transport error ($(cat "$LOG_DIR/curl.err")); retrying in ${delay}s (attempt $attempt/$RPC_MAX_ATTEMPTS)" >&2
+      sleep "$delay"
+      delay=$((delay * 2))
+      attempt=$((attempt + 1))
+      continue
+    fi
+    die "RPC $method unreachable at $RPC_URL: $(cat "$LOG_DIR/curl.err")"
+  done
+}
+
+# check_ledger_freshness — refuses to continue when the RPC's latestLedger is
+# behind the ledger of the last recorded step. A lagging RPC would make
+# verification read stale state and could cause a step to be re-submitted.
+check_ledger_freshness() {
+  local latest recorded
+  latest="$(rpc_call getHealth '[]' | jq -r '.latestLedger // empty')"
+  [[ "$latest" =~ ^[0-9]+$ ]] || die "RPC getHealth returned no latestLedger; cannot verify chain state"
+  recorded="$(jq -r '[.steps[]?.ledger // empty | select(type == "number")] | max // empty' "$STATE")"
+  if [[ -n "$recorded" ]] && ((latest < recorded)); then
+    die "RPC is stale: latestLedger $latest is behind the last recorded step ledger $recorded; wait for the RPC to catch up and re-run"
+  fi
+}
+
+# tx_status HASH — prints PENDING, SUCCESS, FAILED or NOT_FOUND.
+tx_status() {
+  local res
+  res="$(rpc_call getTransaction "[{\"hash\": \"$1\"}]")"
+  jq -r 'if .status == "SUCCESS" then "SUCCESS"
+         elif .status == "FAILED" then "FAILED"
+         elif .status == "NOT_FOUND" then "NOT_FOUND"
+         else "PENDING" end' <<<"$res"
+}
+
+# confirm_tx HASH STEP — polls until the transaction reaches a final status.
+# A NOT_FOUND right after submission is treated as "not yet visible" (the RPC
+# may lag); it is only an error once the bounded timeout expires, so the caller
+# never blindly re-submits. Sets CONFIRMED_LEDGER on success.
+CONFIRMED_LEDGER=""
+confirm_tx() {
+  local hash="$1" step="$2" deadline status res
+  deadline=$(($(date +%s) + TX_CONFIRM_TIMEOUT))
+  while :; do
+    res="$(rpc_call getTransaction "[{\"hash\": \"$hash\"}]")"
+    status="$(jq -r '.status // "NOT_FOUND"' <<<"$res")"
+    case "$status" in
+      SUCCESS)
+        CONFIRMED_LEDGER="$(jq -r '.ledger // empty' <<<"$res")"
+        return 0
+        ;;
+      FAILED)
+        die "step $step: transaction $hash failed on-chain: $(jq -c '.resultXdr // .' <<<"$res")"
+        ;;
+      NOT_FOUND | PENDING)
+        if (($(date +%s) >= deadline)); then
+          die "step $step: transaction $hash is still $status after ${TX_CONFIRM_TIMEOUT}s; it may still land — re-run with --resume (do not re-submit blindly)"
+        fi
+        sleep "$TX_POLL_INTERVAL"
+        ;;
+      *)
+        die "step $step: unexpected transaction status '$status' for $hash"
+        ;;
+    esac
+  done
+}
+
+# submit_tx STEP SIGNED_XDR — sends a signed transaction and waits for a final
+# status. If the send reports a timeout or PENDING, the transaction is polled
+# by hash instead of being re-submitted. If the send fails with txBAD_SEQ the
+# caller is told to rebuild the pending step (never a confirmed one).
+submit_tx() {
+  local step="$1" xdr_file="$2" hash err="$LOG_DIR/send.err" out
+  hash="$(run_stellar tx hash "${NET_ARGS[@]}" <"$xdr_file")"
+  [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || die "step $step: could not compute tx hash from $xdr_file"
+  echo "==> Submitting $step (tx $hash)"
+  if out="$(stellar tx send "${NET_ARGS[@]}" <"$xdr_file" 2>"$err")"; then
+    if grep -qiE 'PENDING|timed? ?out' <<<"$out$(cat "$err")"; then
+      echo "    tx $hash result is ambiguous; polling for confirmation"
+    fi
+  else
+    local send_err
+    send_err="$(cat "$err")"
+    if grep -qiE 'txBAD_SEQ|bad sequence' <<<"$send_err"; then
+      die "step $step: tx $hash rejected with txBAD_SEQ (account sequence changed); re-run --build-only to rebuild only this pending step"
+    fi
+    if grep -qiE 'PENDING|timed? ?out|NOT_FOUND' <<<"$send_err"; then
+      echo "    tx $hash submission was ambiguous; polling for confirmation"
+    elif is_retryable_error "$send_err"; then
+      echo "    tx $hash hit a retryable RPC error; polling for confirmation before any retry"
+    else
+      cat "$err" >&2
+      die "step $step: stellar tx send failed"
+    fi
+  fi
+  confirm_tx "$hash" "$step"
+  printf '%s' "$hash" >"$LOG_DIR/confirmed_tx"
+}
+confirmed_tx() { cat "$LOG_DIR/confirmed_tx" 2>/dev/null || true; }
 
 ensure_identity() {
   local name="$1"
@@ -298,16 +452,32 @@ fi
 if [[ "$MODE" == "submit" ]]; then
   STEP="$(state .pending)"
   [[ -n "$STEP" ]] || die "no pending step in $STATE; run --build-only first"
-  TX_HASH="$(run_stellar tx hash "${NET_ARGS[@]}" <"$SIGNED_XDR")"
-  echo "==> Submitting $STEP (tx $TX_HASH)"
-  run_stellar tx send "${NET_ARGS[@]}" <"$SIGNED_XDR" >/dev/null
-  case "$STEP" in
-    upload_wasm) verify_fetched_wasm --wasm-hash "$WASM_HASH" ;;
-    deploy) verify_fetched_wasm --id "$CONTRACT_ID" ;;
-    initialize) verify_admins ;;
-    template-*) verify_template_uri "${STEP#template-}" "$(template_uri "${STEP#template-}")" ;;
-  esac
-  record_step "$STEP" "$TX_HASH"
+  CURRENT_STEP="$STEP"
+  check_ledger_freshness
+  # A previous --submit may have landed the transaction before crashing. If the
+  # effect is already on-chain, record the step instead of submitting again.
+  already_applied() {
+    case "$STEP" in
+      upload_wasm) verify_fetched_wasm --wasm-hash "$WASM_HASH" 2>/dev/null ;;
+      deploy) verify_fetched_wasm --id "$CONTRACT_ID" 2>/dev/null ;;
+      initialize) verify_admins 2>/dev/null ;;
+      template-*) verify_template_uri "${STEP#template-}" "$(template_uri "${STEP#template-}")" 2>/dev/null ;;
+    esac
+  }
+  if already_applied; then
+    echo "==> $STEP is already applied on-chain; recording it without re-submitting"
+    record_step "$STEP" already-applied
+  else
+    submit_tx "$STEP" "$SIGNED_XDR"
+    TX_HASH="$(confirmed_tx)"
+    case "$STEP" in
+      upload_wasm) verify_fetched_wasm --wasm-hash "$WASM_HASH" ;;
+      deploy) verify_fetched_wasm --id "$CONTRACT_ID" ;;
+      initialize) verify_admins ;;
+      template-*) verify_template_uri "${STEP#template-}" "$(template_uri "${STEP#template-}")" ;;
+    esac
+    record_step "$STEP" "$TX_HASH"
+  fi
   if [[ -n "$(next_step)" ]]; then
     echo "==> $STEP done. Next: $(next_step) (run --build-only)"
     exit 0
@@ -318,29 +488,49 @@ fi
 
 # --- local signing: run every pending step ----------------------------------
 if [[ "$MODE" == "local" ]]; then
+  check_ledger_freshness
   if ! step_done upload_wasm; then
+    CURRENT_STEP="upload_wasm"
     echo "==> Uploading WASM to $NETWORK"
     UPLOADED="$(run_stellar contract upload --wasm "$WASM" --source "$SOURCE" "${NET_ARGS[@]}")"
-    [[ "$UPLOADED" == "$LOCAL_HASH" ]] || die "uploaded wasm hash $UPLOADED != local $LOCAL_HASH"
+    [[ "$UPLOADED" == "$LOCAL_HASH" ]] || die "step upload_wasm: uploaded wasm hash $UPLOADED != local $LOCAL_HASH"
     UPLOAD_TX="$(last_tx)"
+    if [[ -n "$UPLOAD_TX" ]]; then confirm_tx "$UPLOAD_TX" upload_wasm; fi
+    verify_fetched_wasm --wasm-hash "$WASM_HASH"
     record_step upload_wasm "${UPLOAD_TX:-already-uploaded}"
   fi
 
   if ! step_done deploy; then
+    CURRENT_STEP="deploy"
     echo "==> Deploying contract"
     CONTRACT_ID="$(run_stellar contract deploy --wasm-hash "$WASM_HASH" --source "$SOURCE" "${NET_ARGS[@]}")"
-    [[ "$CONTRACT_ID" =~ ^C[A-Z2-7]{55}$ ]] || die "unexpected contract id: $CONTRACT_ID"
+    [[ "$CONTRACT_ID" =~ ^C[A-Z2-7]{55}$ ]] || die "step deploy: unexpected contract id: $CONTRACT_ID"
     state_set '.contract_id = $c' --arg c "$CONTRACT_ID"
-    record_step deploy "$(last_tx)"
+    DEPLOY_TX="$(last_tx)"
+    if [[ -n "$DEPLOY_TX" ]]; then confirm_tx "$DEPLOY_TX" deploy; fi
+    verify_fetched_wasm --id "$CONTRACT_ID"
+    record_step deploy "$DEPLOY_TX"
   fi
   echo "    contract id: $CONTRACT_ID"
 
   if ! step_done initialize; then
-    echo "==> Initializing with admin $ADMIN_ADDRESS"
-    # initialize is a separate transaction from deploy. If anyone front-runs it,
-    # this call fails with AlreadyInitialized (#1) and the admin check below fails.
-    invoke initialize --admin "$ADMIN_ADDRESS" >/dev/null
-    record_step initialize "$(last_tx)"
+    CURRENT_STEP="initialize"
+    # Re-check on-chain state before submitting: a previous run may have
+    # initialized the contract and crashed before recording the step.
+    if invoke get_admins >/dev/null 2>&1; then
+      echo "==> Contract already initialized; verifying admin"
+      verify_admins
+      record_step initialize already-initialized
+    else
+      echo "==> Initializing with admin $ADMIN_ADDRESS"
+      # initialize is a separate transaction from deploy. If anyone front-runs it,
+      # this call fails with AlreadyInitialized (#1) and the admin check below fails.
+      invoke initialize --admin "$ADMIN_ADDRESS" >/dev/null
+      INIT_TX="$(last_tx)"
+      if [[ -n "$INIT_TX" ]]; then confirm_tx "$INIT_TX" initialize; fi
+      verify_admins
+      record_step initialize "$INIT_TX"
+    fi
   fi
   verify_admins
 
@@ -352,9 +542,13 @@ if [[ "$MODE" == "local" ]]; then
         echo "    template $id already registered"
         continue
       fi
+      CURRENT_STEP="template-$id"
       invoke register_template --admin "$ADMIN_ADDRESS" --template_id "$id" --metadata_uri "$uri" >/dev/null
-      echo "    template $id -> $uri (tx $(last_tx))"
-      record_step "template-$id" "$(last_tx)"
+      REG_TX="$(last_tx)"
+      if [[ -n "$REG_TX" ]]; then confirm_tx "$REG_TX" "template-$id"; fi
+      verify_template_uri "$id" "$uri"
+      echo "    template $id -> $uri (tx $REG_TX)"
+      record_step "template-$id" "$REG_TX"
     done < <(manifest_entries)
     verify_templates
   fi

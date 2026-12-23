@@ -2,10 +2,18 @@
 # Mock Stellar CLI for scripts/tests/test_deploy_sh.py. Chain state lives in
 # $MOCK_DIR. MOCK_FAIL_ON=<name>[:<n>] fails the n-th (default first) call of
 # a subcommand (upload, deploy) or contract function (initialize, ...).
+#
+# Fault injection (all optional, comma-separated sequences consumed one entry
+# per call of the named subcommand/function):
+#   MOCK_FAULTS=<name>:<mode>[,<mode>...]  or  MOCK_FAULT_<name>=<mode>[,<mode>...]
+# Modes: pending_then_not_found, timeout_after_submit, stale_ledger, http_429,
+#        http_5xx, tx_bad_seq.
+# Every invocation is appended to $MOCK_LOG (default $MOCK_DIR/invocations.log).
 set -euo pipefail
 M="$MOCK_DIR"
 ADDR="GBMOCKADMINAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 ARGS=("$@")
+LOG="${MOCK_LOG:-$M/invocations.log}"
 arg() { local i; for ((i = 0; i < ${#ARGS[@]} - 1; i++)); do [[ "${ARGS[i]}" == "$1" ]] && { echo "${ARGS[i + 1]}"; return; }; done; }
 bump() { local c; c=$(($(cat "$M/count.$1" 2>/dev/null || echo 0) + 1)); echo "$c" >"$M/count.$1"; echo "$c"; }
 sign() { echo "Signing transaction: $(echo "tx$(bump tx)" | sha256sum | cut -c1-64)" >&2; }
@@ -18,7 +26,113 @@ maybe_fail() {
   [[ "$(bump "fail.$1")" == "$want" ]] && { echo "mock: $1 interrupted" >&2; exit 1; }
   return 0
 }
+# Look up the scripted fault sequence for a subcommand/function name.
+fault_seq() {
+  local name="$1" var="MOCK_FAULT_${1//[^A-Za-z0-9]/_}" seq=""
+  if [[ -n "${MOCK_FAULTS:-}" ]]; then
+    local entry
+    for entry in ${MOCK_FAULTS//,/ }; do
+      [[ "${entry%%:*}" == "$name" ]] && seq="${entry#*:}"
+    done
+  fi
+  [[ -z "$seq" && -n "${!var:-}" ]] && seq="${!var}"
+  printf '%s' "$seq"
+}
+# Consume the next fault mode for a name (empty when none scripted).
+next_fault() {
+  local name="$1" seq mode
+  seq="$(fault_seq "$name")"
+  [[ -n "$seq" ]] || return 0
+  mode="${seq%%,*}"
+  if [[ "$seq" == *","* ]]; then
+    local rest="${seq#*,}" var="MOCK_FAULT_${name//[^A-Za-z0-9]/_}"
+    if [[ -n "${MOCK_FAULTS:-}" ]]; then
+      local entry new="" first=1
+      for entry in ${MOCK_FAULTS//,/ }; do
+        if [[ "${entry%%:*}" == "$name" ]]; then
+          [[ $first -eq 1 ]] && { new="$name:$rest"; first=0; } || new="$new,$entry"
+        else
+          [[ $first -eq 1 ]] && { new="$entry"; first=0; } || new="$new,$entry"
+        fi
+      done
+      MOCK_FAULTS="$new"
+    else
+      printf -v "$var" '%s' "$rest"
+    fi
+  else
+    if [[ -n "${MOCK_FAULTS:-}" ]]; then
+      local entry new="" first=1
+      for entry in ${MOCK_FAULTS//,/ }; do
+        [[ "${entry%%:*}" == "$name" ]] && continue
+        [[ $first -eq 1 ]] && { new="$entry"; first=0; } || new="$new,$entry"
+      done
+      MOCK_FAULTS="$new"
+    else
+      printf -v "$var" '%s' ""
+    fi
+  fi
+  printf '%s' "$mode"
+}
+# Emit the failure for a fault mode; returns 1 when the mode is not a fault.
+apply_fault() {
+  local mode="$1" name="$2"
+  case "$mode" in
+    "") return 1 ;;
+    pending_then_not_found)
+      echo "PENDING" >&2
+      echo "NOT_FOUND" >&2
+      exit 1
+      ;;
+    timeout_after_submit)
+      echo "mock: $name timed out after submission" >&2
+      exit 1
+      ;;
+    stale_ledger)
+      echo "mock: $name failed: latestLedger is stale" >&2
+      exit 1
+      ;;
+    http_429)
+      echo "mock: $name failed: HTTP 429 Too Many Requests" >&2
+      exit 1
+      ;;
+    http_5xx)
+      echo "mock: $name failed: HTTP 503 Service Unavailable" >&2
+      exit 1
+      ;;
+    tx_bad_seq)
+      echo "mock: $name failed: txBAD_SEQ" >&2
+      exit 1
+      ;;
+    *) echo "mock: unknown fault mode $mode" >&2; exit 1 ;;
+  esac
+}
+# Record a submission (used before post-submit faults so tests can assert
+# exactly-once submission).
+record_submit() { printf '%s\n' "$1" >>"$M/sent"; }
+# Append one line describing this invocation to the invocation log.
+log_invocation() {
+  local name="$1" line="$1"
+  case "$name" in
+    initialize) line="$line admin=$(arg --admin)" ;;
+    register_template) line="$line template_id=$(arg --template_id)" ;;
+    upload) line="$line wasm=$(arg --wasm)" ;;
+    deploy) line="$line wasm=$(arg --wasm)" ;;
+  esac
+  printf '%s\n' "$line" >>"$LOG"
+}
 touch "$M/templates"
+# Log the invocation before dispatching (subcommand + contract function).
+case "${1:-} ${2:-}" in
+  "contract invoke")
+    for ((i = 0; i < ${#ARGS[@]}; i++)); do [[ "${ARGS[i]}" == "--" ]] && break; done
+    log_invocation "${ARGS[i + 1]:-invoke}"
+    ;;
+  "contract upload") log_invocation upload ;;
+  "contract deploy") log_invocation deploy ;;
+  "tx send") log_invocation "tx_send" ;;
+  "ledger") log_invocation ledger ;;
+  *) log_invocation "${1:-unknown}" ;;
+esac
 
 case "${1:-} ${2:-}" in
   "--version "*) echo "stellar 28.1.0 (mock)" ;;
@@ -28,12 +142,14 @@ case "${1:-} ${2:-}" in
     ((build_only)) && { echo "XDR-upload"; exit 0; }
     maybe_fail upload
     sign
+    apply_fault "$(next_fault upload)" upload || true
     sha256sum "$(arg --wasm)" | cut -d' ' -f1
     ;;
   "contract deploy")
     ((build_only)) && { echo "XDR-deploy"; exit 0; }
     maybe_fail deploy
     sign
+    apply_fault "$(next_fault deploy)" deploy || true
     letter="$(printf "\\x$(printf %x $((64 + $(bump deploy))))")"
     printf 'C%s\n' "$(printf "%0.s$letter" {1..55})"
     ;;
@@ -47,12 +163,16 @@ case "${1:-} ${2:-}" in
     case "$fn" in
       initialize)
         sign
+        record_submit "initialize $(arg --admin)"
+        apply_fault "$(next_fault initialize)" initialize || true
         [[ ! -f "$M/admins" ]] || { echo "Error(Contract, #1)" >&2; exit 1; }
         jq -cn --arg a "$(arg --admin)" '[$a]' >"$M/admins"
         ;;
       get_admins) cat "$M/admins" ;;
       register_template)
         sign
+        record_submit "register_template $(arg --template_id)"
+        apply_fault "$(next_fault register_template)" register_template || true
         printf '%s\t%s\n' "$(arg --template_id)" "$(arg --metadata_uri)" >>"$M/templates"
         ;;
       list_templates) jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t")[0] | tonumber]' "$M/templates" ;;
@@ -66,6 +186,25 @@ case "${1:-} ${2:-}" in
   "tx simulate") cat ;;
   "tx decode") echo '{"tx": {"tx": {"fee": 12345}}}' ;;
   "tx hash") sha256sum | cut -c1-64 ;;
-  "tx send") cat >>"$M/sent" ;;
+  "tx send")
+    # Record the submission before any post-submit fault so tests can assert
+    # exactly-once submission.
+    cat >>"$M/sent"
+    apply_fault "$(next_fault tx_send)" tx_send || true
+    ;;
+  "ledger")
+    # Return a configurable ledger sequence; honours stale_ledger mode.
+    if [[ -n "${MOCK_LEDGER_SEQ:-}" ]]; then
+      seq="${MOCK_LEDGER_SEQ%%,*}"
+      if [[ "$MOCK_LEDGER_SEQ" == *","* ]]; then
+        MOCK_LEDGER_SEQ="${MOCK_LEDGER_SEQ#*,}"
+      else
+        MOCK_LEDGER_SEQ=""
+      fi
+      echo "$seq"
+    else
+      echo "$(bump ledger)"
+    fi
+    ;;
   *) echo "mock: unsupported stellar $*" >&2; exit 1 ;;
 esac
