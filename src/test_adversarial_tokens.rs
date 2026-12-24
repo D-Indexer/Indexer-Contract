@@ -289,7 +289,16 @@ fn queued_withdraw_failure_rolls_back_budget_and_pending_state() {
     assert_eq!(client.tracked_balance(&token_id), 50);
 }
 
-fn sac_setup(env: &Env) -> (Address, Address, Address, FolderContractClient<'_>, StellarAssetClient<'_>, TokenClient<'_>) {
+fn sac_setup(
+    env: &Env,
+) -> (
+    Address,
+    Address,
+    Address,
+    FolderContractClient<'_>,
+    StellarAssetClient<'_>,
+    TokenClient<'_>,
+) {
     env.mock_all_auths();
     let contract = env.register(FolderContract, ());
     let admin = Address::generate(env);

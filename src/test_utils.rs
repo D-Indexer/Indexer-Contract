@@ -6,7 +6,9 @@
 //! one address, report a false balance, or burn the payer's budget while
 //! reporting success.
 
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env,
+};
 
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,11 +37,15 @@ impl EvilToken {
     pub fn mint(env: Env, to: Address, amount: i128) {
         let key = EvilKey::Balance(to.clone());
         let current: i128 = env.storage().persistent().get(&key).unwrap_or(0);
-        env.storage().persistent().set(&key, &current.saturating_add(amount));
+        env.storage()
+            .persistent()
+            .set(&key, &current.saturating_add(amount));
     }
 
     pub fn set_fail_transfer(env: Env, enabled: bool) {
-        env.storage().instance().set(&EvilKey::FailTransfer, &enabled);
+        env.storage()
+            .instance()
+            .set(&EvilKey::FailTransfer, &enabled);
     }
 
     pub fn set_fake_balance(env: Env, fake: Option<i128>) {
@@ -55,9 +61,7 @@ impl EvilToken {
     }
 
     pub fn fail_for(env: Env, addr: Address) {
-        env.storage()
-            .instance()
-            .set(&EvilKey::FailFor(addr), &true);
+        env.storage().instance().set(&EvilKey::FailFor(addr), &true);
     }
 
     pub fn clear_fail_for(env: Env, addr: Address) {
@@ -65,7 +69,11 @@ impl EvilToken {
     }
 
     pub fn balance(env: Env, id: Address) -> i128 {
-        if let Some(fake) = env.storage().instance().get::<EvilKey, i128>(&EvilKey::FakeBalance) {
+        if let Some(fake) = env
+            .storage()
+            .instance()
+            .get::<EvilKey, i128>(&EvilKey::FakeBalance)
+        {
             return fake;
         }
         env.storage()
