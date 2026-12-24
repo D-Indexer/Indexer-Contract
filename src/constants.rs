@@ -191,3 +191,15 @@ const _: () = assert!(DAY_IN_LEDGERS == (SECONDS_PER_DAY / 5) as u32);
 const _: () = assert!(PERSISTENT_BUMP_AMOUNT < 3_110_400);
 const _: () = assert!(PERSISTENT_LIFETIME_THRESHOLD < PERSISTENT_BUMP_AMOUNT);
 const _: () = assert!(INSTANCE_LIFETIME_THRESHOLD < INSTANCE_BUMP_AMOUNT);
+
+/// Budget for the contract's instance-storage entry, in serialized XDR bytes.
+/// Instance storage is loaded on every invocation, so it must stay small even
+/// when every bounded collection is full. The storage budget test fails CI if
+/// this is exceeded.
+pub const MAX_INSTANCE_SIZE_BYTES: u32 = 4096;
+
+/// Maximum allowed increase in `read_bytes` for a simple user call
+/// (`update_portfolio`) between an empty contract and one whose bounded
+/// collections are all at their caps. Collections moved to persistent storage
+/// contribute nothing to this delta.
+pub const MAX_CAPPED_READ_BYTES_DELTA: i64 = 1024;

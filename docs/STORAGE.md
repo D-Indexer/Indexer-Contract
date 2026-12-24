@@ -25,7 +25,7 @@ never extended and expire on their own.
 | `AdminLog(u32)` | persistent | `AdminOp` | `storage.rs` | ring of `ADMIN_LOG_CAPACITY` entries | persistent |
 | `Limits` | instance | `Limits` | `storage.rs` | 1 | instance |
 | `Treasury` | instance | `Address` | `storage.rs` | 1 | instance |
-| `PriceTiers` | instance | `PriceTiers` | `storage.rs` | 1 (≤ `MAX_PRICE_TIERS` = 32 tiers) | instance |
+| `PriceTiers` | persistent | `PriceTiers` | `storage.rs` | 1 (≤ `MAX_PRICE_TIERS` = 32 tiers) | persistent |
 | `Template(u32)` | persistent | `Template` | `lib.rs` | `MAX_TEMPLATES` = 256 | persistent |
 | `TemplateCount` | persistent | `u32` | `lib.rs` | 1 | persistent |
 | `TemplatePage(u32)` | persistent | `Vec<u32>` (≤ 32 IDs) | `lib.rs` | 8 pages | persistent |
@@ -69,6 +69,30 @@ unsorted table and any table with more than `MAX_PRICE_TIERS` entries.
 Instance storage is a single ledger entry that every invocation loads, so it holds only small,
 bounded values. Templates used to live there and could have grown it without limit. They are now
 in persistent storage.
+
+### Instance-storage budget
+
+Three larger, rarely-read collections live in persistent storage as of storage schema version 1:
+
+| Key | Bound | Read by |
+|---|---|---|
+| `PendingAdminChanges` | `MAX_PENDING_ADMIN_CHANGES` = 16 `AdminChange` records | admin timelock paths only |
+| `PendingTemplateSubmissions` | `MAX_PENDING_TEMPLATE_SUBMISSIONS` = 50 submission IDs | admin review queue only |
+| `PriceTiers` | `MAX_PRICE_TIERS` = 32 `(len, price)` tiers | quote/claim paths only |
+
+`migrate` (`storage::run_migration_step`) is idempotent: on a v0 contract it copies any legacy
+instance entries for these keys to persistent storage, deletes the instance copies, and sets
+`StorageVersion` to `CURRENT_STORAGE_VERSION` (1). New writes go straight to persistent storage.
+
+The budget is enforced by `cargo test storage_budget` in
+`.github/workflows/contract-ci.yml`. The test fills all three collections to their caps and
+checks:
+
+- the serialized instance entry is at most `MAX_INSTANCE_SIZE_BYTES` = 4096 bytes;
+- a simple user call (`update_portfolio`) reads at most `MAX_CAPPED_READ_BYTES_DELTA` = 1024
+  more bytes than on an empty contract;
+- it prints the instance size and the CPU / `disk_read_bytes` deltas so regressions show up in
+  CI logs.
 
 ## Template ID list
 
