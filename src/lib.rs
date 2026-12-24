@@ -106,20 +106,12 @@ impl FolderContract {
         storage::get_admins(&env)
     }
 
-    pub fn add_admin(
-        env: Env,
-        admin: Address,
-        new_admin: Address,
-    ) -> Result<(), ContractError> {
+    pub fn add_admin(env: Env, admin: Address, new_admin: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::add_admin(&env, &admin, &new_admin)
     }
 
-    pub fn remove_admin(
-        env: Env,
-        admin: Address,
-        target: Address,
-    ) -> Result<(), ContractError> {
+    pub fn remove_admin(env: Env, admin: Address, target: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::remove_admin(&env, &admin, &target)
     }
@@ -167,11 +159,7 @@ impl FolderContract {
         Ok(())
     }
 
-    pub fn unblock_address(
-        env: Env,
-        admin: Address,
-        addr: Address,
-    ) -> Result<(), ContractError> {
+    pub fn unblock_address(env: Env, admin: Address, addr: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::require_admin(&env, &admin)?;
         storage::unblock_address(&env, &addr);
@@ -411,11 +399,7 @@ impl FolderContract {
     // ── Royalties ─────────────────────────────────────────────────────────────
 
     /// Sets the address that receives template royalties. Admin only.
-    pub fn set_treasury(
-        env: Env,
-        admin: Address,
-        treasury: Address,
-    ) -> Result<(), ContractError> {
+    pub fn set_treasury(env: Env, admin: Address, treasury: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         royalties::set_treasury(&env, &admin, &treasury)
     }
@@ -590,11 +574,7 @@ impl FolderContract {
     }
 
     /// Removes a text record from `owner`'s Folder. Owner only.
-    pub fn remove_record(
-        env: Env,
-        owner: Address,
-        key: String,
-    ) -> Result<(), ContractError> {
+    pub fn remove_record(env: Env, owner: Address, key: String) -> Result<(), ContractError> {
         require_initialized(&env)?;
         validation::require_valid_record_key_string(&key)?;
         let key = string_to_symbol(&env, &key);

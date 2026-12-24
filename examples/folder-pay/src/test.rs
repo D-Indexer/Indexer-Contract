@@ -28,7 +28,8 @@ fn setup() -> Setup {
     FolderContractClient::new(&env, &resolver).initialize(&admin);
 
     let owner = Address::generate(&env);
-    FolderContractClient::new(&env, &resolver).claim_folder(&owner, &String::from_str(&env, "bob.folder"));
+    FolderContractClient::new(&env, &resolver)
+        .claim_folder(&owner, &String::from_str(&env, "bob.folder"));
 
     let payer = Address::generate(&env);
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
@@ -70,7 +71,10 @@ fn reverse_existing_and_missing_owners() {
         client.reverse(&s.resolver, &s.owner),
         Some(String::from_str(&s.env, "bob.folder"))
     );
-    assert_eq!(client.reverse(&s.resolver, &Address::generate(&s.env)), None);
+    assert_eq!(
+        client.reverse(&s.resolver, &Address::generate(&s.env)),
+        None
+    );
 }
 
 #[test]

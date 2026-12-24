@@ -5,13 +5,13 @@ use crate::constants::{
     MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
     SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
 };
-use crate::types::{Limits, ResolveResult, ResolveStatus};
 use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
 use crate::storage;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{ClaimCommitment, FolderLease, Revocation};
+use crate::types::{Limits, ResolveResult, ResolveStatus};
 use crate::validation;
 
 /// Lease state of a Folder name that has an owner.
@@ -155,13 +155,19 @@ pub fn sponsored_claim(
     }
     let now = Ledgers::now(env);
     if now > Ledgers(deadline_ledger) {
-        return Err(ContractError::SponsorshipExpired);
+        return Err(ContractError::InvalidAmount);
     }
     let fee = pricing::quote_claim(env, folder_name)?;
     if fee.amount > max_fee {
-        return Err(ContractError::FeeExceedsMax);
+        return Err(ContractError::InvalidFee);
     }
-    storage::record_sponsor_claim(env, sponsor, now, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW)?;
+    storage::record_sponsor_claim(
+        env,
+        sponsor,
+        now,
+        SPONSOR_CLAIM_WINDOW_LEDGERS,
+        SPONSOR_MAX_CLAIMS_PER_WINDOW,
+    )?;
     let fee_paid = claim(env, sponsor, owner, folder_name)?;
     events::claim_sponsored(env, sponsor, owner, folder_name, fee_paid);
     Ok(())
@@ -326,11 +332,7 @@ pub(crate) fn apply_claim(
             .map(|lease| lease.grace_secs)
             .unwrap_or(0);
         storage::set_folder_expiry(env, folder_name, expiry);
-        storage::set_folder_lease(
-            env,
-            folder_name,
-            &FolderLease { expiry, grace_secs },
-        );
+        storage::set_folder_lease(env, folder_name, &FolderLease { expiry, grace_secs });
     }
     events::folder_claimed(env, owner, folder_name, fee_paid);
     fee_paid

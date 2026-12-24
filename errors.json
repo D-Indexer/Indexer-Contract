@@ -127,213 +127,213 @@
   },
   {
     "code": 22,
-    "name": "AdminChangeNotFound",
-    "description": "No queued admin change has the given op ID.",
-    "user_message": "That admin change does not exist."
+    "name": "AddressBlocked",
+    "description": "The address is blocked from contract write paths.",
+    "user_message": "This address is blocked."
   },
   {
     "code": 23,
-    "name": "AdminChangeNotReady",
-    "description": "The queued admin change is still inside its timelock.",
-    "user_message": "That admin change cannot be executed yet."
+    "name": "CannotBlockAdmin",
+    "description": "An admin address cannot be blocked.",
+    "user_message": "An administrator cannot be blocked."
   },
   {
     "code": 24,
-    "name": "AdminChangeQueueFull",
-    "description": "The admin change queue is full.",
-    "user_message": "Too many admin changes are pending. Execute or cancel one first."
+    "name": "InvalidPortfolioFlag",
+    "description": "The portfolio flag is outside the supported range.",
+    "user_message": "That portfolio flag is not valid."
   },
   {
     "code": 25,
-    "name": "FolderExpired",
-    "description": "The Folder lease has expired and is in its grace period.",
-    "user_message": "This Folder has expired. Its owner can still renew it."
+    "name": "SubmissionNotFound",
+    "description": "The template submission does not exist.",
+    "user_message": "That template submission could not be found."
   },
   {
     "code": 26,
-    "name": "InvalidPriceTiers",
-    "description": "The price tier table is malformed.",
-    "user_message": "The price tiers are not valid."
+    "name": "SubmissionQueueFull",
+    "description": "The pending template submission queue is full.",
+    "user_message": "The template submission queue is full."
   },
   {
     "code": 27,
-    "name": "InvalidRenewal",
-    "description": "A lease renewal request is invalid or overflows.",
-    "user_message": "This Folder cannot be renewed that way."
+    "name": "InvalidLeaseConfig",
+    "description": "The folder lease configuration is invalid.",
+    "user_message": "The Folder lease configuration is not valid."
   },
   {
     "code": 28,
-    "name": "LeasesDisabled",
-    "description": "Leases are not enabled.",
-    "user_message": "Folder leases are not enabled."
+    "name": "InvalidRenewal",
+    "description": "Folder renewal is not available.",
+    "user_message": "Folder renewal is not available."
   },
   {
     "code": 29,
-    "name": "CommitmentNotFound",
-    "description": "No live claim commitment exists for the owner (never made, already revealed, or older than the reveal window).",
-    "user_message": "We could not find your reservation. Please reserve the name again."
+    "name": "LeasesDisabled",
+    "description": "Folder leases are disabled.",
+    "user_message": "Folder leases are not enabled."
   },
   {
     "code": 30,
-    "name": "CommitmentMismatch",
-    "description": "The revealed name, salt and owner do not hash to the stored commitment.",
-    "user_message": "The name or secret does not match your reservation."
+    "name": "InvalidPriceTiers",
+    "description": "Folder name pricing tiers are invalid.",
+    "user_message": "The Folder pricing configuration is not valid."
   },
   {
     "code": 31,
-    "name": "RevealTooEarly",
-    "description": "The reveal came before `MIN_REVEAL_DELAY` ledgers had passed.",
-    "user_message": "Your reservation is not ready yet. Please wait a few seconds and try again."
+    "name": "InvalidFee",
+    "description": "Folder claim fee configuration is invalid.",
+    "user_message": "The Folder claim fee is not valid."
   },
   {
     "code": 32,
-    "name": "InvalidGuardians",
-    "description": "The guardian list or threshold is invalid (more than `MAX_GUARDIANS`, duplicates, the owner itself, or a threshold outside `1..=len`).",
-    "user_message": "The guardian settings are not valid."
+    "name": "FolderExpired",
+    "description": "Folder has expired and is past the grace period.",
+    "user_message": "That Folder has expired."
   },
   {
     "code": 33,
-    "name": "NotGuardian",
-    "description": "The caller is not a guardian of this owner.",
-    "user_message": "You are not a guardian of this Folder."
+    "name": "AdminChangeQueueFull",
+    "description": "The admin timelock queue is full.",
+    "user_message": "The admin change queue is full."
   },
   {
     "code": 34,
-    "name": "RecoveryInProgress",
-    "description": "A recovery is already pending for this owner.",
-    "user_message": "A recovery is already in progress for this Folder."
+    "name": "AdminChangeNotFound",
+    "description": "The requested admin change is not pending.",
+    "user_message": "That admin change could not be found."
   },
   {
     "code": 35,
-    "name": "RecoveryNotFound",
-    "description": "No recovery is pending for this owner.",
-    "user_message": "There is no recovery in progress for this Folder."
+    "name": "AdminChangeNotReady",
+    "description": "The admin change timelock has not elapsed.",
+    "user_message": "That admin change is not ready yet."
   },
   {
     "code": 36,
-    "name": "RecoveryNotReady",
-    "description": "The recovery lacks approvals or its delay has not passed.",
-    "user_message": "This recovery cannot be completed yet."
+    "name": "FolderRevoked",
+    "description": "The Folder has been revoked by an admin.",
+    "user_message": "That Folder has been revoked."
   },
   {
     "code": 37,
-    "name": "AlreadyApproved",
-    "description": "The guardian already approved this recovery.",
-    "user_message": "You have already approved this recovery."
-  },
-  {
-    "code": 38,
-    "name": "AddressBlocked",
-    "description": "The address is blocked and cannot perform this action.",
-    "user_message": "This address has been blocked."
-  },
-  {
-    "code": 39,
-    "name": "CannotBlockAdmin",
-    "description": "An admin address cannot be blocked.",
-    "user_message": "Admin addresses cannot be blocked."
-  },
-  {
-    "code": 40,
-    "name": "InvalidLeaseConfig",
-    "description": "The lease configuration is malformed.",
-    "user_message": "The lease settings are not valid."
-  },
-  {
-    "code": 41,
     "name": "AdminQuorumTooLow",
-    "description": "The requested admin quorum is below the minimum allowed.",
+    "description": "The configured admin quorum is below the minimum allowed.",
     "user_message": "The admin quorum setting is too low."
   },
   {
-    "code": 42,
-    "name": "CidBadPrefix",
-    "description": "The IPFS CID does not start with the expected prefix.",
-    "user_message": "The portfolio content ID is not valid."
+    "code": 38,
+    "name": "AlreadyApproved",
+    "description": "The caller has already approved this request.",
+    "user_message": "You have already approved this request."
   },
   {
-    "code": 43,
+    "code": 39,
+    "name": "CidBadPrefix",
+    "description": "The IPFS CID does not start with the expected prefix.",
+    "user_message": "The portfolio content ID does not start with the expected prefix."
+  },
+  {
+    "code": 40,
+    "name": "CommitmentMismatch",
+    "description": "The revealed value does not match the stored commitment.",
+    "user_message": "The revealed value does not match what was committed."
+  },
+  {
+    "code": 41,
+    "name": "CommitmentNotFound",
+    "description": "No commitment exists for the given key.",
+    "user_message": "We could not find that commitment."
+  },
+  {
+    "code": 42,
     "name": "FolderNameBadChars",
-    "description": "The Folder name contains characters outside a-z, 0-9 and hyphens.",
+    "description": "The Folder name contains characters that are not allowed.",
     "user_message": "Folder names may only use a-z, 0-9 and hyphens."
   },
   {
-    "code": 44,
+    "code": 43,
     "name": "FolderNameBadHyphen",
-    "description": "The Folder name has a leading, trailing or doubled hyphen.",
-    "user_message": "Folder names cannot start or end with a hyphen or contain two hyphens in a row."
+    "description": "The Folder name contains a hyphen in a disallowed position.",
+    "user_message": "Folder names cannot start or end with a hyphen."
   },
   {
-    "code": 45,
+    "code": 44,
     "name": "FolderNameTooLong",
     "description": "The Folder name exceeds the maximum length.",
     "user_message": "That Folder name is too long."
   },
   {
-    "code": 46,
+    "code": 45,
     "name": "FolderNameTooShort",
     "description": "The Folder name is shorter than the minimum length.",
     "user_message": "That Folder name is too short."
   },
   {
+    "code": 46,
+    "name": "InvalidBatchSize",
+    "description": "The requested batch size is outside the supported range.",
+    "user_message": "That batch size is not valid."
+  },
+  {
     "code": 47,
-    "name": "FolderRevoked",
-    "description": "The Folder has been revoked.",
-    "user_message": "This Folder has been revoked."
+    "name": "InvalidConfig",
+    "description": "The contract configuration is invalid.",
+    "user_message": "The contract configuration is not valid."
   },
   {
     "code": 48,
-    "name": "InvalidBatchSize",
-    "description": "The batch size is zero or above the maximum allowed.",
-    "user_message": "The batch size is not valid."
+    "name": "InvalidGuardians",
+    "description": "The guardian set configuration is invalid.",
+    "user_message": "The guardian configuration is not valid."
   },
   {
     "code": 49,
-    "name": "InvalidConfig",
-    "description": "The contract configuration values are invalid.",
-    "user_message": "The configuration is not valid."
+    "name": "InvalidPrice",
+    "description": "The price is negative, zero where not allowed, or above its cap.",
+    "user_message": "That price is not valid."
   },
   {
     "code": 50,
-    "name": "InvalidPrice",
-    "description": "The price is negative or otherwise out of range.",
-    "user_message": "The price is not valid."
+    "name": "InvalidReasonCode",
+    "description": "The reason code is not recognized.",
+    "user_message": "That reason code is not valid."
   },
   {
     "code": 51,
-    "name": "InvalidReasonCode",
-    "description": "The reason code is not a recognised value.",
-    "user_message": "The reason code is not valid."
+    "name": "InvalidRecordKey",
+    "description": "The record key is malformed or not allowed.",
+    "user_message": "That record key is not valid."
   },
   {
     "code": 52,
-    "name": "InvalidRecordKey",
-    "description": "The record key is empty or malformed.",
-    "user_message": "The record key is not valid."
+    "name": "InvalidRecordValue",
+    "description": "The record value is malformed or not allowed.",
+    "user_message": "That record value is not valid."
   },
   {
     "code": 53,
-    "name": "InvalidRecordValue",
-    "description": "The record value is empty or malformed.",
-    "user_message": "The record value is not valid."
+    "name": "InvalidRoyaltyShare",
+    "description": "The royalty shares do not sum to the required total.",
+    "user_message": "The royalty shares are not valid."
   },
   {
     "code": 54,
-    "name": "InvalidRoyaltyShare",
-    "description": "The royalty share is outside the allowed range.",
-    "user_message": "The royalty share is not valid."
+    "name": "NotGuardian",
+    "description": "The caller is not a guardian.",
+    "user_message": "You are not a guardian."
   },
   {
     "code": 55,
     "name": "PortfolioLimitReached",
-    "description": "The maximum number of portfolios has been reached.",
-    "user_message": "No more portfolios can be minted."
+    "description": "The owner has reached the maximum number of portfolios.",
+    "user_message": "You have reached the portfolio limit."
   },
   {
     "code": 56,
     "name": "RecordLimitReached",
     "description": "The maximum number of records has been reached.",
-    "user_message": "No more records can be added."
+    "user_message": "The record limit has been reached."
   },
   {
     "code": 57,
@@ -343,20 +343,68 @@
   },
   {
     "code": 58,
-    "name": "RevealWindowClosed",
-    "description": "The reveal came after the reveal window had closed.",
-    "user_message": "Your reservation has expired. Please reserve the name again."
+    "name": "RecoveryInProgress",
+    "description": "A recovery is already in progress.",
+    "user_message": "A recovery is already in progress."
   },
   {
     "code": 59,
+    "name": "RecoveryNotFound",
+    "description": "No recovery exists for the given request.",
+    "user_message": "We could not find that recovery."
+  },
+  {
+    "code": 60,
+    "name": "RecoveryNotReady",
+    "description": "The recovery is not ready to be executed yet.",
+    "user_message": "That recovery is not ready yet."
+  },
+  {
+    "code": 61,
+    "name": "RevealTooEarly",
+    "description": "The reveal was attempted before the reveal window opened.",
+    "user_message": "It is too early to reveal that value."
+  },
+  {
+    "code": 62,
     "name": "TokenNotFound",
     "description": "No token exists for the given ID.",
     "user_message": "We could not find that token."
   },
   {
-    "code": 60,
+    "code": 63,
     "name": "TreasuryNotSet",
-    "description": "The treasury address has not been configured.",
-    "user_message": "The treasury has not been set up yet."
+    "description": "The contract treasury address has not been set.",
+    "user_message": "The treasury has not been set yet."
+  },
+  {
+    "code": 64,
+    "name": "RevealWindowClosed",
+    "description": "The reveal window has closed; the commitment can no longer be revealed.",
+    "user_message": "The reveal window has closed."
+  },
+  {
+    "code": 65,
+    "name": "TimelockRequired",
+    "description": "The withdrawal destination is not allowlisted or the amount requires the admin timelock.",
+    "user_message": "This withdrawal needs to go through the admin timelock or to an allowlisted address."
+  },
+  {
+    "code": 66,
+    "name": "DailyWithdrawLimitExceeded",
+    "description": "The rolling daily withdrawal limit would be exceeded.",
+    "user_message": "This withdrawal would exceed the daily withdrawal limit."
+  },
+  {
+    "code": 67,
+    "name": "RecoveryNotCancellable",
+    "description": "The recovery has supermajority guardian approval and cannot be cancelled by the owner key.",
+    "user_message": "This recovery has enough guardian approvals and cannot be cancelled."
+  },
+  {
+    "code": 68,
+    "name": "RecoveryCooldownActive",
+    "description": "The recovery escalation cooldown has not elapsed yet.",
+    "user_message": "The recovery cooldown has not elapsed yet. Please try again later."
   }
 ]

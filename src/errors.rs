@@ -68,12 +68,12 @@ pub enum ContractError {
     /// The contract treasury holds less than the requested amount.
     /// User message: The treasury does not hold enough funds for this withdrawal.
     InsufficientBalance = 21,
-    /// The requested admin change is not pending.
-    /// User message: That admin change could not be found.
-    AdminChangeNotFound = 34,
-    /// The admin change timelock has not elapsed.
-    /// User message: That admin change is not ready yet.
-    AdminChangeNotReady = 35,
+    /// The address is blocked from contract write paths.
+    /// User message: This address is blocked.
+    AddressBlocked = 22,
+    /// An admin address cannot be blocked.
+    /// User message: An administrator cannot be blocked.
+    CannotBlockAdmin = 23,
     /// The portfolio flag is outside the supported range.
     /// User message: That portfolio flag is not valid.
     InvalidPortfolioFlag = 24,
@@ -83,9 +83,15 @@ pub enum ContractError {
     /// The pending template submission queue is full.
     /// User message: The template submission queue is full.
     SubmissionQueueFull = 26,
+    /// The folder lease configuration is invalid.
+    /// User message: The Folder lease configuration is not valid.
+    InvalidLeaseConfig = 27,
     /// Folder renewal is not available.
     /// User message: Folder renewal is not available.
     InvalidRenewal = 28,
+    /// Folder leases are disabled.
+    /// User message: Folder leases are not enabled.
+    LeasesDisabled = 29,
     /// Folder name pricing tiers are invalid.
     /// User message: The Folder pricing configuration is not valid.
     InvalidPriceTiers = 30,
@@ -98,18 +104,12 @@ pub enum ContractError {
     /// The admin timelock queue is full.
     /// User message: The admin change queue is full.
     AdminChangeQueueFull = 33,
-    /// The address is blocked from contract write paths.
-    /// User message: This address is blocked.
-    AddressBlocked = 22,
-    /// An admin address cannot be blocked.
-    /// User message: An administrator cannot be blocked.
-    CannotBlockAdmin = 23,
-    /// The folder lease configuration is invalid.
-    /// User message: The Folder lease configuration is not valid.
-    InvalidLeaseConfig = 27,
-    /// Folder leases are disabled.
-    /// User message: Folder leases are not enabled.
-    LeasesDisabled = 29,
+    /// The requested admin change is not pending.
+    /// User message: That admin change could not be found.
+    AdminChangeNotFound = 34,
+    /// The admin change timelock has not elapsed.
+    /// User message: That admin change is not ready yet.
+    AdminChangeNotReady = 35,
     /// The Folder has been revoked by an admin.
     /// User message: That Folder has been revoked.
     FolderRevoked = 36,
@@ -209,24 +209,6 @@ pub enum ContractError {
     /// The recovery escalation cooldown has not elapsed yet.
     /// User message: The recovery cooldown has not elapsed yet. Please try again later.
     RecoveryCooldownActive = 68,
-}
-
-
-#[allow(non_upper_case_globals)]
-impl ContractError {
-    pub const DailyLimitExceeded: ContractError = ContractError::DailyWithdrawLimitExceeded;
-    pub const FeeExceedsMax: ContractError = ContractError::InvalidFee;
-    pub const InvalidIpfsCid: ContractError = ContractError::InvalidCID;
-    pub const InvalidPortfolioStatus: ContractError = ContractError::InvalidPortfolioFlag;
-    pub const RecoveryUncancellable: ContractError = ContractError::RecoveryNotCancellable;
-    pub const SponsorshipDeadlinePassed: ContractError = ContractError::InvalidAmount;
-    pub const SponsorshipExpired: ContractError = ContractError::InvalidAmount;
-    pub const TimelockNotElapsed: ContractError = ContractError::TimelockRequired;
-    pub const UpdateTooFrequent: ContractError = ContractError::InvalidConfig;
-    pub const UpdateTooSoon: ContractError = ContractError::InvalidConfig;
-    pub const WithdrawDestinationNotAllowed: ContractError = ContractError::TimelockRequired;
-    pub const WithdrawLimitExceeded: ContractError = ContractError::DailyWithdrawLimitExceeded;
-    pub const WithdrawTimelockRequired: ContractError = ContractError::TimelockRequired;
 }
 
 #[cfg(test)]

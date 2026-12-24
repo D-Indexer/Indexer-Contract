@@ -170,7 +170,7 @@ pub fn plan_update_portfolio(
         let last = storage::get_last_update(env, owner).unwrap_or(0);
         let now = env.ledger().timestamp();
         if now.saturating_sub(last) < interval as u64 {
-            return Err(ContractError::UpdateTooSoon);
+            return Err(ContractError::InvalidConfig);
         }
     }
 
@@ -184,12 +184,7 @@ pub fn apply_update_portfolio(env: &Env, plan: &UpdatePortfolioPlan) {
     storage::save_portfolio(env, &plan.nft);
     storage::append_portfolio_history(env, &plan.nft.owner, &plan.nft.ipfs_cid, MAX_CID_HISTORY);
     storage::set_last_update(env, &plan.nft.owner, env.ledger().timestamp());
-    events::portfolio_updated(
-        env,
-        &plan.nft.owner,
-        &plan.nft.ipfs_cid,
-        &plan.previous_cid,
-    );
+    events::portfolio_updated(env, &plan.nft.owner, &plan.nft.ipfs_cid, &plan.previous_cid);
 }
 
 pub fn update_portfolio(
@@ -250,7 +245,10 @@ mod tests {
     }
 
     fn cid(env: &Env) -> String {
-        String::from_str(env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi")
+        String::from_str(
+            env,
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        )
     }
 
     #[test]
@@ -310,10 +308,13 @@ mod tests {
             apply_mint_portfolio(&env, &plan);
         });
 
-        let new_cid = String::from_str(&env, "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku");
+        let new_cid = String::from_str(
+            &env,
+            "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+        );
         env.as_contract(&contract, || {
             let err = plan_update_portfolio(&env, &owner, &new_cid).unwrap_err();
-            assert_eq!(err, ContractError::UpdateTooSoon);
+            assert_eq!(err, ContractError::InvalidConfig);
         });
 
         env.ledger().with_mut(|l| {
@@ -343,7 +344,9 @@ mod tests {
         assert_eq!(err, ContractError::InvalidCID);
         let good_cid = cid(&env);
         let err = env
-            .as_contract(&contract, || plan_mint_portfolio(&env, &owner, 999, &good_cid))
+            .as_contract(&contract, || {
+                plan_mint_portfolio(&env, &owner, 999, &good_cid)
+            })
             .unwrap_err();
         assert_eq!(err, ContractError::TemplateNotFound);
     }
@@ -365,14 +368,7 @@ pub fn set_portfolio_status(
         soroban_sdk::symbol_short!("port_flag"),
         AdminSubject::Address(owner.clone()),
     );
-    events::portfolio_flag_set(
-        env,
-        admin,
-        owner,
-        status.as_u32(),
-        reason_code,
-        &status,
-    );
+    events::portfolio_flag_set(env, admin, owner, status.as_u32(), reason_code, &status);
     events::portfolio_status_changed(env, admin, owner, &status, reason_code);
     Ok(())
 }
@@ -421,8 +417,10 @@ pub fn get_portfolio_by_folder(
 /// a portfolio is `false`.
 pub fn verify_folder(env: &Env, folder_name: &String) -> Result<bool, ContractError> {
     match get_portfolio_by_folder(env, folder_name) {
-        Ok(_) => Ok(storage::get_portfolio_status(env, &owner_of_folder(env, folder_name)?)
-            != PortfolioStatus::Hidden),
+        Ok(_) => Ok(
+            storage::get_portfolio_status(env, &owner_of_folder(env, folder_name)?)
+                != PortfolioStatus::Hidden,
+        ),
         Err(ContractError::PortfolioNotFound) => Ok(false),
         Err(err) => Err(err),
     }
@@ -444,10 +442,7 @@ pub fn verify_portfolio(env: &Env, owner: &Address) -> Result<bool, ContractErro
 
 /// Current moderation status of the owner's portfolio. Fails with
 /// `PortfolioNotFound` when the owner has no portfolio.
-pub fn get_portfolio_status(
-    env: &Env,
-    owner: &Address,
-) -> Result<PortfolioStatus, ContractError> {
+pub fn get_portfolio_status(env: &Env, owner: &Address) -> Result<PortfolioStatus, ContractError> {
     storage::get_portfolio(env, owner)?;
     Ok(storage::get_portfolio_status(env, owner))
 }

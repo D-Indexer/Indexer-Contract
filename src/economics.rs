@@ -55,11 +55,7 @@ fn day_window(env: &Env) -> u32 {
     env.ledger().sequence() / LEDGER_DAY_SEQUENCE
 }
 
-fn check_withdrawable(
-    env: &Env,
-    token: &Address,
-    amount: i128,
-) -> Result<(), ContractError> {
+fn check_withdrawable(env: &Env, token: &Address, amount: i128) -> Result<(), ContractError> {
     if amount <= 0 || amount > MAX_WITHDRAW_PER_CALL {
         return Err(ContractError::InvalidAmount);
     }
@@ -139,7 +135,7 @@ pub fn execute_withdrawal(
     let pending = storage::get_pending_withdrawal(env, withdrawal_id)
         .ok_or(ContractError::AdminChangeNotFound)?;
     if env.ledger().sequence() < pending.eta_ledger {
-        return Err(ContractError::TimelockNotElapsed);
+        return Err(ContractError::TimelockRequired);
     }
     storage::remove_pending_withdrawal(env, withdrawal_id);
     perform_withdraw(env, &pending.token, &pending.destination, pending.amount)?;
@@ -203,7 +199,7 @@ pub fn execute_withdraw_destination(
     let change = storage::get_withdraw_allowlist_change(env, op_id)
         .ok_or(ContractError::AdminChangeNotFound)?;
     if env.ledger().sequence() < change.eta_ledger {
-        return Err(ContractError::TimelockNotElapsed);
+        return Err(ContractError::TimelockRequired);
     }
     storage::remove_withdraw_allowlist_change(env, op_id);
     if change.allowed {

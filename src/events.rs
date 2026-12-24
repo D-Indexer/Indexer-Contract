@@ -744,12 +744,7 @@ pub struct WithdrawDestinationSet {
     pub allowed: bool,
 }
 
-pub fn withdraw_destination_set(
-    env: &Env,
-    admin: &Address,
-    destination: &Address,
-    allowed: bool,
-) {
+pub fn withdraw_destination_set(env: &Env, admin: &Address, destination: &Address, allowed: bool) {
     WithdrawDestinationSet {
         admin: admin.clone(),
         destination: destination.clone(),
@@ -823,7 +818,6 @@ pub fn withdraw_cancelled(env: &Env, admin: &Address, token: &Address, to: &Addr
     }
     .publish(env);
 }
-
 
 /// Emitted when an owner configures their guardians.
 #[contractevent(topics = ["guard_set"], data_format = "vec")]

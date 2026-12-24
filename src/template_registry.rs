@@ -2,7 +2,7 @@ use soroban_sdk::{symbol_short, Address, BytesN, Env, String, Vec};
 
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
 use crate::constants::{
-    MAX_BATCH_REGISTER, MAX_PENDING_TEMPLATE_SUBMISSIONS, MAX_TEMPLATE_PAGE_SIZE, MAX_TEMPLATES,
+    MAX_BATCH_REGISTER, MAX_PENDING_TEMPLATE_SUBMISSIONS, MAX_TEMPLATES, MAX_TEMPLATE_PAGE_SIZE,
 };
 use crate::errors::ContractError;
 use crate::events;
@@ -44,7 +44,12 @@ pub fn plan_register_template(
     Ok(RegisterTemplatePlan { template })
 }
 
-fn apply_register_plan(env: &Env, plan: &RegisterTemplatePlan, metadata_uri: &String, admin: &Address) {
+fn apply_register_plan(
+    env: &Env,
+    plan: &RegisterTemplatePlan,
+    metadata_uri: &String,
+    admin: &Address,
+) {
     let list = storage::get_template_list(env);
     storage::save_template_with_list(env, &plan.template, list);
     events::template_registered(env, plan.template.template_id, metadata_uri, admin);
@@ -312,8 +317,8 @@ pub fn approve_submission(
     if !pending.contains(submission_id) {
         return Err(ContractError::SubmissionNotFound);
     }
-    let submission =
-        storage::get_template_submission(env, submission_id).ok_or(ContractError::SubmissionNotFound)?;
+    let submission = storage::get_template_submission(env, submission_id)
+        .ok_or(ContractError::SubmissionNotFound)?;
 
     // Registration performs all template-ID and URI validation.
     validation::require_valid_template_id(template_id)?;
@@ -331,12 +336,7 @@ pub fn approve_submission(
         creator: admin.clone(),
     };
     storage::save_template_with_list(env, &template, list);
-    events::template_registered(
-        env,
-        template_id,
-        &submission.metadata_uri,
-        admin,
-    );
+    events::template_registered(env, template_id, &submission.metadata_uri, admin);
     storage::set_template_designer(env, template_id, &submission.designer);
     remove_pending_submission(env, submission_id);
     storage::remove_template_submission(env, submission_id);

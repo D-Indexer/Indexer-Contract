@@ -148,11 +148,7 @@ fn recovery_ready_at(env: &Env, request: &RecoveryRequest) -> Seconds {
     initiated_at.saturating_add(Seconds::new(RECOVERY_DELAY_SECONDS))
 }
 
-pub fn cancel_recovery(
-    env: &Env,
-    caller: &Address,
-    request_id: u32,
-) -> Result<(), ContractError> {
+pub fn cancel_recovery(env: &Env, caller: &Address, request_id: u32) -> Result<(), ContractError> {
     caller.require_auth();
     let request =
         storage::get_recovery_request(env, request_id).ok_or(ContractError::RecoveryNotFound)?;
@@ -164,7 +160,7 @@ pub fn cancel_recovery(
                 request.threshold,
                 cfg.guardians.len(),
             ) {
-                return Err(ContractError::RecoveryUncancellable);
+                return Err(ContractError::RecoveryNotCancellable);
             }
         }
     } else {

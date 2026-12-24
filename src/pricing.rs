@@ -168,7 +168,8 @@ mod tests {
     use soroban_sdk::{vec, Env};
 
     fn token(env: &Env, admin: &Address) -> Address {
-        env.register_stellar_asset_contract_v2(admin.clone()).address()
+        env.register_stellar_asset_contract_v2(admin.clone())
+            .address()
     }
 
     fn configure(env: &Env, contract: &Address, token: &Address, treasury: &Address, amount: i128) {

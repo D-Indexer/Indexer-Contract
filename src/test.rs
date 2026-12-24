@@ -62,8 +62,14 @@ fn template_and_portfolio_lifecycle() {
     let (admin, client) = new_client(&env);
     let owner = Address::generate(&env);
     let name = String::from_str(&env, "bob.folder");
-    let uri = String::from_str(&env, "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
-    let cid = String::from_str(&env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
+    let uri = String::from_str(
+        &env,
+        "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+    );
+    let cid = String::from_str(
+        &env,
+        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+    );
     client.register_template(&admin, &1, &uri);
     client.claim_folder(&owner, &name);
     client.mint_portfolio(&owner, &1, &cid);
@@ -78,7 +84,9 @@ fn withdraw_requires_funds_and_tracks_liabilities() {
     env.mock_all_auths();
     let (admin, client) = new_client(&env);
     let treasury = Address::generate(&env);
-    let token = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let token = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
     client.set_claim_fee(&admin, &token, &100, &treasury);
     assert_eq!(client.get_claim_fee().unwrap().amount, 100);
     assert_eq!(client.treasury_balance(&token), 0);
@@ -105,10 +113,27 @@ fn set_user_template_syncs_portfolio() {
     env.mock_all_auths();
     let (admin, client) = new_client(&env);
     let owner = Address::generate(&env);
-    client.register_template(&admin, &1, &String::from_str(&env, "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"));
-    client.register_template(&admin, &2, &String::from_str(&env, "ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"));
+    client.register_template(
+        &admin,
+        &1,
+        &String::from_str(
+            &env,
+            "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        ),
+    );
+    client.register_template(
+        &admin,
+        &2,
+        &String::from_str(
+            &env,
+            "ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+        ),
+    );
     client.claim_folder(&owner, &String::from_str(&env, "carol.folder"));
-    let cid = String::from_str(&env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
+    let cid = String::from_str(
+        &env,
+        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+    );
     client.mint_portfolio(&owner, &1, &cid);
     client.set_user_template(&owner, &2);
     assert_eq!(client.get_portfolio(&owner).template_id, 2);
@@ -138,9 +163,19 @@ fn moderation_hides_portfolio() {
     env.mock_all_auths();
     let (admin, client) = new_client(&env);
     let owner = Address::generate(&env);
-    client.register_template(&admin, &1, &String::from_str(&env, "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"));
+    client.register_template(
+        &admin,
+        &1,
+        &String::from_str(
+            &env,
+            "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        ),
+    );
     client.claim_folder(&owner, &String::from_str(&env, "dave.folder"));
-    let cid = String::from_str(&env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi");
+    let cid = String::from_str(
+        &env,
+        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+    );
     client.mint_portfolio(&owner, &1, &cid);
     client.set_portfolio_flag(&admin, &owner, &PortfolioStatus::Hidden, &0);
     assert!(!client.verify_portfolio(&owner));

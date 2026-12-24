@@ -50,7 +50,11 @@ fn decode_event(obj: &[(String, Value)]) -> Result<Event, String> {
     if topic == "fee_set" && data.len() == 2 {
         data.push("0".to_string());
     }
-    Ok(Event { ledger, topic, data })
+    Ok(Event {
+        ledger,
+        topic,
+        data,
+    })
 }
 
 /// Topics emitted by the contract that the replayer understands. Kept in
@@ -384,8 +388,13 @@ mod tests {
         assert!(decode_events(r#"{"prefix_topics":["init"],"params":{}}"#).is_err());
         assert!(decode_events(r#"{"ledger":1,"prefix_topics":[],"params":{}}"#).is_err());
         assert!(decode_events(r#"{"ledger":1,"prefix_topics":["init"]}"#).is_err());
-        assert!(decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":null}}"#).is_err());
-        assert!(decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":{"b":"c"}}}"#).is_err());
+        assert!(
+            decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":null}}"#).is_err()
+        );
+        assert!(
+            decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":{"b":"c"}}}"#)
+                .is_err()
+        );
         assert!(decode_events("[{\"ledger\":1}").is_err());
     }
 

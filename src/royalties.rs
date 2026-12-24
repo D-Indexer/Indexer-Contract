@@ -146,7 +146,8 @@ pub fn quote_on_switch(
 /// Applies a validated royalty quote: collects the full amount from `owner`,
 /// accrues the designer share as a liability and forwards the treasury share.
 pub fn charge_quote(env: &Env, owner: &Address, quote: &RoyaltyQuote) {
-    let (Some(token), Some(designer), Some(treasury)) = (&quote.token, &quote.designer, &quote.treasury)
+    let (Some(token), Some(designer), Some(treasury)) =
+        (&quote.token, &quote.designer, &quote.treasury)
     else {
         return;
     };
@@ -163,7 +164,11 @@ pub fn charge_quote(env: &Env, owner: &Address, quote: &RoyaltyQuote) {
         }
     }
     if quote.treasury_share > 0 {
-        client.transfer(&env.current_contract_address(), treasury, &quote.treasury_share);
+        client.transfer(
+            &env.current_contract_address(),
+            treasury,
+            &quote.treasury_share,
+        );
     }
 }
 

@@ -268,7 +268,6 @@ mod proofs {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,7 +286,11 @@ mod tests {
     fn tier_validation_and_lookup() {
         let tiers = [(5u32, 300i128), (10, 500)];
         assert!(validate_tiers(tiers.iter().copied(), 2, 1));
-        assert!(!validate_tiers([(5u32, 300i128), (5, 500)].iter().copied(), 2, 1));
+        assert!(!validate_tiers(
+            [(5u32, 300i128), (5, 500)].iter().copied(),
+            2,
+            1
+        ));
         assert!(!validate_tiers([(5u32, -1i128)].iter().copied(), 2, 1));
         assert_eq!(fee_for_label_len(tiers.iter().copied(), 100, 1), 300);
         assert_eq!(fee_for_label_len(tiers.iter().copied(), 100, 5), 300);
