@@ -1,0 +1,74 @@
+name: Replay property
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * *" # nightly 06:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  fixed-seed:
+    name: replay property (fixed seed)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      REPLAY_PROP_SEED: "0x5EED0368"
+      REPLAY_PROP_STEPS: "128"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: host-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          cache-targets: true
+          cache-all-crates: true
+
+      - name: Replay property test (fixed seed)
+        run: cargo test -p indexer-contract --lib replay_property --locked -- --nocapture
+
+  nightly-random:
+    name: replay property (random seeds)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: host-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          cache-targets: true
+          cache-all-crates: true
+
+      - name: Replay property test (random seeds)
+        run: |
+          STEPS="${REPLAY_PROP_STEPS:-256}"
+          for i in 1 2 3 4 5; do
+            SEED="$(od -An -N8 -tu8 /dev/urandom | tr -d ' ')"
+            echo "::notice::replay property run=$i seed=$SEED steps=$STEPS"
+            REPLAY_PROP_SEED="$SEED" REPLAY_PROP_STEPS="$STEPS" \
+              cargo test -p indexer-contract --lib replay_property --locked -- --nocapture
+          done

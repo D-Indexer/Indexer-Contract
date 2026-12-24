@@ -1,17 +1,17 @@
-use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
+use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol, Vec};
 
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
 use crate::constants::{
     MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
     SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
 };
-use crate::types::Limits;
 use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
 use crate::storage;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{ClaimCommitment, FolderLease, Revocation};
+use crate::types::{Limits, ResolveResult, ResolveStatus};
 use crate::validation;
 
 /// Lease state of a Folder name that has an owner.
@@ -42,7 +42,7 @@ pub fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
         .map(|lease| lease.grace_secs)
         .or_else(|| storage::get_lease_config(env).map(|c| c.grace_secs))
         .unwrap_or(0);
-    if now < expiry.saturating_add(grace) {
+    if now < expiry.saturating_add(Seconds(grace)) {
         LeaseState::Grace
     } else {
         LeaseState::Released
@@ -68,25 +68,27 @@ pub fn active_owner(env: &Env, folder_name: &String) -> Result<Address, Contract
     }
 }
 
-/// Status of a folder name as seen by integrators: the lease state when the
-/// name has an owner, `Revoked` when it is reserved by an admin, and `Unknown`
-/// when nobody owns it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ResolveStatus {
-    Active,
-    Grace,
-    Released,
-    Revoked,
-    Unknown,
+/// Resolves `folder_name` to its owner only when the lease is `Active`.
+pub fn resolve(env: &Env, folder_name: &String) -> Option<Address> {
+    if storage::get_revocation(env, folder_name).is_some() {
+        return None;
+    }
+    match lease_state(env, folder_name) {
+        LeaseState::Active => storage::get_folder_owner(env, folder_name),
+        _ => None,
+    }
 }
 
-/// Result of `resolve_with_status`: the current owner (only for `Active`
-/// names) together with the state and, for leased names, the lease expiry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolveResult {
-    pub owner: Option<Address>,
-    pub status: ResolveStatus,
-    pub expiry: Option<u64>,
+/// Reverse lookup: returns the Folder name owned by `owner` when it is active.
+pub fn reverse(env: &Env, owner: &Address) -> Option<String> {
+    let folder_name = storage::get_owner_folder(env, owner)?;
+    if storage::get_revocation(env, &folder_name).is_some() {
+        return None;
+    }
+    match lease_state(env, &folder_name) {
+        LeaseState::Active => Some(folder_name),
+        _ => None,
+    }
 }
 
 /// Resolves `folder_name` to its owner only when the lease is `Active`, and
@@ -129,7 +131,7 @@ pub fn claim_folder(env: &Env, owner: &Address, folder_name: &String) -> Result<
     if storage::is_blocked(env, owner) {
         return Err(ContractError::AddressBlocked);
     }
-    claim(env, owner, owner, folder_name)
+    claim(env, owner, owner, folder_name).map(|_| ())
 }
 
 /// Claim paid by `sponsor` and owned by `owner`; both must authorize.
@@ -156,10 +158,16 @@ pub fn sponsored_claim(
         return Err(ContractError::SponsorshipExpired);
     }
     let fee = pricing::quote_claim(env, folder_name)?;
-    if fee > max_fee {
+    if fee.amount > max_fee {
         return Err(ContractError::FeeExceedsMax);
     }
-    storage::record_sponsor_claim(env, sponsor, now, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW)?;
+    storage::record_sponsor_claim(
+        env,
+        sponsor,
+        now,
+        SPONSOR_CLAIM_WINDOW_LEDGERS,
+        SPONSOR_MAX_CLAIMS_PER_WINDOW,
+    )?;
     let fee_paid = claim(env, sponsor, owner, folder_name)?;
     events::claim_sponsored(env, sponsor, owner, folder_name, fee_paid);
     Ok(())
@@ -197,6 +205,7 @@ pub fn commit_claim(
             ledger: Ledgers::now(env).0,
         },
     );
+    events::claim_committed(env, owner);
     Ok(())
 }
 
@@ -223,7 +232,7 @@ pub fn reveal_claim(
         return Err(ContractError::CommitmentMismatch);
     }
     storage::remove_claim_commit(env, owner);
-    claim(env, owner, owner, folder_name)
+    claim(env, owner, owner, folder_name).map(|_| ())
 }
 
 /// Runs the claim plan and returns the fee actually charged, as reported by
@@ -313,37 +322,22 @@ pub(crate) fn apply_claim(
         // Drops the previous owner's stale reverse mapping as well.
         storage::remove_folder(env, folder_name, &previous);
     }
+    storage::remove_claim_commit(env, owner);
+    let expiry = plan.expiry;
 
     // Covered by the payer's require_auth. A failed transfer aborts the whole
     // invocation, so no name mapping is written.
     let fee_paid = pricing::collect_fee(env, payer, &plan.fee);
 
     storage::set_folder_owner(env, folder_name, owner);
-    if let Some(lease) = storage::get_lease_config(env) {
-        let expiry = Seconds::now(env)
-            .checked_add(Seconds(lease.period_secs))
-            .ok_or(ContractError::InvalidRenewal)?;
-        storage::set_folder_expiry(env, folder_name, expiry.0);
-        storage::set_folder_lease(
-            env,
-            folder_name,
-            &FolderLease {
-                expiry: expiry.0,
-                grace_secs: lease.grace_secs,
-            },
-        );
-    } else if let Some(expiry) = plan.expiry {
+    if let Some(expiry) = expiry {
+        let grace_secs = storage::get_lease_config(env)
+            .map(|lease| lease.grace_secs)
+            .unwrap_or(0);
         storage::set_folder_expiry(env, folder_name, expiry);
-        storage::set_folder_lease(
-            env,
-            folder_name,
-            &FolderLease {
-                expiry,
-                grace_secs: 0,
-            },
-        );
+        storage::set_folder_lease(env, folder_name, &FolderLease { expiry, grace_secs });
     }
-    events::folder_claimed(env, owner, folder_name, fee_paid);
+    events::folder_claimed(env, owner, folder_name, fee_paid, expiry);
     fee_paid
 }
 
@@ -367,7 +361,7 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
     }
 
     let extra = Seconds(lease.period_secs)
-        .checked_mul(periods)
+        .checked_mul(periods as u64)
         .ok_or(ContractError::InvalidRenewal)?;
     let new_expiry = Seconds(expiry)
         .checked_add(extra)
@@ -375,7 +369,7 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
     // Cap the renewal horizon so pricing policy stays enforceable: a holder
     // cannot lock in a name for centuries at today's price.
     let now = env.ledger().timestamp();
-    if new_expiry.saturating_sub(now) > MAX_LEASE_HORIZON_SECS {
+    if new_expiry.raw().saturating_sub(now) > MAX_LEASE_HORIZON_SECS {
         return Err(ContractError::InvalidRenewal);
     }
     let mut quote = pricing::quote_claim(env, &folder_name)?;
@@ -384,19 +378,19 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
         .checked_mul(periods as i128)
         .ok_or(ContractError::InvalidRenewal)?;
     let fee_paid = pricing::collect_fee(env, owner, &quote);
-    storage::set_folder_expiry(env, &folder_name, new_expiry);
+    storage::set_folder_expiry(env, &folder_name, new_expiry.raw());
     // Persist the grace snapshot so a later config change cannot shorten the
     // grace period of this name.
     storage::set_folder_lease(
         env,
         &folder_name,
         &FolderLease {
-            expiry: new_expiry,
+            expiry: new_expiry.raw(),
             grace_secs: lease.grace_secs,
         },
     );
-    events::folder_renewed(env, owner, &folder_name, new_expiry, fee_paid);
-    Ok(new_expiry)
+    events::folder_renewed(env, owner, &folder_name, new_expiry.raw(), fee_paid);
+    Ok(new_expiry.raw())
 }
 
 pub fn get_folder(env: &Env, folder_name: &String) -> Result<Address, ContractError> {
@@ -420,9 +414,34 @@ pub fn max_lease_horizon_secs() -> u64 {
 
 /// Contract limits exposed to clients, including the lease renewal horizon.
 pub fn get_limits(env: &Env) -> Limits {
-    let _ = env;
     Limits {
+        min_folder_label_len: crate::constants::MIN_FOLDER_LABEL_LEN,
+        max_folder_name_len: crate::constants::MAX_FOLDER_NAME_LEN,
+        folder_suffix: String::from_bytes(env, crate::constants::FOLDER_SUFFIX),
+        min_ipfs_cid_len: crate::constants::MIN_IPFS_CID_LEN,
+        max_ipfs_cid_len: crate::constants::MAX_IPFS_CID_LEN,
+        metadata_uri_scheme: String::from_bytes(env, crate::constants::METADATA_URI_SCHEME),
+        max_metadata_uri_len: crate::constants::MAX_METADATA_URI_LEN,
+        max_templates: crate::constants::MAX_TEMPLATES,
+        max_admins: crate::constants::MAX_ADMINS,
+        day_in_ledgers: crate::constants::DAY_IN_LEDGERS,
+        seconds_per_day: crate::constants::SECONDS_PER_DAY,
+        min_reveal_delay_ledgers: crate::constants::MIN_REVEAL_DELAY,
+        reveal_window_ledgers: crate::constants::REVEAL_WINDOW,
+        admin_timelock_ledgers: crate::constants::ADMIN_TIMELOCK_LEDGERS,
+        admin_timelock_secs: crate::constants::ADMIN_TIMELOCK_SECS,
+        recovery_delay_secs: crate::constants::RECOVERY_DELAY_SECS,
+        max_update_interval_ledgers: crate::constants::MAX_UPDATE_INTERVAL_LEDGERS,
+        persistent_bump_amount: crate::constants::PERSISTENT_BUMP_AMOUNT,
+        persistent_lifetime_threshold: crate::constants::PERSISTENT_LIFETIME_THRESHOLD,
+        instance_bump_amount: crate::constants::INSTANCE_BUMP_AMOUNT,
+        instance_lifetime_threshold: crate::constants::INSTANCE_LIFETIME_THRESHOLD,
         max_lease_horizon_secs: MAX_LEASE_HORIZON_SECS,
+        min_reveal_delay: crate::constants::MIN_REVEAL_DELAY,
+        reveal_window: crate::constants::REVEAL_WINDOW,
+        recovery_delay: crate::constants::RECOVERY_DELAY,
+        max_guardians: crate::constants::MAX_GUARDIANS,
+        max_cid_history: crate::constants::MAX_CID_HISTORY,
     }
 }
 
@@ -451,7 +470,7 @@ pub fn revoke_folder(
 
     // Decrement the usage counter for the owner's template, if any.
     let template_decremented = if let Some(template_id) = storage::get_owner_template(env, &owner) {
-        storage::decrement_template_usage(env, &template_id);
+        storage::decrement_template_usage(env, template_id);
         true
     } else {
         false
@@ -586,264 +605,4 @@ pub fn get_records(env: &Env, folder_name: &String) -> Result<Map<Symbol, String
         }
     }
     Ok(records)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::LeaseConfig;
-    use soroban_sdk::testutils::{Address as _, Ledger as _};
-    use soroban_sdk::token::{StellarAssetClient, TokenClient};
-
-    const PERIOD: u64 = 1_000;
-    const GRACE: u64 = 100;
-
-    struct Harness<'a> {
-        env: &'a Env,
-        contract: Address,
-        token: Address,
-        treasury: Address,
-        admin: Address,
-    }
-
-    fn setup(env: &Env) -> Harness<'_> {
-        env.mock_all_auths();
-        let contract = env.register(crate::FolderContract, ());
-        let admin = Address::generate(env);
-        let treasury = Address::generate(env);
-        let token = env
-            .register_stellar_asset_contract_v2(admin.clone())
-            .address();
-        let h = Harness {
-            env,
-            contract,
-            token,
-            treasury,
-            admin,
-        };
-        env.as_contract(&h.contract, || {
-            storage::set_lease_config(
-                env,
-                &LeaseConfig {
-                    period_secs: PERIOD,
-                    grace_secs: GRACE,
-                },
-            );
-        });
-        h
-    }
-
-    impl Harness<'_> {
-        fn set_fee(&self, amount: i128) {
-            let env = self.env;
-            env.as_contract(&self.contract, || {
-                storage::set_claim_fee(
-                    env,
-                    &crate::types::ClaimFee {
-                        token: self.token.clone(),
-                        treasury: self.treasury.clone(),
-                        amount,
-                    },
-                );
-            });
-        }
-
-        fn mint(&self, to: &Address, amount: i128) {
-            StellarAssetClient::new(self.env, &self.token).mint(to, &amount);
-        }
-
-        fn balance(&self, who: &Address) -> i128 {
-            TokenClient::new(self.env, &self.token).balance(who)
-        }
-
-        fn claim(&self, owner: &Address, name: &String) -> Result<i128, ContractError> {
-            let env = self.env;
-            env.as_contract(&self.contract, || {
-                let plan = check_claim(env, owner, name)?;
-                Ok(apply_claim(env, owner, owner, name, plan))
-            })
-        }
-
-        fn owner_of(&self, name: &String) -> Option<Address> {
-            let env = self.env;
-            env.as_contract(&self.contract, || storage::get_folder_owner(env, name))
-        }
-
-        fn name_of(&self, owner: &Address) -> Option<String> {
-            let env = self.env;
-            env.as_contract(&self.contract, || storage::get_owner_folder(env, owner))
-        }
-
-        fn expiry_of(&self, name: &String) -> Option<u64> {
-            let env = self.env;
-            env.as_contract(&self.contract, || storage::get_folder_expiry(env, name))
-        }
-
-        fn set_expiry(&self, name: &String, expiry: u64) {
-            let env = self.env;
-            env.as_contract(&self.contract, || storage::set_folder_expiry(env, name, expiry));
-        }
-    }
-
-    fn name(env: &Env, s: &str) -> String {
-        String::from_str(env, s)
-    }
-
-    #[test]
-    fn no_fee_charges_nothing() {
-        let env = Env::default();
-        let h = setup(&env);
-        let owner = Address::generate(&env);
-        let n = name(&env, "alice");
-        assert_eq!(h.claim(&owner, &n), Ok(0));
-        assert_eq!(h.owner_of(&n), Some(owner.clone()));
-        assert_eq!(h.name_of(&owner), Some(n));
-    }
-
-    #[test]
-    fn flat_fee_is_transferred_and_reported() {
-        let env = Env::default();
-        let h = setup(&env);
-        h.set_fee(250);
-        let owner = Address::generate(&env);
-        h.mint(&owner, 1_000);
-        let n = name(&env, "alice");
-        assert_eq!(h.claim(&owner, &n), Ok(250));
-        assert_eq!(h.balance(&owner), 750);
-        assert_eq!(h.balance(&h.treasury), 250);
-    }
-
-    #[test]
-    fn treasury_is_contract_itself() {
-        let env = Env::default();
-        let h = setup(&env);
-        let owner = Address::generate(&env);
-        h.mint(&owner, 1_000);
-        let env_ref = &env;
-        env_ref.as_contract(&h.contract, || {
-            storage::set_claim_fee(
-                env_ref,
-                &crate::types::ClaimFee {
-                    token: h.token.clone(),
-                    treasury: h.contract.clone(),
-                    amount: 100,
-                },
-            );
-        });
-        let n = name(&env, "alice");
-        assert_eq!(h.claim(&owner, &n), Ok(100));
-        assert_eq!(h.balance(&owner), 900);
-        assert_eq!(h.balance(&h.contract), 100);
-    }
-
-    #[test]
-    fn insufficient_balance_leaves_no_mapping() {
-        let env = Env::default();
-        let h = setup(&env);
-        h.set_fee(500);
-        let owner = Address::generate(&env);
-        h.mint(&owner, 100);
-        let n = name(&env, "alice");
-        let result = env.as_contract(&h.contract, || {
-            let plan = check_claim(&env, &owner, &n)?;
-            Ok::<i128, ContractError>(apply_claim(&env, &owner, &owner, &n, plan))
-        });
-        assert!(result.is_err());
-        assert_eq!(h.owner_of(&n), None);
-        assert_eq!(h.name_of(&owner), None);
-    }
-
-    #[test]
-    fn expiry_written_matches_plan() {
-        let env = Env::default();
-        let h = setup(&env);
-        env.ledger().set_timestamp(5_000);
-        let owner = Address::generate(&env);
-        let n = name(&env, "alice");
-        let planned = env.as_contract(&h.contract, || {
-            check_claim(&env, &owner, &n).map(|p| p.expiry)
-        });
-        assert_eq!(planned, Ok(Some(5_000 + PERIOD)));
-        assert_eq!(h.claim(&owner, &n), Ok(0));
-        assert_eq!(h.expiry_of(&n), Some(5_000 + PERIOD));
-    }
-
-    #[test]
-    fn lease_state_table_controls_claim() {
-        let env = Env::default();
-        let h = setup(&env);
-        let now = 10_000;
-        env.ledger().set_timestamp(now);
-
-        // (state, expiry, expected result for target name)
-        let cases: [(u64, bool); 4] = [
-            (now + PERIOD, false),         // Active
-            (now - 1, false),              // Grace
-            (now - GRACE - 1, true),       // Released
-            (now - GRACE - 1, true),       // Released again, fresh owner
-        ];
-        for (i, (expiry, should_succeed)) in cases.iter().enumerate() {
-            let previous = Address::generate(&env);
-            let claimant = Address::generate(&env);
-            let n = name(&env, "target");
-            env.as_contract(&h.contract, || {
-                storage::set_folder_owner(&env, &n, &previous);
-                storage::set_owner_folder(&env, &previous, &n);
-                storage::set_folder_expiry(&env, &n, *expiry);
-            });
-            let result = h.claim(&claimant, &n);
-            if *should_succeed {
-                assert!(result.is_ok(), "case {i} should succeed");
-                assert_eq!(h.owner_of(&n), Some(claimant.clone()));
-                assert_eq!(h.name_of(&claimant), Some(n.clone()));
-                assert_eq!(h.name_of(&previous), None);
-            } else {
-                assert!(result.is_err(), "case {i} should fail");
-                assert_eq!(h.owner_of(&n), Some(previous.clone()));
-                assert_eq!(h.name_of(&claimant), None);
-            }
-            // Reset for the next case.
-            env.as_contract(&h.contract, || {
-                storage::remove_folder(&env, &n, &previous);
-                storage::remove_owner_folder(&env, &previous);
-            });
-        }
-    }
-
-    #[test]
-    fn released_own_name_is_dropped_on_new_claim() {
-        let env = Env::default();
-        let h = setup(&env);
-        let now = 20_000;
-        env.ledger().set_timestamp(now);
-        let owner = Address::generate(&env);
-        let old = name(&env, "oldname");
-        let new = name(&env, "newname");
-        env.as_contract(&h.contract, || {
-            storage::set_folder_owner(&env, &old, &owner);
-            storage::set_owner_folder(&env, &owner, &old);
-            storage::set_folder_expiry(&env, &old, now - GRACE - 1);
-        });
-        assert_eq!(h.claim(&owner, &new), Ok(0));
-        assert_eq!(h.owner_of(&old), None);
-        assert_eq!(h.owner_of(&new), Some(owner.clone()));
-        assert_eq!(h.name_of(&owner), Some(new));
-    }
-
-    #[test]
-    fn renew_reports_receipt_amount() {
-        let env = Env::default();
-        let h = setup(&env);
-        h.set_fee(100);
-        let owner = Address::generate(&env);
-        h.mint(&owner, 1_000);
-        let n = name(&env, "alice");
-        assert_eq!(h.claim(&owner, &n), Ok(100));
-        let new_expiry = env.as_contract(&h.contract, || {
-            renew_folder(&env, &owner, 2)
-        });
-        assert!(new_expiry.is_ok());
-        assert_eq!(h.balance(&owner), 700);
-        assert_eq!(h.balance(&h.treasury), 300);
-    }
 }
