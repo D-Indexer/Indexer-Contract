@@ -29,10 +29,13 @@ pub fn claim_royalties(
     if amount <= 0 {
         return Ok(0);
     }
-    storage::set_royalty_balance(env, designer, token, 0);
-    storage::decrement_liabilities(env, token, amount)?;
+    // Transfer first: a failing token cannot leave the balance zeroed or the
+    // liability decremented, even if the caller inspects state directly.
     let client = token::TokenClient::new(env, token);
     client.transfer(&env.current_contract_address(), designer, &amount);
+    storage::decrement_liabilities(env, token, amount)?;
+    storage::set_royalty_balance(env, designer, token, 0);
+    storage::decrement_tracked_held(env, token, amount);
     events::roy_claim(env, designer, token, amount);
     Ok(amount)
 }
@@ -161,7 +164,9 @@ pub fn charge_quote(env: &Env, owner: &Address, quote: &RoyaltyQuote) {
         return;
     }
     let client = token::TokenClient::new(env, token);
-    client.transfer(owner, &env.current_contract_address(), &quote.amount);
+    let contract = env.current_contract_address();
+    client.transfer(owner, &contract, &quote.amount);
+    storage::increment_tracked_held(env, token, quote.amount);
     if quote.designer_share > 0 && require_not_blocked(env, &[designer]).is_ok() {
         let accrued = storage::get_royalty_balance(env, designer, token);
         if let Some(new_balance) = accrued.checked_add(quote.designer_share) {
@@ -170,7 +175,10 @@ pub fn charge_quote(env: &Env, owner: &Address, quote: &RoyaltyQuote) {
         }
     }
     if quote.treasury_share > 0 {
-        client.transfer(&env.current_contract_address(), treasury, &quote.treasury_share);
+        client.transfer(&contract, treasury, &quote.treasury_share);
+        if treasury != &contract {
+            storage::decrement_tracked_held(env, token, quote.treasury_share);
+        }
     }
 }
 

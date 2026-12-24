@@ -49,6 +49,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Portfolio transfer | ⬜ | Portfolios are bound to the minting address; this is not a transferable token standard ([#141](https://github.com/D-Indexer/Indexer-Contract/issues/141)) |
 | Contract upgrade entry point | ✅ | Timelocked (~3 days) via `AdminOp::Upgrade(wasm_hash)`; the queued hash is emitted in `adm_q` |
 | Fuzz / property tests | ⬜ | Validation is covered by example-based unit tests only ([#136](https://github.com/D-Indexer/Indexer-Contract/issues/136)) |
+| Adversarial fee-token coverage | ✅ | EvilToken + SAC deauthorisation/clawback tests on every money path; tracked treasury accounting caps withdrawals against lying balances (see [docs/SECURITY.md](docs/SECURITY.md#fee-token-policy)) |
 | Mainnet deployment | ⬜ | See [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) and [#127](https://github.com/D-Indexer/Indexer-Contract/issues/127) |
 
 ## Quick start
@@ -377,7 +378,9 @@ Notes:
 | `get_royalty_balance` | `designer: Address, token: Address` | `i128` accrued, unclaimed royalty balance | — |
 | `get_withdraw_destinations` | — | `Vec<Address>` allowlisted withdrawal destinations | — |
 | `version` | — | `u32` contract version | — |
-| `treasury_balance` | `token: Address` | contract's `i128` balance of `token` (includes accrued liabilities) | — |
+| `treasury_balance` | `token: Address` | contract's `i128` balance of `token` as reported by the token (includes accrued liabilities) | — |
+| `tracked_balance` | `token: Address` | `i128` contract-accounted inflows of `token` that entered through tracked fee/royalty paths, independent of the token-reported balance | — |
+| `withdrawable_balance` | `token: Address` | `i128` treasury amount that can be withdrawn: `min(treasury_balance, tracked_balance) - get_liabilities` | — |
 | `get_liabilities` | `token: Address` | `i128` total accrued claimable balances of `token` | — |
 | `get_guardians` | `owner: Address` | `Option<GuardianConfig { guardians, threshold }>` | — |
 | `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_at }>` (`initiated_at` is a ledger timestamp in seconds) | — |

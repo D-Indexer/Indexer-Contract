@@ -144,6 +144,9 @@ pub fn collect_fee(env: &Env, payer: &Address, quote: &FeeQuote) -> i128 {
         return 0;
     }
     token::Client::new(env, &quote.token).transfer(payer, &quote.treasury, &quote.amount);
+    if quote.treasury == env.current_contract_address() {
+        storage::increment_tracked_held(env, &quote.token, quote.amount);
+    }
     quote.amount
 }
 

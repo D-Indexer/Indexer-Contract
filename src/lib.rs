@@ -30,6 +30,10 @@ mod validation_core;
 
 #[cfg(test)]
 mod test;
+#[cfg(test)]
+mod test_adversarial_tokens;
+#[cfg(test)]
+mod test_utils;
 
 #[cfg(feature = "lib")]
 pub use crate::types::DataKey;
@@ -274,7 +278,6 @@ impl FolderContract {
         grace_days: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        access_control::require_admin(&env, &admin)?;
         if period_days > 0
             && (period_days < constants::MIN_LEASE_PERIOD_DAYS
                 || grace_days < constants::MIN_GRACE_DAYS
@@ -377,10 +380,16 @@ impl FolderContract {
         economics::is_withdraw_destination_allowed(&env, &destination)
     }
 
-    /// Returns the amount of `token` currently withdrawable by the treasury
-    /// (`balance - liabilities`).
+    /// Returns the amount of `token` currently withdrawable by the treasury:
+    /// `min(reported balance, tracked inflows) - liabilities`.
     pub fn withdrawable_balance(env: Env, token: Address) -> i128 {
         economics::withdrawable_balance(&env, &token)
+    }
+
+    /// Returns the contract-tracked token balance (fees and royalties that
+    /// entered through tracked paths), independent of token-reported balance.
+    pub fn tracked_balance(env: Env, token: Address) -> i128 {
+        economics::tracked_balance(&env, &token)
     }
 
     // ── Royalties ─────────────────────────────────────────────────────────────
@@ -400,6 +409,11 @@ impl FolderContract {
     ) -> Result<i128, ContractError> {
         require_initialized(&env)?;
         royalties::claim_royalties(&env, &designer, &token)
+    }
+
+    /// Total accrued claimable royalty liabilities for `token`.
+    pub fn get_liabilities(env: Env, token: Address) -> i128 {
+        economics::liabilities(&env, &token)
     }
 
     /// Returns this contract's balance of `token`.

@@ -406,6 +406,7 @@ pub enum DataKey {
     ExtraSlot(u32),
     RateLimit(Address),
     LeaseHorizon,
+    TrackedHeld(Address),
 }
 
 /// Classification of a [`DataKey`] for the per-owner / per-name key registries.

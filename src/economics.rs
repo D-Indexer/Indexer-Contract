@@ -41,14 +41,24 @@ pub fn liabilities(env: &Env, token: &Address) -> i128 {
     storage::get_liabilities(env, token)
 }
 
+/// Amount the admin can withdraw: the smaller of the token-reported balance
+/// and the contract's tracked inflows, minus accrued liabilities. A token that
+/// lies about its balance cannot inflate this value.
 pub fn withdrawable_balance(env: &Env, token: &Address) -> i128 {
-    let balance = treasury_balance(env, token);
+    let reported = treasury_balance(env, token);
+    let tracked = storage::get_tracked_held(env, token);
+    let effective = if reported < tracked { reported } else { tracked };
     let owed = liabilities(env, token);
-    if balance > owed {
-        balance - owed
+    if effective > owed {
+        effective.saturating_sub(owed)
     } else {
         0
     }
+}
+
+/// Contract-tracked token balance (inflows through fee and royalty paths).
+pub fn tracked_balance(env: &Env, token: &Address) -> i128 {
+    storage::get_tracked_held(env, token)
 }
 
 pub fn treasury_reconciliation(env: &Env, token: &Address) -> (i128, i128) {
@@ -89,8 +99,14 @@ fn perform_withdraw(
     let day = day_window(env);
     let used = storage::get_daily_withdrawn(env, token, day);
     let new_total = used.checked_add(amount).ok_or(ContractError::InvalidAmount)?;
+    let contract = env.current_contract_address();
+    // Transfer first so a failing token leaves the daily budget and tracked
+    // accounting unchanged even before host rollback.
+    token::Client::new(env, token).transfer(&contract, to, &amount);
     storage::set_daily_withdrawn(env, token, day, new_total);
-    token::Client::new(env, token).transfer(&env.current_contract_address(), to, &amount);
+    if to != &contract {
+        storage::decrement_tracked_held(env, token, amount);
+    }
     Ok(())
 }
 
@@ -143,8 +159,8 @@ pub fn execute_withdrawal(
     if env.ledger().sequence() < pending.eta_ledger {
         return Err(ContractError::TimelockNotElapsed);
     }
-    storage::remove_pending_withdrawal(env, withdrawal_id);
     perform_withdraw(env, &pending.token, &pending.destination, pending.amount)?;
+    storage::remove_pending_withdrawal(env, withdrawal_id);
     events::withdraw_executed(
         env,
         admin,

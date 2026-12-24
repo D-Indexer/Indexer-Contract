@@ -1652,6 +1652,43 @@ pub fn get_liabilities(env: &Env, token: &Address) -> i128 {
     get_liability(env, token)
 }
 
+/// Contract-accounted token balance that entered through tracked inflows
+/// (claim/renewal fees paid to this contract, royalty charges). Direct token
+/// donations are deliberately not included, and a malicious token cannot
+/// inflate it by lying in `balance`.
+pub fn get_tracked_held(env: &Env, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::TrackedHeld(token.clone()))
+        .unwrap_or(0)
+}
+
+pub fn set_tracked_held(env: &Env, token: &Address, amount: i128) {
+    let key = DataKey::TrackedHeld(token.clone());
+    if amount <= 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &amount);
+        extend_persistent(env, &key);
+    }
+}
+
+pub fn increment_tracked_held(env: &Env, token: &Address, amount: i128) {
+    if amount <= 0 {
+        return;
+    }
+    let next = get_tracked_held(env, token).saturating_add(amount);
+    set_tracked_held(env, token, next);
+}
+
+pub fn decrement_tracked_held(env: &Env, token: &Address, amount: i128) {
+    if amount <= 0 {
+        return;
+    }
+    let next = get_tracked_held(env, token).saturating_sub(amount);
+    set_tracked_held(env, token, next);
+}
+
 pub fn increment_liabilities(
     env: &Env,
     token: &Address,
