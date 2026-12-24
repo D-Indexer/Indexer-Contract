@@ -36,6 +36,7 @@ mod portfolio;
 mod economics;
 mod recovery;
 mod admin;
+mod storage_budget;
 
 // ── Shared fixtures ─────────────────────────────────────────────────────────
 

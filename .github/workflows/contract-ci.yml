@@ -81,6 +81,9 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+      - name: Instance-storage budget gate
+        run: cargo test --locked storage_budget -- --nocapture
+
       - name: Replay crate tests
         run: cargo test -p replay --locked
 

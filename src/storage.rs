@@ -201,19 +201,20 @@ fn migrate_admin_list(env: &Env) {
 
 // ── Admin Timelock ────────────────────────────────────────────────────────────
 
-/// Pending admin changes live in instance storage so they are loaded with the
-/// admin list; the queue is bounded by `MAX_PENDING_ADMIN_CHANGES`.
+/// Pending admin changes live in persistent storage: only the admin timelock
+/// paths read them, and at the cap they would otherwise bloat the instance
+/// entry that every invocation loads. Bounded by `MAX_PENDING_ADMIN_CHANGES`.
 pub fn get_pending_admin_changes(env: &Env) -> Vec<(u32, AdminChange)> {
     env.storage()
-        .instance()
+        .persistent()
         .get(&DataKey::PendingAdminChanges)
         .unwrap_or(Vec::new(env))
 }
 
 pub fn save_pending_admin_changes(env: &Env, pending: &Vec<(u32, AdminChange)>) {
-    env.storage()
-        .instance()
-        .set(&DataKey::PendingAdminChanges, pending);
+    let key = DataKey::PendingAdminChanges;
+    env.storage().persistent().set(&key, pending);
+    extend_persistent(env, &key);
 }
 
 pub fn next_admin_change_id(env: &Env) -> u32 {
@@ -764,17 +765,19 @@ pub fn clear_legacy_pending_recoveries(env: &Env) {
 
 // ── Template submissions ──────────────────────────────────────────────────
 
+/// Pending template submissions live in persistent storage: they are only
+/// read by the admin review queue, and up to 50 IDs are allowed.
 pub fn get_pending_template_submissions(env: &Env) -> Vec<u32> {
     env.storage()
-        .instance()
+        .persistent()
         .get(&DataKey::PendingTemplateSubmissions)
         .unwrap_or(Vec::new(env))
 }
 
 pub fn save_pending_template_submissions(env: &Env, pending: &Vec<u32>) {
-    env.storage()
-        .instance()
-        .set(&DataKey::PendingTemplateSubmissions, pending);
+    let key = DataKey::PendingTemplateSubmissions;
+    env.storage().persistent().set(&key, pending);
+    extend_persistent(env, &key);
 }
 
 pub fn next_template_submission_id(env: &Env) -> u32 {
@@ -887,9 +890,12 @@ pub fn set_fee_config(env: &Env, config: &FeeConfig) {
     env.storage().instance().set(&DataKey::FeeConfig, config);
 }
 
+/// Price tiers are read on quote/claim paths only, so they live in persistent
+/// storage instead of inflating every invocation's instance entry. Up to
+/// `MAX_PRICE_TIERS` (32) entries are allowed.
 pub fn get_price_tiers(env: &Env) -> PriceTiers {
     env.storage()
-        .instance()
+        .persistent()
         .get(&DataKey::PriceTiers)
         .unwrap_or(PriceTiers {
             by_len: Vec::new(env),
@@ -897,7 +903,9 @@ pub fn get_price_tiers(env: &Env) -> PriceTiers {
 }
 
 pub fn set_price_tiers(env: &Env, tiers: &PriceTiers) {
-    env.storage().instance().set(&DataKey::PriceTiers, tiers);
+    let key = DataKey::PriceTiers;
+    env.storage().persistent().set(&key, tiers);
+    extend_persistent(env, &key);
 }
 
 pub fn get_lease_config(env: &Env) -> Option<LeaseConfig> {
@@ -1635,6 +1643,11 @@ pub fn set_template_hash(env: &Env, template_id: u32, hash: &TemplateHash) {
 
 // ── Storage version ───────────────────────────────────────────────────────────
 
+/// Current schema version. Version 1 moved `PendingAdminChanges`,
+/// `PendingTemplateSubmissions` and `PriceTiers` from instance to persistent
+/// storage.
+pub const CURRENT_STORAGE_VERSION: u32 = 1;
+
 /// Schema version of the stored layout, in instance storage. Absent on
 /// contracts deployed before versioning, so reads default to 0.
 pub fn get_storage_version(env: &Env) -> u32 {
@@ -1648,6 +1661,56 @@ pub fn set_storage_version(env: &Env, version: u32) {
     env.storage()
         .instance()
         .set(&DataKey::StorageVersion, &version);
+}
+
+/// Advances the schema to [`CURRENT_STORAGE_VERSION`], moving the large
+/// rarely-read collections out of the instance entry. Idempotent: if the
+/// stored version is already current (or newer), it returns it unchanged.
+pub fn run_migration_step(env: &Env, from: u32) -> Result<u32, ContractError> {
+    if from >= CURRENT_STORAGE_VERSION {
+        return Ok(from);
+    }
+
+    // v0 -> v1: copy legacy instance entries to persistent storage and
+    // delete them from the instance entry. `get_pending_*` and
+    // `get_price_tiers` read persistent storage after this step.
+    if let Some(pending) = env
+        .storage()
+        .instance()
+        .get::<_, Vec<(u32, AdminChange)>>(&DataKey::PendingAdminChanges)
+    {
+        let key = DataKey::PendingAdminChanges;
+        env.storage().persistent().set(&key, &pending);
+        extend_persistent(env, &key);
+        env.storage().instance().remove(&DataKey::PendingAdminChanges);
+    }
+
+    if let Some(pending) = env
+        .storage()
+        .instance()
+        .get::<_, Vec<u32>>(&DataKey::PendingTemplateSubmissions)
+    {
+        let key = DataKey::PendingTemplateSubmissions;
+        env.storage().persistent().set(&key, &pending);
+        extend_persistent(env, &key);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingTemplateSubmissions);
+    }
+
+    if let Some(tiers) = env
+        .storage()
+        .instance()
+        .get::<_, PriceTiers>(&DataKey::PriceTiers)
+    {
+        let key = DataKey::PriceTiers;
+        env.storage().persistent().set(&key, &tiers);
+        extend_persistent(env, &key);
+        env.storage().instance().remove(&DataKey::PriceTiers);
+    }
+
+    set_storage_version(env, CURRENT_STORAGE_VERSION);
+    Ok(CURRENT_STORAGE_VERSION)
 }
 
 // ── Extra slots ───────────────────────────────────────────────────────────────
