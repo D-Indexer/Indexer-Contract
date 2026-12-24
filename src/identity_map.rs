@@ -5,12 +5,12 @@ use crate::constants::{
     MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
     SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
 };
-use crate::types::Limits;
 use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
 use crate::storage;
 use crate::time::{Ledgers, Seconds};
+use crate::types::Limits;
 use crate::types::{ClaimCommitment, FolderLease, Revocation};
 use crate::validation;
 
@@ -159,7 +159,13 @@ pub fn sponsored_claim(
     if fee > max_fee {
         return Err(ContractError::FeeExceedsMax);
     }
-    storage::record_sponsor_claim(env, sponsor, now, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW)?;
+    storage::record_sponsor_claim(
+        env,
+        sponsor,
+        now,
+        SPONSOR_CLAIM_WINDOW_LEDGERS,
+        SPONSOR_MAX_CLAIMS_PER_WINDOW,
+    )?;
     let fee_paid = claim(env, sponsor, owner, folder_name)?;
     events::claim_sponsored(env, sponsor, owner, folder_name, fee_paid);
     Ok(())
@@ -681,7 +687,9 @@ mod tests {
 
         fn set_expiry(&self, name: &String, expiry: u64) {
             let env = self.env;
-            env.as_contract(&self.contract, || storage::set_folder_expiry(env, name, expiry));
+            env.as_contract(&self.contract, || {
+                storage::set_folder_expiry(env, name, expiry)
+            });
         }
     }
 
@@ -777,10 +785,10 @@ mod tests {
 
         // (state, expiry, expected result for target name)
         let cases: [(u64, bool); 4] = [
-            (now + PERIOD, false),         // Active
-            (now - 1, false),              // Grace
-            (now - GRACE - 1, true),       // Released
-            (now - GRACE - 1, true),       // Released again, fresh owner
+            (now + PERIOD, false),   // Active
+            (now - 1, false),        // Grace
+            (now - GRACE - 1, true), // Released
+            (now - GRACE - 1, true), // Released again, fresh owner
         ];
         for (i, (expiry, should_succeed)) in cases.iter().enumerate() {
             let previous = Address::generate(&env);
@@ -839,11 +847,1156 @@ mod tests {
         h.mint(&owner, 1_000);
         let n = name(&env, "alice");
         assert_eq!(h.claim(&owner, &n), Ok(100));
-        let new_expiry = env.as_contract(&h.contract, || {
-            renew_folder(&env, &owner, 2)
-        });
+        let new_expiry = env.as_contract(&h.contract, || renew_folder(&env, &owner, 2));
         assert!(new_expiry.is_ok());
         assert_eq!(h.balance(&owner), 700);
         assert_eq!(h.balance(&h.treasury), 300);
+    }
+}
+
+#[cfg(test)]
+mod mutation_tests {
+    use super::*;
+    use crate::constants::{
+        MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
+    };
+    use crate::types::{ClaimFee, FolderLease, LeaseConfig, Revocation};
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::token::{StellarAssetClient, TokenClient};
+    use soroban_sdk::xdr::ToXdr;
+    use soroban_sdk::{vec, Bytes, String, Symbol, Vec};
+
+    const PERIOD: u64 = 1_000;
+    const GRACE: u64 = 100;
+
+    struct Harness<'a> {
+        env: &'a Env,
+        contract: Address,
+        token: Address,
+        treasury: Address,
+        admin: Address,
+    }
+
+    fn setup_with(env: &Env, with_leases: bool) -> Harness<'_> {
+        env.mock_all_auths();
+        let contract = env.register(crate::FolderContract, ());
+        let admin = Address::generate(env);
+        let treasury = Address::generate(env);
+        let token = env
+            .register_stellar_asset_contract_v2(admin.clone())
+            .address();
+        env.as_contract(&contract, || {
+            storage::save_admins(env, &vec![env, admin.clone()]);
+            if with_leases {
+                storage::set_lease_config(
+                    env,
+                    &LeaseConfig {
+                        period_secs: PERIOD,
+                        grace_secs: GRACE,
+                    },
+                );
+            }
+        });
+        Harness {
+            env,
+            contract,
+            token,
+            treasury,
+            admin,
+        }
+    }
+
+    fn setup(env: &Env) -> Harness<'_> {
+        setup_with(env, true)
+    }
+
+    impl Harness<'_> {
+        fn set_lease_config(&self, period_secs: u64, grace_secs: u64) {
+            self.env.as_contract(&self.contract, || {
+                storage::set_lease_config(
+                    self.env,
+                    &LeaseConfig {
+                        period_secs,
+                        grace_secs,
+                    },
+                );
+            });
+        }
+
+        fn set_fee(&self, amount: i128) {
+            self.env.as_contract(&self.contract, || {
+                storage::set_claim_fee(
+                    self.env,
+                    &ClaimFee {
+                        token: self.token.clone(),
+                        treasury: self.treasury.clone(),
+                        amount,
+                    },
+                );
+            });
+        }
+
+        fn mint(&self, to: &Address, amount: i128) {
+            StellarAssetClient::new(self.env, &self.token).mint(to, &amount);
+        }
+
+        fn balance(&self, who: &Address) -> i128 {
+            TokenClient::new(self.env, &self.token).balance(who)
+        }
+
+        fn place(&self, name: &String, owner: &Address, expiry: Option<u64>, grace: Option<u64>) {
+            self.env.as_contract(&self.contract, || {
+                storage::set_folder_owner(self.env, name, owner);
+                if let Some(expiry) = expiry {
+                    storage::set_folder_expiry(self.env, name, expiry);
+                }
+                if let Some(grace) = grace {
+                    storage::set_folder_lease(
+                        self.env,
+                        name,
+                        &FolderLease {
+                            expiry: expiry.unwrap_or(0),
+                            grace_secs: grace,
+                        },
+                    );
+                }
+            });
+        }
+
+        fn set_expiry(&self, name: &String, expiry: u64) {
+            self.env.as_contract(&self.contract, || {
+                storage::set_folder_expiry(self.env, name, expiry);
+            });
+        }
+
+        fn set_lease(&self, name: &String, expiry: u64, grace: u64) {
+            self.env.as_contract(&self.contract, || {
+                storage::set_folder_expiry(self.env, name, expiry);
+                storage::set_folder_lease(
+                    self.env,
+                    name,
+                    &FolderLease {
+                        expiry,
+                        grace_secs: grace,
+                    },
+                );
+            });
+        }
+
+        fn revoke(&self, name: &String) {
+            self.env.as_contract(&self.contract, || {
+                storage::set_revocation(
+                    self.env,
+                    name,
+                    &Revocation {
+                        admin: self.admin.clone(),
+                        reason_code: 1,
+                        ledger: 0,
+                    },
+                );
+            });
+        }
+
+        fn block(&self, address: &Address) {
+            self.env.as_contract(&self.contract, || {
+                storage::block_address(self.env, address);
+            });
+        }
+
+        fn owner_of(&self, name: &String) -> Option<Address> {
+            self.env
+                .as_contract(&self.contract, || storage::get_folder_owner(self.env, name))
+        }
+
+        fn name_of(&self, owner: &Address) -> Option<String> {
+            self.env.as_contract(&self.contract, || {
+                storage::get_owner_folder(self.env, owner)
+            })
+        }
+
+        fn expiry_of(&self, name: &String) -> Option<u64> {
+            self.env.as_contract(&self.contract, || {
+                storage::get_folder_expiry(self.env, name)
+            })
+        }
+
+        fn lease_state(&self, name: &String) -> LeaseState {
+            self.env
+                .as_contract(&self.contract, || lease_state(self.env, name))
+        }
+
+        fn active_owner(&self, name: &String) -> Result<Address, ContractError> {
+            self.env
+                .as_contract(&self.contract, || active_owner(self.env, name))
+        }
+
+        fn resolve(&self, name: &String) -> ResolveResult {
+            self.env
+                .as_contract(&self.contract, || resolve_with_status(self.env, name))
+        }
+
+        fn claim(&self, owner: &Address, name: &String) -> Result<i128, ContractError> {
+            self.env.as_contract(&self.contract, || {
+                let plan = check_claim(self.env, owner, name)?;
+                Ok(apply_claim(self.env, owner, owner, name, plan))
+            })
+        }
+
+        fn sponsored(
+            &self,
+            sponsor: &Address,
+            owner: &Address,
+            name: &String,
+            max_fee: i128,
+            deadline: u32,
+        ) -> Result<(), ContractError> {
+            self.env.as_contract(&self.contract, || {
+                sponsored_claim(self.env, sponsor, owner, name, max_fee, deadline)
+            })
+        }
+
+        fn commit(&self, owner: &Address, commitment: &BytesN<32>) -> Result<(), ContractError> {
+            self.env
+                .as_contract(&self.contract, || commit_claim(self.env, owner, commitment))
+        }
+
+        fn reveal(
+            &self,
+            owner: &Address,
+            name: &String,
+            salt: &BytesN<32>,
+        ) -> Result<(), ContractError> {
+            self.env
+                .as_contract(&self.contract, || reveal_claim(self.env, owner, name, salt))
+        }
+
+        fn renew(&self, owner: &Address, periods: u32) -> Result<u64, ContractError> {
+            self.env
+                .as_contract(&self.contract, || renew_folder(self.env, owner, periods))
+        }
+
+        fn revoke_folder(
+            &self,
+            caller: &Address,
+            name: &String,
+            reason: u32,
+        ) -> Result<(), ContractError> {
+            self.env.as_contract(&self.contract, || {
+                revoke_folder(self.env, caller, name, reason)
+            })
+        }
+
+        fn revocation(&self, name: &String) -> Option<Revocation> {
+            self.env
+                .as_contract(&self.contract, || storage::get_revocation(self.env, name))
+        }
+    }
+
+    fn name(env: &Env, s: &str) -> String {
+        String::from_str(env, s)
+    }
+
+    fn hash(env: &Env, byte: u8) -> BytesN<32> {
+        BytesN::from_array(env, &[byte; 32])
+    }
+
+    // ── Lease state ────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_mutants_identity_map_lease_state_exact_boundaries() {
+        let env = Env::default();
+        let h = setup(&env);
+        let now = 10_000u64;
+        env.ledger().set_timestamp(now);
+        let n = name(&env, "alice.folder");
+
+        // No expiry is a permanent name.
+        assert_eq!(h.lease_state(&n), LeaseState::Active);
+
+        h.set_lease(&n, now + 1, GRACE);
+        assert_eq!(h.lease_state(&n), LeaseState::Active);
+
+        // Exactly at expiry the name is in grace, not active.
+        h.set_lease(&n, now, GRACE);
+        assert_eq!(h.lease_state(&n), LeaseState::Grace);
+
+        h.set_lease(&n, now - 99, GRACE);
+        assert_eq!(h.lease_state(&n), LeaseState::Grace);
+
+        // Exactly at expiry + grace the name is released.
+        h.set_lease(&n, now - GRACE, GRACE);
+        assert_eq!(h.lease_state(&n), LeaseState::Released);
+
+        h.set_lease(&n, now - GRACE - 1, GRACE);
+        assert_eq!(h.lease_state(&n), LeaseState::Released);
+    }
+
+    #[test]
+    fn test_mutants_identity_map_lease_state_uses_snapshotted_grace() {
+        let env = Env::default();
+        let h = setup(&env);
+        let now = 10_000u64;
+        env.ledger().set_timestamp(now);
+        let n = name(&env, "alice.folder");
+
+        // Stored grace (10s) wins over current config (100s).
+        h.set_lease(&n, now - 11, 10);
+        assert_eq!(h.lease_state(&n), LeaseState::Released);
+        h.set_lease(&n, now - 9, 10);
+        assert_eq!(h.lease_state(&n), LeaseState::Grace);
+
+        // Legacy FolderExpiry with no FolderLease falls back to config grace.
+        h.set_expiry(&n, now - 50);
+        assert_eq!(h.lease_state(&n), LeaseState::Grace);
+
+        // Saturating add: expiry + grace near u64::MAX must not overflow.
+        env.ledger().set_timestamp(u64::MAX - 1);
+        h.set_lease(&n, u64::MAX - 5, 100);
+        assert_eq!(h.lease_state(&n), LeaseState::Grace);
+    }
+
+    #[test]
+    fn test_mutants_identity_map_lease_state_without_config_has_no_grace() {
+        let env = Env::default();
+        let h = setup_with(&env, false);
+        env.ledger().set_timestamp(1_000);
+        let n = name(&env, "alice.folder");
+
+        h.set_expiry(&n, 1_001);
+        assert_eq!(h.lease_state(&n), LeaseState::Active);
+        h.set_expiry(&n, 1_000);
+        assert_eq!(h.lease_state(&n), LeaseState::Released);
+        h.set_expiry(&n, 999);
+        assert_eq!(h.lease_state(&n), LeaseState::Released);
+    }
+
+    // ── Resolvers ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_mutants_identity_map_active_owner_and_resolve_statuses() {
+        let env = Env::default();
+        let h = setup(&env);
+        let now = 10_000u64;
+        env.ledger().set_timestamp(now);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+
+        // Unknown name.
+        assert_eq!(h.active_owner(&n), Err(ContractError::FolderNotFound));
+        let resolved = h.resolve(&n);
+        assert_eq!(resolved.status, ResolveStatus::Unknown);
+        assert_eq!(resolved.owner, None);
+        assert_eq!(resolved.expiry, None);
+
+        // Permanent / active.
+        h.place(&n, &owner, None, None);
+        assert_eq!(h.active_owner(&n), Ok(owner.clone()));
+        let resolved = h.resolve(&n);
+        assert_eq!(resolved.status, ResolveStatus::Active);
+        assert_eq!(resolved.owner, Some(owner.clone()));
+        assert_eq!(resolved.expiry, None);
+
+        // Active leased.
+        let expiry = now + 10;
+        h.set_lease(&n, expiry, GRACE);
+        assert_eq!(h.active_owner(&n), Ok(owner.clone()));
+        let resolved = h.resolve(&n);
+        assert_eq!(resolved.status, ResolveStatus::Active);
+        assert_eq!(resolved.owner, Some(owner.clone()));
+        assert_eq!(resolved.expiry, Some(expiry));
+
+        // Grace.
+        h.set_lease(&n, now, GRACE);
+        assert_eq!(h.active_owner(&n), Err(ContractError::FolderExpired));
+        let resolved = h.resolve(&n);
+        assert_eq!(resolved.status, ResolveStatus::Grace);
+        assert_eq!(resolved.owner, None);
+        assert_eq!(resolved.expiry, Some(now));
+
+        // Released.
+        h.set_lease(&n, now - GRACE, GRACE);
+        assert_eq!(h.active_owner(&n), Err(ContractError::FolderNotFound));
+        let resolved = h.resolve(&n);
+        assert_eq!(resolved.status, ResolveStatus::Released);
+        assert_eq!(resolved.owner, None);
+        assert_eq!(resolved.expiry, Some(now - GRACE));
+
+        // Revoked takes precedence over an otherwise active owner/expiry.
+        h.set_lease(&n, expiry, GRACE);
+        h.revoke(&n);
+        assert_eq!(h.active_owner(&n), Err(ContractError::FolderRevoked));
+        let resolved = h.resolve(&n);
+        assert_eq!(resolved.status, ResolveStatus::Revoked);
+        assert_eq!(resolved.owner, None);
+        assert_eq!(resolved.expiry, None);
+    }
+
+    // ── Sponsored claim ────────────────────────────────────────────────────
+
+    #[test]
+    fn test_mutants_identity_map_sponsored_claim_deadline_boundary() {
+        let env = Env::default();
+        let h = setup(&env);
+        let sponsor = Address::generate(&env);
+        let owner = Address::generate(&env);
+        let expired_owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        let other = name(&env, "bob.folder");
+
+        env.ledger().set_sequence_number(100);
+        // Exactly at the deadline is still allowed.
+        assert_eq!(h.sponsored(&sponsor, &owner, &n, 0, 100), Ok(()));
+        assert_eq!(h.owner_of(&n), Some(owner.clone()));
+
+        // One ledger past the deadline is rejected and writes nothing.
+        env.ledger().set_sequence_number(101);
+        assert_eq!(
+            h.sponsored(&sponsor, &expired_owner, &other, 0, 100),
+            Err(ContractError::SponsorshipExpired)
+        );
+        assert_eq!(h.owner_of(&other), None);
+    }
+
+    #[test]
+    fn test_mutants_identity_map_sponsored_claim_fee_cap_boundary() {
+        let env = Env::default();
+        let h = setup(&env);
+        h.set_fee(100);
+        env.ledger().set_sequence_number(10);
+        let n = name(&env, "alice.folder");
+        let other = name(&env, "bob.folder");
+
+        let sponsor = Address::generate(&env);
+        let owner = Address::generate(&env);
+        h.mint(&sponsor, 100);
+        assert_eq!(
+            h.sponsored(&sponsor, &owner, &n, 99, 10),
+            Err(ContractError::FeeExceedsMax)
+        );
+        assert_eq!(h.owner_of(&n), None);
+
+        // max_fee == fee is accepted and charged exactly once.
+        let sponsor2 = Address::generate(&env);
+        let owner2 = Address::generate(&env);
+        h.mint(&sponsor2, 100);
+        assert_eq!(h.sponsored(&sponsor2, &owner2, &other, 100, 10), Ok(()));
+        assert_eq!(h.balance(&sponsor2), 0);
+        assert_eq!(h.balance(&h.treasury), 100);
+    }
+
+    #[test]
+    fn test_mutants_identity_map_sponsored_claim_blocks_both_parties() {
+        let env = Env::default();
+        let h = setup(&env);
+        env.ledger().set_sequence_number(10);
+        let sponsor = Address::generate(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        let other = name(&env, "bob.folder");
+
+        h.block(&owner);
+        assert_eq!(
+            h.sponsored(&sponsor, &owner, &n, 0, 10),
+            Err(ContractError::AddressBlocked)
+        );
+
+        let owner2 = Address::generate(&env);
+        h.block(&sponsor);
+        assert_eq!(
+            h.sponsored(&sponsor, &owner2, &other, 0, 10),
+            Err(ContractError::AddressBlocked)
+        );
+        assert_eq!(h.owner_of(&n), None);
+        assert_eq!(h.owner_of(&other), None);
+    }
+
+    // ── Commit / reveal ────────────────────────────────────────────────────
+
+    #[test]
+    fn test_mutants_identity_map_claim_commitment_binds_all_fields() {
+        let env = Env::default();
+        let owner = Address::generate(&env);
+        let other_owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        let other_name = name(&env, "bob.folder");
+        let salt = hash(&env, 1);
+        let other_salt = hash(&env, 2);
+
+        let c = claim_commitment(&env, &owner, &n, &salt);
+        assert_eq!(c, claim_commitment(&env, &owner, &n, &salt));
+        assert_ne!(c, claim_commitment(&env, &other_owner, &n, &salt));
+        assert_ne!(c, claim_commitment(&env, &owner, &other_name, &salt));
+        assert_ne!(c, claim_commitment(&env, &owner, &n, &other_salt));
+
+        let mut preimage = Bytes::new(&env);
+        preimage.append(&n.to_bytes());
+        preimage.append(&Bytes::from(salt.clone()));
+        preimage.append(&owner.clone().to_xdr(&env));
+        let expected: BytesN<32> = env.crypto().sha256(&preimage).into();
+        assert_eq!(c, expected);
+    }
+
+    #[test]
+    fn test_mutants_identity_map_reveal_checks_commit_delay_window_and_match() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        let salt = hash(&env, 9);
+
+        // No commitment yet.
+        assert_eq!(
+            h.reveal(&owner, &n, &salt),
+            Err(ContractError::CommitmentNotFound)
+        );
+
+        // Commit at ledger 100.
+        env.ledger().set_sequence_number(100);
+        let commitment = claim_commitment(&env, &owner, &n, &salt);
+        assert_eq!(h.commit(&owner, &commitment), Ok(()));
+
+        // One ledger before the minimum delay is too early.
+        env.ledger().set_sequence_number(100 + MIN_REVEAL_DELAY - 1);
+        assert_eq!(
+            h.reveal(&owner, &n, &salt),
+            Err(ContractError::RevealTooEarly)
+        );
+
+        // Exactly at the minimum delay is allowed; wrong salt mismatches.
+        env.ledger().set_sequence_number(100 + MIN_REVEAL_DELAY);
+        assert_eq!(
+            h.reveal(&owner, &n, &hash(&env, 2)),
+            Err(ContractError::CommitmentMismatch)
+        );
+        // A different owner cannot use the commitment either.
+        assert_eq!(
+            h.reveal(&Address::generate(&env), &n, &salt),
+            Err(ContractError::CommitmentNotFound)
+        );
+
+        // Correct reveal succeeds and consumes the commitment.
+        assert_eq!(h.reveal(&owner, &n, &salt), Ok(()));
+        assert_eq!(h.owner_of(&n), Some(owner.clone()));
+        assert_eq!(
+            h.reveal(&owner, &name(&env, "bob.folder"), &salt),
+            Err(ContractError::CommitmentNotFound)
+        );
+    }
+
+    #[test]
+    fn test_mutants_identity_map_reveal_window_latest_edge() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        let salt = hash(&env, 3);
+        env.ledger().set_sequence_number(200);
+        let commitment = claim_commitment(&env, &owner, &n, &salt);
+        h.commit(&owner, &commitment).unwrap();
+
+        // Exactly at committed + REVEAL_WINDOW is still accepted.
+        env.ledger().set_sequence_number(200 + REVEAL_WINDOW);
+        assert_eq!(h.reveal(&owner, &n, &salt), Ok(()));
+
+        // One ledger later the window is closed.
+        let late_owner = Address::generate(&env);
+        let late_name = name(&env, "bob.folder");
+        env.ledger().set_sequence_number(300);
+        let late = claim_commitment(&env, &late_owner, &late_name, &salt);
+        h.commit(&late_owner, &late).unwrap();
+        env.ledger().set_sequence_number(300 + REVEAL_WINDOW + 1);
+        assert_eq!(
+            h.reveal(&late_owner, &late_name, &salt),
+            Err(ContractError::CommitmentNotFound)
+        );
+    }
+
+    #[test]
+    fn test_mutants_identity_map_commit_rejects_blocked_and_replaces_previous() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let first = hash(&env, 1);
+        let second = hash(&env, 2);
+        env.ledger().set_sequence_number(10);
+        h.commit(&owner, &first).unwrap();
+        env.ledger().set_sequence_number(20);
+        h.commit(&owner, &second).unwrap();
+        let stored = env.as_contract(&h.contract, || storage::get_claim_commit(&env, &owner));
+        assert_eq!(
+            stored,
+            Some(ClaimCommitment {
+                commitment: second,
+                ledger: 20,
+            })
+        );
+
+        let blocked = Address::generate(&env);
+        h.block(&blocked);
+        assert_eq!(
+            h.commit(&blocked, &first),
+            Err(ContractError::AddressBlocked)
+        );
+    }
+
+    // ── Claim rules ────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_mutants_identity_map_check_claim_rejections() {
+        let env = Env::default();
+        let h = setup(&env);
+        env.ledger().set_timestamp(10_000);
+        let owner = Address::generate(&env);
+
+        assert!(h.claim(&owner, &name(&env, "Bad_Name.folder")).is_err());
+
+        let revoked_name = name(&env, "revoked.folder");
+        h.revoke(&revoked_name);
+        assert_eq!(
+            h.claim(&owner, &revoked_name),
+            Err(ContractError::FolderRevoked)
+        );
+
+        // Owner's current lease is active or in grace: cannot claim another.
+        let old = name(&env, "oldname.folder");
+        let new = name(&env, "newname.folder");
+        h.place(&old, &owner, Some(10_001), Some(GRACE));
+        assert_eq!(
+            h.claim(&owner, &new),
+            Err(ContractError::FolderAlreadyClaimed)
+        );
+        h.set_lease(&old, 10_000, GRACE);
+        assert_eq!(
+            h.claim(&owner, &new),
+            Err(ContractError::FolderAlreadyClaimed)
+        );
+
+        // Release the owner's old name so the target checks are reached.
+        h.set_lease(&old, 10_000 - GRACE, GRACE);
+
+        // Target held by someone else: active and grace are taken; released
+        // is claimable.
+        let other = Address::generate(&env);
+        let target = name(&env, "target.folder");
+        h.place(&target, &other, Some(10_001), Some(GRACE));
+        assert_eq!(
+            h.claim(&owner, &target),
+            Err(ContractError::FolderNameTaken)
+        );
+        h.set_lease(&target, 10_000, GRACE);
+        assert_eq!(
+            h.claim(&owner, &target),
+            Err(ContractError::FolderNameTaken)
+        );
+        h.set_lease(&target, 10_000 - GRACE, GRACE);
+        assert_eq!(h.claim(&owner, &target), Ok(0));
+        assert_eq!(h.owner_of(&old), None);
+        assert_eq!(h.name_of(&owner), Some(target.clone()));
+        assert_eq!(h.owner_of(&target), Some(owner.clone()));
+        assert_eq!(h.name_of(&other), None);
+    }
+
+    #[test]
+    fn test_mutants_identity_map_check_claim_expiry_overflow_and_snapshot() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        env.ledger().set_timestamp(1_000);
+        h.set_lease_config(u64::MAX, GRACE);
+        assert_eq!(h.claim(&owner, &n), Err(ContractError::InvalidRenewal));
+
+        // With the normal config the expiry and grace snapshot are written.
+        let env2 = Env::default();
+        let h2 = setup(&env2);
+        env2.ledger().set_timestamp(5_000);
+        let n2 = name(&env2, "alice.folder");
+        assert_eq!(h2.claim(&owner, &n2), Ok(0));
+        assert_eq!(h2.expiry_of(&n2), Some(5_000 + PERIOD));
+        let lease = env2.as_contract(&h2.contract, || storage::get_folder_lease(&env2, &n2));
+        assert_eq!(
+            lease,
+            Some(FolderLease {
+                expiry: 5_000 + PERIOD,
+                grace_secs: GRACE,
+            })
+        );
+        // A later config change does not alter the stored grace snapshot.
+        h2.set_lease_config(PERIOD, 5);
+        env2.ledger().set_timestamp(5_000 + PERIOD + GRACE - 1);
+        assert_eq!(h2.lease_state(&n2), LeaseState::Grace);
+    }
+
+    #[test]
+    fn test_mutants_identity_map_claim_without_lease_config_is_permanent() {
+        let env = Env::default();
+        let h = setup_with(&env, false);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        assert_eq!(h.claim(&owner, &n), Ok(0));
+        assert_eq!(h.owner_of(&n), Some(owner));
+        assert_eq!(h.expiry_of(&n), None);
+    }
+
+    // ── Renewal ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_mutants_identity_map_renew_validation_and_blocklist() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        env.ledger().set_timestamp(10_000);
+
+        // Missing folder.
+        assert_eq!(h.renew(&owner, 1), Err(ContractError::FolderNotFound));
+
+        // Periods == 0 is invalid.
+        h.place(&n, &owner, Some(10_001), Some(GRACE));
+        assert_eq!(h.renew(&owner, 0), Err(ContractError::InvalidRenewal));
+
+        // Blocked owner.
+        h.block(&owner);
+        assert_eq!(h.renew(&owner, 1), Err(ContractError::AddressBlocked));
+
+        // Permanent names have no expiry and cannot be renewed.
+        let owner2 = Address::generate(&env);
+        let permanent = name(&env, "perm.folder");
+        h.place(&permanent, &owner2, None, None);
+        assert_eq!(h.renew(&owner2, 1), Err(ContractError::InvalidRenewal));
+    }
+
+    #[test]
+    fn test_mutants_identity_map_renew_rejects_released_allows_grace() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        let now = 10_000u64;
+        env.ledger().set_timestamp(now);
+
+        // Released: past expiry + grace.
+        h.place(&n, &owner, Some(now - GRACE), Some(GRACE));
+        assert_eq!(h.renew(&owner, 1), Err(ContractError::FolderNotFound));
+
+        // Grace: exactly at expiry is renewable.
+        h.set_lease(&n, now, GRACE);
+        assert_eq!(h.renew(&owner, 1), Ok(now + PERIOD));
+
+        // Active names renew from the current expiry.
+        env.ledger().set_timestamp(now);
+        h.set_lease(&n, now + 50, GRACE);
+        assert_eq!(h.renew(&owner, 2), Ok(now + 50 + 2 * PERIOD));
+    }
+
+    #[test]
+    fn test_mutants_identity_map_renew_horizon_and_overflow_boundaries() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        let now = 1_000u64;
+        env.ledger().set_timestamp(now);
+
+        // Exactly at MAX_LEASE_HORIZON_SECS is allowed.
+        h.set_lease_config(MAX_LEASE_HORIZON_SECS, GRACE);
+        h.place(&n, &owner, Some(now), Some(GRACE));
+        assert_eq!(h.renew(&owner, 1), Ok(now + MAX_LEASE_HORIZON_SECS));
+
+        // One second further is rejected.
+        h.set_lease_config(MAX_LEASE_HORIZON_SECS + 1, GRACE);
+        h.place(&n, &owner, Some(now), Some(GRACE));
+        assert_eq!(h.renew(&owner, 1), Err(ContractError::InvalidRenewal));
+
+        // period * periods overflow is rejected.
+        let env2 = Env::default();
+        let h2 = setup(&env2);
+        let owner2 = Address::generate(&env2);
+        let n2 = name(&env2, "alice.folder");
+        env2.ledger().set_timestamp(now);
+        h2.set_lease_config(u64::MAX, GRACE);
+        h2.place(&n2, &owner2, Some(now + 10), Some(GRACE));
+        assert_eq!(h2.renew(&owner2, 2), Err(ContractError::InvalidRenewal));
+
+        // expiry + extra overflow is rejected.
+        let env3 = Env::default();
+        let h3 = setup(&env3);
+        let owner3 = Address::generate(&env3);
+        let n3 = name(&env3, "alice.folder");
+        env3.ledger().set_timestamp(0);
+        h3.set_lease_config(10, GRACE);
+        h3.place(&n3, &owner3, Some(u64::MAX - 5), Some(GRACE));
+        assert_eq!(h3.renew(&owner3, 1), Err(ContractError::InvalidRenewal));
+
+        // An expired-but-in-grace name whose new expiry is still in the past
+        // uses saturating subtraction for the horizon check.
+        let env4 = Env::default();
+        let h4 = setup(&env4);
+        let owner4 = Address::generate(&env4);
+        let n4 = name(&env4, "alice.folder");
+        env4.ledger().set_timestamp(10_000);
+        h4.set_lease_config(10, 1_000);
+        h4.place(&n4, &owner4, Some(9_950), Some(1_000));
+        assert_eq!(h4.renew(&owner4, 1), Ok(9_960));
+    }
+
+    #[test]
+    fn test_mutants_identity_map_renew_charges_fee_per_period_and_snapshots() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        let now = 10_000u64;
+        env.ledger().set_timestamp(now);
+        h.set_fee(100);
+        h.mint(&owner, 1_000);
+        h.place(&n, &owner, Some(now + 10), Some(GRACE));
+
+        let new_expiry = h.renew(&owner, 3).unwrap();
+        assert_eq!(new_expiry, now + 10 + 3 * PERIOD);
+        assert_eq!(h.balance(&owner), 700);
+        assert_eq!(h.balance(&h.treasury), 300);
+        assert_eq!(h.expiry_of(&n), Some(new_expiry));
+        let lease = env.as_contract(&h.contract, || storage::get_folder_lease(&env, &n));
+        assert_eq!(
+            lease,
+            Some(FolderLease {
+                expiry: new_expiry,
+                grace_secs: GRACE,
+            })
+        );
+    }
+
+    #[test]
+    fn test_mutants_identity_map_renew_requires_lease_config() {
+        let env = Env::default();
+        let h = setup_with(&env, false);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        env.ledger().set_timestamp(1_000);
+        h.place(&n, &owner, Some(2_000), None);
+        assert_eq!(h.renew(&owner, 1), Err(ContractError::LeasesDisabled));
+    }
+
+    // ── Revocation ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_mutants_identity_map_revoke_reason_and_access_boundaries() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        let stranger = Address::generate(&env);
+
+        assert_eq!(
+            h.revoke_folder(&stranger, &n, 1),
+            Err(ContractError::Unauthorized)
+        );
+        // Reason validation precedes the existence lookup.
+        assert_eq!(
+            h.revoke_folder(&h.admin, &n, 0),
+            Err(ContractError::InvalidReasonCode)
+        );
+        assert_eq!(
+            h.revoke_folder(&h.admin, &n, MAX_REVOKE_REASON + 1),
+            Err(ContractError::InvalidReasonCode)
+        );
+        assert_eq!(
+            h.revoke_folder(&h.admin, &n, 1),
+            Err(ContractError::FolderNotFound)
+        );
+    }
+
+    #[test]
+    fn test_mutants_identity_map_revoke_clears_mappings_and_reserves_name() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        env.ledger().set_timestamp(5_000);
+        h.place(&n, &owner, Some(6_000), Some(GRACE));
+
+        assert_eq!(h.revoke_folder(&h.admin, &n, 1), Ok(()));
+        assert_eq!(h.owner_of(&n), None);
+        assert_eq!(h.name_of(&owner), None);
+        let revocation = h.revocation(&n).unwrap();
+        assert_eq!(revocation.admin, h.admin);
+        assert_eq!(revocation.reason_code, 1);
+        assert_eq!(revocation.ledger, 5_000);
+
+        // Revoked name can never be claimed, even by the admin.
+        let claimant = Address::generate(&env);
+        assert_eq!(h.claim(&claimant, &n), Err(ContractError::FolderRevoked));
+        assert_eq!(h.claim(&h.admin, &n), Err(ContractError::FolderRevoked));
+
+        // The former owner is free to claim a different name.
+        let new_name = name(&env, "bob.folder");
+        assert_eq!(h.claim(&owner, &new_name), Ok(0));
+        assert_eq!(h.owner_of(&new_name), Some(owner));
+
+        // MAX_REVOKE_REASON is accepted for another folder.
+        let other = Address::generate(&env);
+        let other_name = name(&env, "carol.folder");
+        h.place(&other_name, &other, None, None);
+        assert_eq!(
+            h.revoke_folder(&h.admin, &other_name, MAX_REVOKE_REASON),
+            Ok(())
+        );
+        assert_eq!(
+            h.revocation(&other_name).unwrap().reason_code,
+            MAX_REVOKE_REASON
+        );
+    }
+
+    // ── Payment address ────────────────────────────────────────────────────
+
+    #[test]
+    fn test_mutants_identity_map_payment_address_flow_and_resolution() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let payment = Address::generate(&env);
+        let blocked = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+
+        assert_eq!(
+            env.as_contract(&h.contract, || set_payment_address(&env, &owner, &payment)),
+            Err(ContractError::FolderNotFound)
+        );
+
+        h.place(&n, &owner, None, None);
+        h.block(&blocked);
+        assert_eq!(
+            env.as_contract(&h.contract, || set_payment_address(&env, &owner, &blocked)),
+            Err(ContractError::AddressBlocked)
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || set_payment_address(&env, &owner, &payment)),
+            Ok(())
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || get_payment_address(&env, &n)),
+            Some(payment.clone())
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || resolve_payment(&env, &n)),
+            Ok(payment.clone())
+        );
+
+        assert_eq!(
+            env.as_contract(&h.contract, || clear_payment_address(&env, &owner)),
+            Ok(())
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || get_payment_address(&env, &n)),
+            None
+        );
+        // Falls back to the owner when unset.
+        assert_eq!(
+            env.as_contract(&h.contract, || resolve_payment(&env, &n)),
+            Ok(owner.clone())
+        );
+
+        // Unknown names do not resolve.
+        assert_eq!(
+            env.as_contract(&h.contract, || {
+                resolve_payment(&env, &name(&env, "unknown.folder"))
+            }),
+            Err(ContractError::FolderNotFound)
+        );
+    }
+
+    // ── Records ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_mutants_identity_map_set_record_validation_and_limit() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        h.place(&n, &owner, None, None);
+        let key = Symbol::new(&env, "bio");
+        let value = String::from_str(&env, "hello");
+
+        // Missing folder.
+        let no_folder_owner = Address::generate(&env);
+        let missing = env.as_contract(&h.contract, || {
+            set_record(&env, &no_folder_owner, &key, &value)
+        });
+        assert_eq!(missing, Err(ContractError::FolderNotFound));
+
+        // Invalid key and value.
+        let bad_key = env.as_contract(&h.contract, || {
+            set_record(&env, &owner, &Symbol::new(&env, "BAD"), &value)
+        });
+        assert_eq!(bad_key, Err(ContractError::InvalidRecordKey));
+        let bad_value = env.as_contract(&h.contract, || {
+            set_record(&env, &owner, &key, &String::from_str(&env, ""))
+        });
+        assert_eq!(bad_value, Err(ContractError::InvalidRecordValue));
+
+        // MAX_RECORDS - 1 existing keys: adding one reaches the limit.
+        let mut keys = Vec::new(&env);
+        let filler = Symbol::new(&env, "k");
+        for _ in 0..(MAX_RECORDS - 1) {
+            keys.push_back(filler.clone());
+        }
+        env.as_contract(&h.contract, || {
+            storage::set_record_keys(&env, &n, &keys);
+        });
+        let new_key = Symbol::new(&env, "new");
+        assert_eq!(
+            env.as_contract(&h.contract, || set_record(&env, &owner, &new_key, &value)),
+            Ok(())
+        );
+
+        // At the limit, adding a new key is rejected.
+        let mut full = Vec::new(&env);
+        for _ in 0..MAX_RECORDS {
+            full.push_back(filler.clone());
+        }
+        env.as_contract(&h.contract, || {
+            storage::set_record_keys(&env, &n, &full);
+        });
+        let other_key = Symbol::new(&env, "other");
+        assert_eq!(
+            env.as_contract(&h.contract, || set_record(&env, &owner, &other_key, &value)),
+            Err(ContractError::RecordLimitReached)
+        );
+
+        // Updating an existing key at the limit is allowed and does not add
+        // another entry.
+        assert_eq!(
+            env.as_contract(&h.contract, || set_record(&env, &owner, &filler, &value)),
+            Ok(())
+        );
+        let stored_keys = env.as_contract(&h.contract, || storage::get_record_keys(&env, &n));
+        assert_eq!(stored_keys.len(), MAX_RECORDS);
+    }
+
+    #[test]
+    fn test_mutants_identity_map_record_getters_and_removal() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+        h.place(&n, &owner, None, None);
+        let k1 = Symbol::new(&env, "bio");
+        let k2 = Symbol::new(&env, "url");
+        let v1 = String::from_str(&env, "hello");
+        let v2 = String::from_str(&env, "https://example.com");
+
+        assert_eq!(
+            env.as_contract(&h.contract, || get_record(&env, &n, &k1)),
+            Err(ContractError::RecordNotFound)
+        );
+        env.as_contract(&h.contract, || {
+            set_record(&env, &owner, &k1, &v1).unwrap();
+            set_record(&env, &owner, &k2, &v2).unwrap();
+        });
+
+        assert_eq!(
+            env.as_contract(&h.contract, || get_record(&env, &n, &k1)),
+            Ok(v1.clone())
+        );
+        let keys = env
+            .as_contract(&h.contract, || get_record_keys(&env, &n))
+            .unwrap();
+        assert_eq!(keys, vec![&env, k1.clone(), k2.clone()]);
+        let records = env
+            .as_contract(&h.contract, || get_records(&env, &n))
+            .unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records.get(k1.clone()), Some(v1.clone()));
+        assert_eq!(records.get(k2.clone()), Some(v2.clone()));
+
+        assert_eq!(
+            env.as_contract(&h.contract, || remove_record(
+                &env,
+                &owner,
+                &Symbol::new(&env, "missing")
+            )),
+            Err(ContractError::RecordNotFound)
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || remove_record(&env, &owner, &k1)),
+            Ok(())
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || get_record(&env, &n, &k1)),
+            Err(ContractError::RecordNotFound)
+        );
+        let keys = env
+            .as_contract(&h.contract, || get_record_keys(&env, &n))
+            .unwrap();
+        assert_eq!(keys, vec![&env, k2]);
+
+        // Reads on unknown or expired names surface the resolver errors.
+        env.ledger().set_timestamp(10_000);
+        h.set_lease(&n, 10_000, GRACE);
+        assert_eq!(
+            env.as_contract(&h.contract, || get_record(
+                &env,
+                &n,
+                &Symbol::new(&env, "url")
+            )),
+            Err(ContractError::FolderExpired)
+        );
+        h.set_lease(&n, 10_000 - GRACE, GRACE);
+        assert_eq!(
+            env.as_contract(&h.contract, || get_record_keys(&env, &n)),
+            Err(ContractError::FolderNotFound)
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || get_records(&env, &n)),
+            Err(ContractError::FolderNotFound)
+        );
+    }
+
+    #[test]
+    fn test_mutants_identity_map_get_identity_and_folder_errors() {
+        let env = Env::default();
+        let h = setup(&env);
+        let owner = Address::generate(&env);
+        let n = name(&env, "alice.folder");
+
+        assert_eq!(
+            env.as_contract(&h.contract, || get_identity(&env, &owner)),
+            Err(ContractError::FolderNotFound)
+        );
+        h.place(&n, &owner, None, None);
+        assert_eq!(
+            env.as_contract(&h.contract, || get_identity(&env, &owner)),
+            Ok(n.clone())
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || get_folder(&env, &n)),
+            Ok(owner.clone())
+        );
+
+        env.ledger().set_timestamp(10_000);
+        h.set_lease(&n, 10_000, GRACE);
+        assert_eq!(
+            env.as_contract(&h.contract, || get_identity(&env, &owner)),
+            Err(ContractError::FolderExpired)
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || get_folder(&env, &n)),
+            Err(ContractError::FolderExpired)
+        );
+        h.set_lease(&n, 10_000 - GRACE, GRACE);
+        assert_eq!(
+            env.as_contract(&h.contract, || get_identity(&env, &owner)),
+            Err(ContractError::FolderNotFound)
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || get_folder(&env, &n)),
+            Err(ContractError::FolderNotFound)
+        );
+
+        // max_lease_horizon_secs / get_limits report the configured cap.
+        assert_eq!(max_lease_horizon_secs(), MAX_LEASE_HORIZON_SECS);
+        let limits = env.as_contract(&h.contract, || get_limits(&env));
+        assert_eq!(limits.max_lease_horizon_secs, MAX_LEASE_HORIZON_SECS);
     }
 }

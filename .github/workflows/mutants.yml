@@ -33,7 +33,16 @@ jobs:
         run: cargo install cargo-mutants --locked
 
       - name: Run mutation tests
+        id: mutants
+        # Keep going so the per-module gate below can report the surviving
+        # mutants (or a missing report) instead of hiding them behind a
+        # generic step failure.
+        continue-on-error: true
         run: cargo mutants --config mutants.toml --in-place=false
+
+      - name: Enforce per-module mutation-score gate
+        if: always()
+        run: python3 scripts/mutation_gate.py --report-dir mutants.out
 
       - name: Upload mutation report
         if: always()
