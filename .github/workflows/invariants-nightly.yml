@@ -1,0 +1,88 @@
+name: Stateful Invariants Nightly
+
+on:
+  schedule:
+    # Daily at 03:00 UTC.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: Number of stateful operations per run (must be >= 10000)
+        type: string
+        default: "10000"
+      cases:
+        description: Number of proptest cases
+        type: string
+        default: "1"
+      seed:
+        description: Fixed proptest RNG seed (decimal); empty derives one from the run number
+        type: string
+        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  invariants:
+    name: stateful economic invariants (N >= 10k steps)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: host-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          cache-targets: true
+          cache-all-crates: true
+
+      - name: Run long fixed-seed stateful invariant check
+        env:
+          INPUT_STEPS: ${{ inputs.steps || '' }}
+          INPUT_CASES: ${{ inputs.cases || '' }}
+          INPUT_SEED: ${{ inputs.seed || '' }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          STEPS="${INPUT_STEPS:-10000}"
+          CASES="${INPUT_CASES:-1}"
+          SEED="${INPUT_SEED:-$(( (RUN_NUMBER * 2654435761) % 4294967296 ))}"
+
+          if ! [[ "$STEPS" =~ ^[0-9]+$ ]] || (( STEPS < 10000 )); then
+            echo "::error::steps must be an integer >= 10000 (got '$STEPS')"
+            exit 1
+          fi
+          if ! [[ "$CASES" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::cases must be a positive integer (got '$CASES')"
+            exit 1
+          fi
+          if ! [[ "$SEED" =~ ^[0-9]+$ ]]; then
+            echo "::error::seed must be a non-negative decimal integer (got '$SEED')"
+            exit 1
+          fi
+
+          {
+            echo "### Stateful economic invariants"
+            echo "- steps: $STEPS"
+            echo "- cases: $CASES"
+            echo "- seed: $SEED"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Running stateful invariants: seed=$SEED steps=$STEPS cases=$CASES"
+          INVARIANTS_STEPS="$STEPS" \
+          INVARIANTS_CASES="$CASES" \
+          INVARIANTS_SEED="$SEED" \
+            cargo test -p indexer-contract --lib \
+              invariants::stateful_invariants_configurable --locked -- --ignored --nocapture

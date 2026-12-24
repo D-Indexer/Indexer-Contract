@@ -81,6 +81,11 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+      - name: Stateful economic invariants (fixed seed, short)
+        run: |
+          cargo test -p indexer-contract --lib \
+            invariants::stateful_invariants_short_fixed_seed --locked -- --nocapture
+
       - name: Replay crate tests
         run: cargo test -p replay --locked
 

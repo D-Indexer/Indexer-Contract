@@ -1,816 +1,1930 @@
-//! Stateful model-based tests: random operation sequences are applied to both
-//! the contract and an in-memory model, and the results plus the full state are
-//! compared after every step.
+//! Stateful model-based tests for the economic surface of the contract.
+//!
+//! A random sequence of economic operations is resolved against an in-memory
+//! model, then applied to both the model and a live Soroban `Env`. After every
+//! step the model result, emitted fee events, token balances, liabilities and
+//! public storage views are compared.
+//!
+//! Invariants checked after every step:
+//! * conservation of every token across all actors and the contract;
+//! * `contract_balance >= liabilities` for every token;
+//! * liabilities equal the sum of outstanding claimable royalty balances;
+//! * every accrued royalty unit is claimed at most once and every claimed unit
+//!   was accrued (`accrued_total == claimed_total + outstanding`);
+//! * the `fee_paid` field in `folder_cl` equals the fee actually charged.
+//!
+//! The model mirrors the current implementation of `royalties::charge_on_switch`
+//! (the designer share is accrued as a claimable balance and the treasury share
+//! is transferred directly to the configured treasury). The referral feature
+//! described in the issue is not present in the contract surface, so it is not
+//! part of the operation set.
 
 #![cfg(test)]
 extern crate std;
 
-use std::collections::BTreeMap;
-use std::format;
+use std::collections::{BTreeMap, BTreeSet};
 use std::string::String as StdString;
 use std::vec::Vec as StdVec;
 
 use proptest::prelude::*;
+use proptest::test_runner::{
+    Config as ProptestConfig, RngSeed, TestCaseError, TestCaseResult, TestRunner,
+};
+use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
+use soroban_sdk::token::{StellarAssetClient, TokenClient};
 use soroban_sdk::{Address, Env, String};
 
+use crate::constants::{MAX_LEASE_HORIZON_SECS, MAX_WITHDRAW_PER_CALL};
 use crate::errors::ContractError;
-use crate::types::PortfolioNFT;
-use crate::{FolderContract, FolderContractClient};
-use soroban_sdk::token::{StellarAssetClient, TokenClient};
+use crate::types::{ClaimFee, LeaseConfig, PortfolioNFT, PriceTiers, TemplatePrice};
+use crate::{pricing, storage, FolderContract, FolderContractClient};
 
-const USERS: u32 = 4;
-const ADMINS: u32 = 3;
-const TEMPLATES: u32 = 4;
-const FOLDERS: u32 = 5;
-const CIDS: u32 = 3;
+const TOKENS: usize = 2;
+const FEE_TOKEN: usize = 0;
+const ROYALTY_TOKEN: usize = 1;
+
+const USERS: u32 = 6;
+const ADMINS: u32 = 2;
 const DESIGNERS: u32 = 3;
-const TREASURY: u32 = 0;
-/// Price charged per mint/switch, in the smallest token unit.
-const TEMPLATE_PRICE: i128 = 1_000;
-/// Royalty share of the price, in basis points.
-const ROYALTY_BPS: u32 = 2_500;
-/// Treasury share of the price, in basis points.
-const TREASURY_BPS: u32 = 1_000;
-/// Initial token balance minted to every user.
-const USER_FUNDS: i128 = 1_000_000;
-/// Upper bound on a single withdraw attempt in the model.
-const MAX_WITHDRAW_ATTEMPT: i128 = 50_000;
-/// Renewal horizon used by the model, in seconds.
-const RENEWAL_HORIZON: u64 = 86_400;
+const SPONSORS: u32 = 8;
+const TEMPLATES: u32 = 4;
+const FOLDERS: u32 = 8;
+const CIDS: u32 = 2;
+
+const INITIAL_TIMESTAMP: u64 = 1_700_000_000;
+const INITIAL_LEDGER: u32 = 100_000;
+const LEASE_PERIOD_SECS: u64 = 30 * 86_400;
+const LEASE_GRACE_SECS: u64 = 14 * 86_400;
+const INITIAL_CLAIM_FEE: i128 = 1_000;
+const INITIAL_FUNDS: i128 = 1_000_000_000_000;
+const SPONSOR_DEADLINE_LEDGERS: u32 = 1_000;
+
+const DEFAULT_SEED: u64 = 0x5eed_0377;
+const SHORT_STEPS: usize = 64;
+const SHORT_CASES: u32 = 8;
+const DEFAULT_MAX_SHRINK_ITERS: u32 = 4_096;
+
+/// (designer index, designer share in bps, price in royalty-token units)
+const TEMPLATE_CONFIG: [(usize, u32, i128); TEMPLATES as usize] = [
+    (0, 2_500, 1_000),
+    (1, 3_333, 1_333),
+    (2, 7_500, 2_001),
+    (0, 10_000, 2_500),
+];
+
+const CLAIM_FEE_OPTIONS: [i128; 5] = [0, 500, 1_000, 1_500, 3_333];
+
+const TIER_TABLES: [&[(u32, i128)]; 4] = [
+    &[],
+    &[(4, 250), (8, 900)],
+    &[(3, 0), (6, 400), (10, 1_500)],
+    &[(5, 777), (7, 2_001), (9, 2_500)],
+];
+
+const TIME_JUMPS: [u64; 6] = [0, 60, 3_600, 86_400, 30 * 86_400, 45 * 86_400];
+const TIME_LEDGER_DELTAS: [u32; 6] = [0, 12, 720, 17_280, 518_400, 777_600];
+
+const FOLDER_LABELS: [&str; FOLDERS as usize] = [
+    "abc",
+    "abcd",
+    "abcde",
+    "abcdef",
+    "abcdefg",
+    "abcdefgh",
+    "abcdefghi",
+    "zz9",
+];
 
 const CID_POOL: [&str; CIDS as usize] = [
     "bafkreif3kqdiv2uf7kt6jb2tacbtm27jsyrzbl4cfzghd3y2zjydhsb6my",
     "bafkreic43yhrfghud56rzc4qpi3jskt2kezclitblplogb57dkiutmdlia",
-    "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG",
 ];
 
-const FOLDER_POOL: [&str; FOLDERS as usize] = [
-    "alice.folder",
-    "bob.folder",
-    "carol.folder",
-    "dave.folder",
-    "erin.folder",
-];
-
-fn cid(env: &Env, index: u32) -> String {
-    String::from_str(env, CID_POOL[index as usize % CID_POOL.len()])
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Actor {
+    User(u32),
+    Designer(u32),
+    Sponsor(u32),
+    Treasury,
+    WithdrawDest,
 }
 
-fn folder_name(env: &Env, index: u32) -> String {
-    String::from_str(env, FOLDER_POOL[index as usize % FOLDER_POOL.len()])
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RoyaltyActor {
+    Designer(u32),
+    Treasury,
 }
 
-fn metadata_uri(env: &Env, index: u32) -> String {
-    let cid = CID_POOL[index as usize % CID_POOL.len()];
-    String::from_str(env, &format!("ipfs://{cid}/template.json"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeaseStatus {
+    Active,
+    Grace,
+    Released,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TemplatePriceModel {
+    designer: u32,
+    token: usize,
+    amount: i128,
+    designer_bps: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PortfolioModel {
+    template_id: u32,
+    cid: usize,
+    minted_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Outcome {
+    fee_paid: Option<i128>,
+    renewed_expiry: Option<u64>,
+    royalties_claimed: Option<i128>,
+}
+
+impl Default for Outcome {
+    fn default() -> Self {
+        Outcome {
+            fee_paid: None,
+            renewed_expiry: None,
+            royalties_claimed: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WithdrawKind {
+    All,
+    Half,
+    Over,
+    Fixed(i128),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Claim {
+        user: u32,
+        folder: u32,
+    },
+    SponsoredClaim {
+        sponsor: u32,
+        user: u32,
+        folder: u32,
+    },
+    Mint {
+        user: u32,
+        template: u32,
+        cid: u32,
+    },
+    ClaimRoyalties {
+        actor: RoyaltyActor,
+        token: usize,
+    },
+    Renew {
+        user: u32,
+        periods: u32,
+    },
+    Withdraw {
+        admin: u32,
+        token: usize,
+        kind: WithdrawKind,
+    },
+    SetClaimFee {
+        admin: u32,
+        variant: usize,
+    },
+    SetTiers {
+        admin: u32,
+        variant: usize,
+    },
+    ToggleBlock {
+        admin: u32,
+        designer: u32,
+        blocked: bool,
+    },
+    AdvanceTime {
+        jump: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConcreteOp {
+    Claim {
+        user: u32,
+        folder: u32,
+    },
+    SponsoredClaim {
+        sponsor: u32,
+        owner: u32,
+        folder: u32,
+        max_fee: i128,
+        deadline_ledger: u32,
+    },
+    Mint {
+        user: u32,
+        template: u32,
+        cid: u32,
+    },
+    ClaimRoyalties {
+        actor: RoyaltyActor,
+        token: usize,
+    },
+    Renew {
+        user: u32,
+        periods: u32,
+    },
+    Withdraw {
+        admin: u32,
+        token: usize,
+        amount: i128,
+    },
+    SetClaimFee {
+        admin: u32,
+        amount: i128,
+    },
+    SetTiers {
+        admin: u32,
+        variant: usize,
+    },
+    ToggleBlock {
+        admin: u32,
+        designer: u32,
+        blocked: bool,
+    },
+    AdvanceTime {
+        seconds: u64,
+        ledgers: u32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StepError {
+    Contract(ContractError),
+    Host(StdString),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Violation {
+    Conservation {
+        token: usize,
+        expected: i128,
+        actual: i128,
+    },
+    LiabilitiesCovered {
+        token: usize,
+        contract_balance: i128,
+        liabilities: i128,
+    },
+    LiabilityAccounting {
+        token: usize,
+        liabilities: i128,
+        outstanding: i128,
+    },
+    ClaimOnce {
+        token: usize,
+        accrued_total: i128,
+        claimed_total: i128,
+        outstanding: i128,
+    },
+    FeeEventMismatch {
+        expected: i128,
+        actual: i128,
+    },
+    StateMismatch(StdString),
 }
 
 #[derive(Clone, Debug)]
-enum Op {
-    Claim { user: u32, folder: u32 },
-    Mint { user: u32, template: u32, cid: u32 },
-    Update { user: u32, cid: u32 },
-    SetTemplate { user: u32, template: u32 },
-    Register { admin: u32, template: u32, uri: u32 },
-    AddAdmin { admin: u32, new_admin: u32 },
-    RemoveAdmin { admin: u32, target: u32 },
-    /// Designer pulls their accrued royalties for the payment token.
-    ClaimRoyalties { designer: u32 },
-    /// Admin attempts to withdraw protocol revenue.
-    Withdraw { admin: u32, amount: i128 },
-    /// Advance the ledger clock by a bounded number of seconds.
-    AdvanceTime { seconds: u64 },
-    /// Renew a user's portfolio for the configured horizon.
-    Renew { user: u32 },
-}
-
-fn op_strategy() -> impl Strategy<Value = Op> {
-    prop_oneof![
-        (0..USERS, 0..FOLDERS).prop_map(|(user, folder)| Op::Claim { user, folder }),
-        (0..USERS, 0..TEMPLATES, 0..CIDS)
-            .prop_map(|(user, template, cid)| Op::Mint { user, template, cid }),
-        (0..USERS, 0..CIDS).prop_map(|(user, cid)| Op::Update { user, cid }),
-        (0..USERS, 0..TEMPLATES).prop_map(|(user, template)| Op::SetTemplate { user, template }),
-        (0..ADMINS, 0..TEMPLATES, 0..CIDS)
-            .prop_map(|(admin, template, uri)| Op::Register { admin, template, uri }),
-        (0..ADMINS, 0..ADMINS).prop_map(|(admin, new_admin)| Op::AddAdmin { admin, new_admin }),
-        (0..ADMINS, 0..ADMINS).prop_map(|(admin, target)| Op::RemoveAdmin { admin, target }),
-        (0..DESIGNERS).prop_map(|designer| Op::ClaimRoyalties { designer }),
-        (0..ADMINS, 0..MAX_WITHDRAW_ATTEMPT)
-            .prop_map(|(admin, amount)| Op::Withdraw { admin, amount }),
-        (0..RENEWAL_HORIZON).prop_map(|seconds| Op::AdvanceTime { seconds }),
-        (0..USERS).prop_map(|user| Op::Renew { user }),
-    ]
-}
-
-fn sequence_strategy() -> impl Strategy<Value = StdVec<Op>> {
-    prop::collection::vec(op_strategy(), 0..50)
-}
-
-/// In-memory mirror of the contract state.
-#[derive(Default)]
 struct Model {
-    admins: StdVec<u32>,
-    folder_owner: BTreeMap<u32, u32>,
+    total_minted: [i128; TOKENS],
+    balances: BTreeMap<(Actor, usize), i128>,
+    contract_balance: [i128; TOKENS],
+    liabilities: [i128; TOKENS],
+    accrued_total: [i128; TOKENS],
+    claimed_total: [i128; TOKENS],
+    designer_accrued: BTreeMap<(u32, usize), i128>,
+    template_prices: StdVec<TemplatePriceModel>,
+    claim_fee_amount: i128,
+    tiers: StdVec<(u32, i128)>,
+    blocked_designers: BTreeSet<u32>,
     owner_folder: BTreeMap<u32, u32>,
-    templates: BTreeMap<u32, (u32, u32)>,
-    template_list: StdVec<u32>,
+    folder_owner: BTreeMap<u32, u32>,
+    folder_expiry: BTreeMap<u32, u64>,
+    folder_grace: BTreeMap<u32, u64>,
+    portfolios: BTreeMap<u32, PortfolioModel>,
     user_template: BTreeMap<u32, u32>,
-    portfolios: BTreeMap<u32, (u32, u32)>,
-    /// Accrued, unclaimed royalty per designer.
-    royalty_balance: BTreeMap<u32, i128>,
-    /// Protocol revenue accrued to the treasury.
-    treasury_accrued: i128,
-    /// Protocol revenue already withdrawn.
-    treasury_withdrawn: i128,
-    /// Total paid by users into the contract.
-    total_paid: i128,
-    /// Ledger timestamp mirror.
-    now: u64,
-    /// Renewal expiry per user.
-    renewals: BTreeMap<u32, u64>,
+    template_usage: BTreeMap<u32, u32>,
+    now_secs: u64,
+    now_ledger: u32,
 }
 
 impl Model {
-    fn is_admin(&self, admin: u32) -> bool {
-        self.admins.contains(&admin)
+    fn bootstrap() -> Self {
+        let mut balances = BTreeMap::new();
+        for user in 0..USERS {
+            balances.insert((Actor::User(user), FEE_TOKEN), INITIAL_FUNDS);
+            balances.insert((Actor::User(user), ROYALTY_TOKEN), INITIAL_FUNDS);
+        }
+        for sponsor in 0..SPONSORS {
+            balances.insert((Actor::Sponsor(sponsor), FEE_TOKEN), INITIAL_FUNDS);
+        }
+        let mut total_minted = [0i128; TOKENS];
+        total_minted[FEE_TOKEN] = (USERS as i128 + SPONSORS as i128) * INITIAL_FUNDS;
+        total_minted[ROYALTY_TOKEN] = USERS as i128 * INITIAL_FUNDS;
+        let template_prices = TEMPLATE_CONFIG
+            .iter()
+            .map(|&(designer, designer_bps, amount)| TemplatePriceModel {
+                designer,
+                token: ROYALTY_TOKEN,
+                amount,
+                designer_bps,
+            })
+            .collect();
+
+        Model {
+            total_minted,
+            balances,
+            contract_balance: [0i128; TOKENS],
+            liabilities: [0i128; TOKENS],
+            accrued_total: [0i128; TOKENS],
+            claimed_total: [0i128; TOKENS],
+            designer_accrued: BTreeMap::new(),
+            template_prices,
+            claim_fee_amount: INITIAL_CLAIM_FEE,
+            tiers: StdVec::new(),
+            blocked_designers: BTreeSet::new(),
+            owner_folder: BTreeMap::new(),
+            folder_owner: BTreeMap::new(),
+            folder_expiry: BTreeMap::new(),
+            folder_grace: BTreeMap::new(),
+            portfolios: BTreeMap::new(),
+            user_template: BTreeMap::new(),
+            template_usage: BTreeMap::new(),
+            now_secs: INITIAL_TIMESTAMP,
+            now_ledger: INITIAL_LEDGER,
+        }
     }
 
-    /// Sum of all claimable balances (designer royalties + treasury revenue).
-    fn liabilities(&self) -> i128 {
-        self.royalty_balance.values().sum::<i128>() + self.treasury_accrued
+    fn balance(&self, actor: Actor, token: usize) -> i128 {
+        *self.balances.get(&(actor, token)).unwrap_or(&0)
     }
 
-    /// Protocol revenue that is not owed to any third party.
-    fn withdrawable(&self) -> i128 {
-        self.treasury_accrued - self.treasury_withdrawn
+    fn add_balance(&mut self, actor: Actor, token: usize, delta: i128) {
+        let entry = self.balances.entry((actor, token)).or_insert(0);
+        *entry += delta;
     }
 
-    /// Records a payment of `price` split between designer and treasury.
-    fn accrue(&mut self, designer: u32, price: i128) {
-        let royalty = price * ROYALTY_BPS as i128 / 10_000;
-        let treasury = price * TREASURY_BPS as i128 / 10_000;
-        *self.royalty_balance.entry(designer).or_insert(0) += royalty;
-        self.treasury_accrued += treasury;
-        self.total_paid += price;
+    fn move_to_contract(&mut self, from: Actor, token: usize, amount: i128) {
+        if amount <= 0 {
+            return;
+        }
+        self.add_balance(from, token, -amount);
+        self.contract_balance[token] += amount;
     }
 
-    fn apply(&mut self, op: &Op) -> Result<(), ContractError> {
-        match *op {
-            Op::Claim { user, folder } => {
-                if self.owner_folder.contains_key(&user) {
-                    return Err(ContractError::FolderAlreadyClaimed);
-                }
-                if self.folder_owner.contains_key(&folder) {
-                    return Err(ContractError::FolderNameTaken);
-                }
-                self.folder_owner.insert(folder, user);
-                self.owner_folder.insert(user, folder);
-                Ok(())
+    fn move_from_contract(&mut self, to: Actor, token: usize, amount: i128) {
+        if amount <= 0 {
+            return;
+        }
+        self.contract_balance[token] -= amount;
+        self.add_balance(to, token, amount);
+    }
+
+    fn quote_for_folder(&self, folder: u32) -> i128 {
+        if self.claim_fee_amount <= 0 {
+            return 0;
+        }
+        let label_len = FOLDER_LABELS[folder as usize].len() as u32;
+        for &(max_len, amount) in &self.tiers {
+            if label_len <= max_len {
+                return amount;
             }
+        }
+        self.claim_fee_amount
+    }
+
+    fn lease_status(&self, folder: u32) -> LeaseStatus {
+        match self.folder_expiry.get(&folder) {
+            Some(&expiry) if self.now_secs < expiry => LeaseStatus::Active,
+            Some(&expiry) => {
+                let grace = *self.folder_grace.get(&folder).unwrap_or(&0);
+                if self.now_secs < expiry.saturating_add(grace) {
+                    LeaseStatus::Grace
+                } else {
+                    LeaseStatus::Released
+                }
+            }
+            None => LeaseStatus::Active,
+        }
+    }
+
+    fn remove_folder(&mut self, folder: u32) {
+        self.folder_owner.remove(&folder);
+        self.folder_expiry.remove(&folder);
+        self.folder_grace.remove(&folder);
+        let owners: StdVec<u32> = self
+            .owner_folder
+            .iter()
+            .filter_map(|(owner, &mapped)| if mapped == folder { Some(*owner) } else { None })
+            .collect();
+        for owner in owners {
+            self.owner_folder.remove(&owner);
+        }
+    }
+
+    fn designer_outstanding(&self, designer: u32, token: usize) -> i128 {
+        *self.designer_accrued.get(&(designer, token)).unwrap_or(&0)
+    }
+
+    fn total_outstanding(&self, token: usize) -> i128 {
+        self.designer_accrued
+            .iter()
+            .filter_map(|(&(_, token_index), &amount)| {
+                if token_index == token {
+                    Some(amount)
+                } else {
+                    None
+                }
+            })
+            .sum()
+    }
+
+    fn accrue_designer(&mut self, designer: u32, token: usize, amount: i128) {
+        if amount <= 0 {
+            return;
+        }
+        let entry = self.designer_accrued.entry((designer, token)).or_insert(0);
+        *entry += amount;
+        self.liabilities[token] += amount;
+        self.accrued_total[token] += amount;
+    }
+
+    fn withdrawable(&self, token: usize) -> i128 {
+        let balance = self.contract_balance[token];
+        let liabilities = self.liabilities[token];
+        if balance > liabilities {
+            balance - liabilities
+        } else {
+            0
+        }
+    }
+
+    fn usage(&self, template_id: u32) -> u32 {
+        *self.template_usage.get(&template_id).unwrap_or(&0)
+    }
+
+    fn resolve(&self, op: &Op) -> ConcreteOp {
+        match *op {
+            Op::Claim { user, folder } => ConcreteOp::Claim { user, folder },
+            Op::SponsoredClaim {
+                sponsor,
+                user,
+                folder,
+            } => ConcreteOp::SponsoredClaim {
+                sponsor,
+                owner: user,
+                folder,
+                max_fee: self.quote_for_folder(folder),
+                deadline_ledger: self.now_ledger.saturating_add(SPONSOR_DEADLINE_LEDGERS),
+            },
             Op::Mint {
                 user,
                 template,
                 cid,
-            } => {
-                if !self.owner_folder.contains_key(&user) {
-                    return Err(ContractError::FolderNotFound);
-                }
-                if self.portfolios.contains_key(&user) {
-                    return Err(ContractError::PortfolioAlreadyMinted);
-                }
-                if template == 0 {
-                    return Err(ContractError::InvalidTemplateID);
-                }
-                if !self.templates.contains_key(&template) {
-                    return Err(ContractError::TemplateNotFound);
-                }
-                let (_, designer) = self.templates[&template];
-                self.accrue(designer, TEMPLATE_PRICE);
-                self.portfolios.insert(user, (template, cid));
-                self.user_template.insert(user, template);
-                Ok(())
-            }
-            Op::Update { user, cid } => match self.portfolios.get_mut(&user) {
-                Some(portfolio) => {
-                    portfolio.1 = cid;
-                    Ok(())
-                }
-                None => Err(ContractError::PortfolioNotFound),
-            },
-            Op::SetTemplate { user, template } => {
-                if !self.owner_folder.contains_key(&user) {
-                    return Err(ContractError::FolderNotFound);
-                }
-                if template == 0 {
-                    return Err(ContractError::InvalidTemplateID);
-                }
-                if !self.templates.contains_key(&template) {
-                    return Err(ContractError::TemplateNotFound);
-                }
-                let (_, designer) = self.templates[&template];
-                self.accrue(designer, TEMPLATE_PRICE);
-                self.user_template.insert(user, template);
-                if let Some(portfolio) = self.portfolios.get_mut(&user) {
-                    portfolio.0 = template;
-                }
-                Ok(())
-            }
-            Op::Register {
-                admin,
+            } => ConcreteOp::Mint {
+                user,
                 template,
-                uri,
+                cid,
+            },
+            Op::ClaimRoyalties { actor, token } => ConcreteOp::ClaimRoyalties { actor, token },
+            Op::Renew { user, periods } => ConcreteOp::Renew { user, periods },
+            Op::Withdraw { admin, token, kind } => {
+                let withdrawable = self.withdrawable(token);
+                let amount = match kind {
+                    WithdrawKind::All => withdrawable,
+                    WithdrawKind::Half => withdrawable / 2,
+                    WithdrawKind::Over => withdrawable.saturating_add(1),
+                    WithdrawKind::Fixed(value) => value,
+                };
+                ConcreteOp::Withdraw {
+                    admin,
+                    token,
+                    amount,
+                }
+            }
+            Op::SetClaimFee { admin, variant } => ConcreteOp::SetClaimFee {
+                admin,
+                amount: CLAIM_FEE_OPTIONS[variant],
+            },
+            Op::SetTiers { admin, variant } => ConcreteOp::SetTiers { admin, variant },
+            Op::ToggleBlock {
+                admin,
+                designer,
+                blocked,
+            } => ConcreteOp::ToggleBlock {
+                admin,
+                designer,
+                blocked,
+            },
+            Op::AdvanceTime { jump } => ConcreteOp::AdvanceTime {
+                seconds: TIME_JUMPS[jump],
+                ledgers: TIME_LEDGER_DELTAS[jump],
+            },
+        }
+    }
+
+    fn apply(&mut self, op: &ConcreteOp) -> Result<Outcome, ContractError> {
+        match *op {
+            ConcreteOp::Claim { user, folder } => {
+                self.apply_claim_internal(Actor::User(user), user, folder)
+            }
+            ConcreteOp::SponsoredClaim {
+                sponsor,
+                owner,
+                folder,
+                ..
+            } => self.apply_claim_internal(Actor::Sponsor(sponsor), owner, folder),
+            ConcreteOp::Mint {
+                user,
+                template,
+                cid,
+            } => self.apply_mint(user, template, cid),
+            ConcreteOp::ClaimRoyalties { actor, token } => self.apply_claim_royalties(actor, token),
+            ConcreteOp::Renew { user, periods } => self.apply_renew(user, periods),
+            ConcreteOp::Withdraw {
+                admin: _,
+                token,
+                amount,
+            } => self.apply_withdraw(token, amount),
+            ConcreteOp::SetClaimFee { admin: _, amount } => {
+                self.claim_fee_amount = amount;
+                Ok(Outcome::default())
+            }
+            ConcreteOp::SetTiers { admin: _, variant } => {
+                self.tiers = TIER_TABLES[variant].iter().copied().collect();
+                Ok(Outcome::default())
+            }
+            ConcreteOp::ToggleBlock {
+                admin: _,
+                designer,
+                blocked,
             } => {
-                if !self.is_admin(admin) {
-                    return Err(ContractError::Unauthorized);
+                if blocked {
+                    self.blocked_designers.insert(designer);
+                } else {
+                    self.blocked_designers.remove(&designer);
                 }
-                if template == 0 {
-                    return Err(ContractError::InvalidTemplateID);
-                }
-                if self.templates.contains_key(&template) {
-                    return Err(ContractError::TemplateAlreadyExists);
-                }
-                self.templates.insert(template, (uri, admin));
-                self.template_list.push(template);
-                Ok(())
+                Ok(Outcome::default())
             }
-            Op::AddAdmin { admin, new_admin } => {
-                if !self.is_admin(admin) {
-                    return Err(ContractError::Unauthorized);
-                }
-                if self.is_admin(new_admin) {
-                    return Err(ContractError::AdminAlreadyExists);
-                }
-                self.admins.push(new_admin);
-                Ok(())
-            }
-            Op::RemoveAdmin { admin, target } => {
-                if !self.is_admin(admin) {
-                    return Err(ContractError::Unauthorized);
-                }
-                match self.admins.iter().position(|a| *a == target) {
-                    Some(index) => {
-                        if self.admins.len() == 1 {
-                            return Err(ContractError::CannotRemoveLastAdmin);
-                        }
-                        self.admins.remove(index);
-                        Ok(())
-                    }
-                    None => Err(ContractError::AdminNotFound),
-                }
-            }
-            Op::ClaimRoyalties { designer } => {
-                let balance = self.royalty_balance.get(&designer).copied().unwrap_or(0);
-                if balance <= 0 {
-                    return Ok(());
-                }
-                self.royalty_balance.insert(designer, 0);
-                Ok(())
-            }
-            Op::Withdraw { admin, amount } => {
-                if !self.is_admin(admin) {
-                    return Err(ContractError::Unauthorized);
-                }
-                if amount <= 0 || amount > self.withdrawable() {
-                    return Err(ContractError::InsufficientBalance);
-                }
-                self.treasury_withdrawn += amount;
-                Ok(())
-            }
-            Op::AdvanceTime { seconds } => {
-                self.now += seconds as u64;
-                Ok(())
-            }
-            Op::Renew { user } => {
-                if !self.portfolios.contains_key(&user) {
-                    return Err(ContractError::PortfolioNotFound);
-                }
-                let expiry = self.renewals.get(&user).copied().unwrap_or(0);
-                if expiry > self.now {
-                    return Err(ContractError::PortfolioAlreadyMinted);
-                }
-                self.renewals.insert(user, self.now + RENEWAL_HORIZON);
-                Ok(())
+            ConcreteOp::AdvanceTime { seconds, ledgers } => {
+                self.now_secs = self.now_secs.saturating_add(seconds);
+                self.now_ledger = self.now_ledger.saturating_add(ledgers);
+                Ok(Outcome::default())
             }
         }
+    }
+
+    fn apply_claim_internal(
+        &mut self,
+        payer: Actor,
+        owner: u32,
+        folder: u32,
+    ) -> Result<Outcome, ContractError> {
+        if let Some(&current) = self.owner_folder.get(&owner) {
+            if self.lease_status(current) != LeaseStatus::Released {
+                return Err(ContractError::FolderAlreadyClaimed);
+            }
+        }
+        if self.folder_owner.contains_key(&folder)
+            && self.lease_status(folder) != LeaseStatus::Released
+        {
+            return Err(ContractError::FolderNameTaken);
+        }
+
+        let fee = self.quote_for_folder(folder);
+
+        if let Some(&current) = self.owner_folder.get(&owner) {
+            if self.lease_status(current) == LeaseStatus::Released {
+                self.remove_folder(current);
+            }
+        }
+        if self.folder_owner.contains_key(&folder)
+            && self.lease_status(folder) == LeaseStatus::Released
+        {
+            self.remove_folder(folder);
+        }
+
+        self.move_to_contract(payer, FEE_TOKEN, fee);
+        self.folder_owner.insert(folder, owner);
+        self.owner_folder.insert(owner, folder);
+        self.folder_expiry
+            .insert(folder, self.now_secs.saturating_add(LEASE_PERIOD_SECS));
+        self.folder_grace.insert(folder, LEASE_GRACE_SECS);
+
+        Ok(Outcome {
+            fee_paid: Some(fee),
+            ..Default::default()
+        })
+    }
+
+    fn apply_mint(&mut self, user: u32, template: u32, cid: u32) -> Result<Outcome, ContractError> {
+        let folder = match self.owner_folder.get(&user) {
+            Some(&folder) => folder,
+            None => return Err(ContractError::FolderNotFound),
+        };
+        if !self.folder_owner.contains_key(&folder) {
+            return Err(ContractError::FolderNotFound);
+        }
+        match self.lease_status(folder) {
+            LeaseStatus::Active => {}
+            LeaseStatus::Grace => return Err(ContractError::FolderExpired),
+            LeaseStatus::Released => return Err(ContractError::FolderNotFound),
+        }
+        if self.portfolios.contains_key(&user) {
+            return Err(ContractError::PortfolioAlreadyMinted);
+        }
+
+        let template_id = template + 1;
+        let price = self.template_prices[template as usize];
+        let previous_template = self.user_template.get(&user).copied();
+        if previous_template != Some(template_id) && price.amount > 0 {
+            self.move_to_contract(Actor::User(user), price.token, price.amount);
+            let designer_share = price.amount * price.designer_bps as i128 / 10_000;
+            let treasury_share = price.amount - designer_share;
+            if designer_share > 0 && !self.blocked_designers.contains(&price.designer) {
+                self.accrue_designer(price.designer, price.token, designer_share);
+            }
+            if treasury_share > 0 {
+                self.move_from_contract(Actor::Treasury, price.token, treasury_share);
+            }
+        }
+        if previous_template != Some(template_id) {
+            if let Some(old_id) = previous_template {
+                let old_usage = self.usage(old_id);
+                self.template_usage
+                    .insert(old_id, old_usage.saturating_sub(1));
+            }
+            let new_usage = self.usage(template_id);
+            self.template_usage
+                .insert(template_id, new_usage.saturating_add(1));
+            self.user_template.insert(user, template_id);
+        }
+
+        self.portfolios.insert(
+            user,
+            PortfolioModel {
+                template_id,
+                cid,
+                minted_at: self.now_secs,
+            },
+        );
+        Ok(Outcome::default())
+    }
+
+    fn apply_claim_royalties(
+        &mut self,
+        actor: RoyaltyActor,
+        token: usize,
+    ) -> Result<Outcome, ContractError> {
+        let amount = match actor {
+            RoyaltyActor::Designer(designer) => self.designer_outstanding(designer, token),
+            RoyaltyActor::Treasury => 0,
+        };
+        if amount <= 0 {
+            return Ok(Outcome {
+                royalties_claimed: Some(0),
+                ..Default::default()
+            });
+        }
+        let (to_actor, designer_key) = match actor {
+            RoyaltyActor::Designer(designer) => (Actor::Designer(designer), Some(designer)),
+            RoyaltyActor::Treasury => (Actor::Treasury, None),
+        };
+        if let Some(designer) = designer_key {
+            self.designer_accrued.remove(&(designer, token));
+        }
+        self.liabilities[token] -= amount;
+        self.move_from_contract(to_actor, token, amount);
+        self.claimed_total[token] += amount;
+        Ok(Outcome {
+            royalties_claimed: Some(amount),
+            ..Default::default()
+        })
+    }
+
+    fn apply_renew(&mut self, user: u32, periods: u32) -> Result<Outcome, ContractError> {
+        if periods == 0 {
+            return Err(ContractError::InvalidRenewal);
+        }
+        let folder = match self.owner_folder.get(&user) {
+            Some(&folder) => folder,
+            None => return Err(ContractError::FolderNotFound),
+        };
+        let expiry = match self.folder_expiry.get(&folder) {
+            Some(&expiry) => *expiry,
+            None => return Err(ContractError::InvalidRenewal),
+        };
+        if self.lease_status(folder) == LeaseStatus::Released {
+            return Err(ContractError::FolderNotFound);
+        }
+        let extra = LEASE_PERIOD_SECS
+            .checked_mul(periods as u64)
+            .ok_or(ContractError::InvalidRenewal)?;
+        let new_expiry = expiry
+            .checked_add(extra)
+            .ok_or(ContractError::InvalidRenewal)?;
+        if new_expiry.saturating_sub(self.now_secs) > MAX_LEASE_HORIZON_SECS {
+            return Err(ContractError::InvalidRenewal);
+        }
+        let fee = self
+            .quote_for_folder(folder)
+            .checked_mul(periods as i128)
+            .ok_or(ContractError::InvalidRenewal)?;
+        self.move_to_contract(Actor::User(user), FEE_TOKEN, fee);
+        self.folder_expiry.insert(folder, new_expiry);
+        self.folder_grace.insert(folder, LEASE_GRACE_SECS);
+        Ok(Outcome {
+            renewed_expiry: Some(new_expiry),
+            ..Default::default()
+        })
+    }
+
+    fn apply_withdraw(&mut self, token: usize, amount: i128) -> Result<Outcome, ContractError> {
+        if amount <= 0 || amount > MAX_WITHDRAW_PER_CALL {
+            return Err(ContractError::InvalidAmount);
+        }
+        if amount > self.withdrawable(token) {
+            return Err(ContractError::InsufficientBalance);
+        }
+        self.move_from_contract(Actor::WithdrawDest, token, amount);
+        Ok(Outcome::default())
+    }
+
+    fn check_internal(&self) -> Result<(), Violation> {
+        for ((actor, token), &balance) in &self.balances {
+            if balance < 0 {
+                return Err(Violation::StateMismatch(std::format!(
+                    "negative model balance for {actor:?} token {token}: {balance}"
+                )));
+            }
+        }
+        for token in 0..TOKENS {
+            if self.contract_balance[token] < 0 {
+                return Err(Violation::StateMismatch(std::format!(
+                    "negative model contract balance for token {token}: {}",
+                    self.contract_balance[token]
+                )));
+            }
+            let mut total = self.contract_balance[token];
+            for (&(_, token_index), &balance) in &self.balances {
+                if token_index == token {
+                    total += balance;
+                }
+            }
+            if total != self.total_minted[token] {
+                return Err(Violation::Conservation {
+                    token,
+                    expected: self.total_minted[token],
+                    actual: total,
+                });
+            }
+            if self.contract_balance[token] < self.liabilities[token] {
+                return Err(Violation::LiabilitiesCovered {
+                    token,
+                    contract_balance: self.contract_balance[token],
+                    liabilities: self.liabilities[token],
+                });
+            }
+            let outstanding = self.total_outstanding(token);
+            if self.liabilities[token] != outstanding {
+                return Err(Violation::LiabilityAccounting {
+                    token,
+                    liabilities: self.liabilities[token],
+                    outstanding,
+                });
+            }
+            if self.accrued_total[token] != self.claimed_total[token].saturating_add(outstanding) {
+                return Err(Violation::ClaimOnce {
+                    token,
+                    accrued_total: self.accrued_total[token],
+                    claimed_total: self.claimed_total[token],
+                    outstanding,
+                });
+            }
+        }
+        Ok(())
     }
 }
 
 struct Harness {
     env: Env,
-    client: FolderContractClient<'static>,
-    users: StdVec<Address>,
-    admins: StdVec<Address>,
-    designers: StdVec<Address>,
-    token: Address,
     contract_id: Address,
+    admins: StdVec<Address>,
+    users: StdVec<Address>,
+    designers: StdVec<Address>,
+    sponsors: StdVec<Address>,
+    treasury: Address,
+    withdraw_dest: Address,
+    tokens: [Address; TOKENS],
 }
 
 impl Harness {
     fn new() -> Self {
         let env = Env::default();
         env.mock_all_auths();
+        env.ledger().with_mut(|ledger| {
+            ledger.timestamp = INITIAL_TIMESTAMP;
+            ledger.sequence_number = INITIAL_LEDGER;
+        });
+
         let contract_id = env.register(FolderContract, ());
-        let client = FolderContractClient::new(&env, &contract_id);
-        let users = (0..USERS).map(|_| Address::generate(&env)).collect();
-        let admins = (0..ADMINS).map(|_| Address::generate(&env)).collect();
-        let designers = (0..DESIGNERS).map(|_| Address::generate(&env)).collect();
+        let admins: StdVec<Address> = (0..ADMINS).map(|_| Address::generate(&env)).collect();
+        let users: StdVec<Address> = (0..USERS).map(|_| Address::generate(&env)).collect();
+        let designers: StdVec<Address> = (0..DESIGNERS).map(|_| Address::generate(&env)).collect();
+        let sponsors: StdVec<Address> = (0..SPONSORS).map(|_| Address::generate(&env)).collect();
+        let treasury = Address::generate(&env);
+        let withdraw_dest = Address::generate(&env);
 
-        // Register a Stellar Asset Contract used as the payment token and fund
-        // every user so mints and switches can be paid for.
-        let token = env
-            .register_stellar_asset_contract_v2(admins[0].clone())
+        let fee_token = env
+            .register_stellar_asset_contract_v2(Address::generate(&env))
             .address();
-        let asset_client = StellarAssetClient::new(&env, &token);
-        for user in users.iter() {
-            asset_client.mint(user, &USER_FUNDS);
+        let royalty_token = env
+            .register_stellar_asset_contract_v2(Address::generate(&env))
+            .address();
+        let tokens = [fee_token, royalty_token];
+
+        for user in &users {
+            StellarAssetClient::new(&env, &tokens[FEE_TOKEN]).mint(user, &INITIAL_FUNDS);
+            StellarAssetClient::new(&env, &tokens[ROYALTY_TOKEN]).mint(user, &INITIAL_FUNDS);
+        }
+        for sponsor in &sponsors {
+            StellarAssetClient::new(&env, &tokens[FEE_TOKEN]).mint(sponsor, &INITIAL_FUNDS);
         }
 
-        client.initialize(&admins[0]);
-        for admin in admins.iter().skip(1) {
-            client.add_admin(&admins[0], admin);
+        {
+            let client = FolderContractClient::new(&env, &contract_id);
+            client.initialize(&admins[0]);
+            client.add_admin(&admins[0], &admins[1]);
+            for template in 0..TEMPLATES {
+                let template_id = template + 1;
+                let metadata_uri = String::from_str(
+                    &env,
+                    &std::format!(
+                        "ipfs://{}/template.json",
+                        CID_POOL[template as usize % CIDS as usize]
+                    ),
+                );
+                client.register_template(&admins[0], &template_id, &metadata_uri);
+            }
+            client.set_claim_fee(
+                &admins[0],
+                &tokens[FEE_TOKEN],
+                &INITIAL_CLAIM_FEE,
+                &contract_id,
+            );
+            let empty_tiers = PriceTiers {
+                by_len: soroban_sdk::Vec::new(&env),
+            };
+            client.set_price_tiers(&admins[0], &empty_tiers);
+            client.set_treasury(&admins[0], &treasury);
         }
-        client.set_payment_token(&admins[0], &token);
-        client.set_template_price(&admins[0], &TEMPLATE_PRICE);
-        client.set_royalty_bps(&admins[0], &ROYALTY_BPS);
-        client.set_treasury_bps(&admins[0], &TREASURY_BPS);
-        client.set_treasury(&admins[0], &admins[TREASURY as usize]);
+
+        let lease_config = LeaseConfig {
+            period_secs: LEASE_PERIOD_SECS,
+            grace_secs: LEASE_GRACE_SECS,
+        };
+        env.as_contract(&contract_id, || {
+            storage::set_lease_config(&env, &lease_config);
+            for (template, &(designer, designer_bps, amount)) in TEMPLATE_CONFIG.iter().enumerate()
+            {
+                storage::set_template_price(
+                    &env,
+                    template as u32 + 1,
+                    &TemplatePrice {
+                        designer: designers[designer].clone(),
+                        token: tokens[ROYALTY_TOKEN].clone(),
+                        amount,
+                        designer_bps,
+                    },
+                );
+            }
+            storage::allow_withdraw_destination(&env, &withdraw_dest);
+        });
 
         Harness {
             env,
-            client,
-            users,
-            admins,
-            designers,
-            token,
             contract_id,
+            admins,
+            users,
+            designers,
+            sponsors,
+            treasury,
+            withdraw_dest,
+            tokens,
         }
     }
 
-    fn user(&self, index: u32) -> Address {
-        self.users[index as usize % self.users.len()].clone()
+    fn client(&self) -> FolderContractClient<'_> {
+        FolderContractClient::new(&self.env, &self.contract_id)
     }
 
-    fn admin(&self, index: u32) -> Address {
-        self.admins[index as usize % self.admins.len()].clone()
+    fn last_folder_cl_fee(&self) -> Option<i128> {
+        let events = self
+            .env
+            .events()
+            .all()
+            .filter_by_contract(&self.contract_id);
+        for event in events.events().iter().rev() {
+            let soroban_sdk::xdr::ContractEventBody::V0(v0) = &event.body else {
+                continue;
+            };
+            let is_folder_cl = v0.topics.iter().any(|topic| {
+                matches!(
+                    topic,
+                    soroban_sdk::xdr::ScVal::Symbol(symbol)
+                        if symbol.0.as_slice() == b"folder_cl"
+                )
+            });
+            if !is_folder_cl {
+                continue;
+            }
+            let soroban_sdk::xdr::ScVal::Vec(Some(values)) = &v0.data else {
+                continue;
+            };
+            if values.len() < 3 {
+                continue;
+            }
+            if let Some(soroban_sdk::xdr::ScVal::I128(parts)) = values.get(2) {
+                return Some(((parts.hi as i128) << 64) | (parts.lo as i128));
+            }
+        }
+        None
     }
 
-    fn designer(&self, index: u32) -> Address {
-        self.designers[index as usize % self.designers.len()].clone()
-    }
-
-    fn token_client(&self) -> TokenClient<'_> {
-        TokenClient::new(&self.env, &self.token)
-    }
-
-    fn contract_balance(&self) -> i128 {
-        self.token_client().balance(&self.contract_id)
-    }
-
-    fn apply(&self, op: &Op) -> Result<(), ContractError> {
-        let env = &self.env;
-        let client = &self.client;
+    fn apply(&self, op: &ConcreteOp) -> Result<Outcome, StepError> {
         match *op {
-            Op::Claim { user, folder } => client
-                .try_claim_folder(&self.user(user), &folder_name(env, folder))
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
-            Op::Mint {
+            ConcreteOp::Claim { user, folder } => {
+                let folder_name = folder_string(&self.env, folder);
+                let _ = normalize(
+                    self.client()
+                        .try_claim_folder(&self.users[user as usize], &folder_name),
+                )?;
+                let fee_paid = self.last_folder_cl_fee().ok_or_else(|| {
+                    StepError::Host(StdString::from("missing folder_cl fee_paid event"))
+                })?;
+                Ok(Outcome {
+                    fee_paid: Some(fee_paid),
+                    ..Default::default()
+                })
+            }
+            ConcreteOp::SponsoredClaim {
+                sponsor,
+                owner,
+                folder,
+                max_fee,
+                deadline_ledger,
+            } => {
+                let folder_name = folder_string(&self.env, folder);
+                let _ = normalize(self.client().try_sponsored_claim(
+                    &self.sponsors[sponsor as usize],
+                    &self.users[owner as usize],
+                    &folder_name,
+                    &max_fee,
+                    &deadline_ledger,
+                ))?;
+                let fee_paid = self.last_folder_cl_fee().ok_or_else(|| {
+                    StepError::Host(StdString::from("missing folder_cl fee_paid event"))
+                })?;
+                Ok(Outcome {
+                    fee_paid: Some(fee_paid),
+                    ..Default::default()
+                })
+            }
+            ConcreteOp::Mint {
                 user,
                 template,
-                cid: cid_index,
-            } => client
-                .try_mint_portfolio(&self.user(user), &template, &cid(env, cid_index))
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
-            Op::Update { user, cid: cid_index } => client
-                .try_update_portfolio(&self.user(user), &cid(env, cid_index))
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
-            Op::SetTemplate { user, template } => client
-                .try_set_user_template(&self.user(user), &template)
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
-            Op::Register {
-                admin,
-                template,
-                uri,
-            } => client
-                .try_register_template(
-                    &self.admin(admin),
-                    &template,
-                    &metadata_uri(env, uri),
-                    &self.designer(template),
-                )
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
-            Op::AddAdmin { admin, new_admin } => client
-                .try_add_admin(&self.admin(admin), &self.admin(new_admin))
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
-            Op::RemoveAdmin { admin, target } => client
-                .try_remove_admin(&self.admin(admin), &self.admin(target))
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
-            Op::ClaimRoyalties { designer } => client
-                .try_claim_royalties(&self.designer(designer), &self.token)
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
-            Op::Withdraw { admin, amount } => client
-                .try_withdraw(&self.admin(admin), &self.token, &amount)
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
-            Op::AdvanceTime { seconds } => {
-                env.ledger().with_mut(|ledger| {
-                    ledger.timestamp += seconds as u64;
-                });
-                Ok(())
+                cid,
+            } => {
+                let cid_value = cid_string(&self.env, cid);
+                let template_id = template + 1;
+                let _ = normalize(self.client().try_mint_portfolio(
+                    &self.users[user as usize],
+                    &template_id,
+                    &cid_value,
+                ))?;
+                Ok(Outcome::default())
             }
-            Op::Renew { user } => client
-                .try_renew_portfolio(&self.user(user))
-                .map(|_| ())
-                .map_err(|e| e.unwrap()),
+            ConcreteOp::ClaimRoyalties { actor, token } => {
+                let address = match actor {
+                    RoyaltyActor::Designer(designer) => self.designers[designer as usize].clone(),
+                    RoyaltyActor::Treasury => self.treasury.clone(),
+                };
+                let amount = normalize(
+                    self.client()
+                        .try_claim_royalties(&address, &self.tokens[token]),
+                )?;
+                Ok(Outcome {
+                    royalties_claimed: Some(amount),
+                    ..Default::default()
+                })
+            }
+            ConcreteOp::Renew { user, periods } => {
+                let expiry = normalize(
+                    self.client()
+                        .try_renew_folder(&self.users[user as usize], &periods),
+                )?;
+                Ok(Outcome {
+                    renewed_expiry: Some(expiry),
+                    ..Default::default()
+                })
+            }
+            ConcreteOp::Withdraw {
+                admin,
+                token,
+                amount,
+            } => {
+                let _ = normalize(self.client().try_withdraw(
+                    &self.admins[admin as usize],
+                    &self.tokens[token],
+                    &self.withdraw_dest,
+                    &amount,
+                ))?;
+                Ok(Outcome::default())
+            }
+            ConcreteOp::SetClaimFee { admin, amount } => {
+                let _ = normalize(self.client().try_set_claim_fee(
+                    &self.admins[admin as usize],
+                    &self.tokens[FEE_TOKEN],
+                    &amount,
+                    &self.contract_id,
+                ))?;
+                Ok(Outcome::default())
+            }
+            ConcreteOp::SetTiers { admin, variant } => {
+                let mut by_len = soroban_sdk::Vec::new(&self.env);
+                for &(max_len, amount) in TIER_TABLES[variant] {
+                    by_len.push_back((max_len, amount));
+                }
+                let tiers = PriceTiers { by_len };
+                let _ = normalize(
+                    self.client()
+                        .try_set_price_tiers(&self.admins[admin as usize], &tiers),
+                )?;
+                Ok(Outcome::default())
+            }
+            ConcreteOp::ToggleBlock {
+                admin,
+                designer,
+                blocked,
+            } => {
+                let admin_address = &self.admins[admin as usize];
+                let designer_address = &self.designers[designer as usize];
+                if blocked {
+                    let _ = normalize(self.client().try_block_address(
+                        admin_address,
+                        designer_address,
+                        &1u32,
+                    ))?;
+                } else {
+                    let _ = normalize(
+                        self.client()
+                            .try_unblock_address(admin_address, designer_address),
+                    )?;
+                }
+                Ok(Outcome::default())
+            }
+            ConcreteOp::AdvanceTime { seconds, ledgers } => {
+                self.env.ledger().with_mut(|ledger| {
+                    ledger.timestamp = ledger.timestamp.saturating_add(seconds);
+                    ledger.sequence_number = ledger.sequence_number.saturating_add(ledgers);
+                });
+                Ok(Outcome::default())
+            }
         }
     }
 
-    /// Reads the whole contract state and compares it with the model.
-    fn assert_state(&self, model: &Model) {
-        let env = &self.env;
-        let client = &self.client;
+    fn check_state(&self, model: &Model) -> Result<(), Violation> {
+        let client = self.client();
 
-        let admins: StdVec<Address> = client.get_admins().iter().collect();
-        let expected_admins: StdVec<Address> =
-            model.admins.iter().map(|a| self.admin(*a)).collect();
-        assert_eq!(admins, expected_admins, "admin list mismatch");
+        for token in 0..TOKENS {
+            let token_address = &self.tokens[token];
+            let token_client = TokenClient::new(&self.env, token_address);
+            let contract_actual = token_client.balance(&self.contract_id);
+            let mut actual_total = contract_actual;
 
-        for folder in 0..FOLDERS {
-            let name = folder_name(env, folder);
-            let actual = client.try_get_folder(&name).ok();
-            let expected = model.folder_owner.get(&folder).map(|u| self.user(*u));
-            assert_eq!(actual, expected, "folder owner mismatch for {folder}");
-        }
-
-        for user in 0..USERS {
-            let address = self.user(user);
-            let actual = client.try_get_identity(&address).ok();
-            let expected = model.owner_folder.get(&user).map(|f| folder_name(env, *f));
-            assert_eq!(actual, expected, "identity mismatch for user {user}");
-
-            let actual = client.try_get_portfolio(&address).ok();
-            let expected = model.portfolios.get(&user).map(|(template, cid_index)| {
-                PortfolioNFT {
-                    owner: address.clone(),
-                    template_id: *template,
-                    ipfs_cid: cid(env, *cid_index),
-                    minted_at: 0,
+            for user in 0..USERS {
+                let address = &self.users[user as usize];
+                let actual = token_client.balance(address);
+                actual_total += actual;
+                let expected = model.balance(Actor::User(user), token);
+                if actual != expected {
+                    return Err(Violation::StateMismatch(std::format!(
+                        "user {user} token {token} balance: expected {expected}, got {actual}"
+                    )));
                 }
-            });
-            match (actual, expected) {
-                (Some(actual), Some(expected)) => {
-                    assert_eq!(actual.owner, expected.owner, "portfolio owner mismatch");
-                    assert_eq!(
-                        actual.template_id, expected.template_id,
-                        "portfolio template mismatch for user {user}"
-                    );
-                    assert_eq!(
-                        actual.ipfs_cid, expected.ipfs_cid,
-                        "portfolio cid mismatch for user {user}"
-                    );
+            }
+            for designer in 0..DESIGNERS {
+                let address = &self.designers[designer as usize];
+                let actual = token_client.balance(address);
+                actual_total += actual;
+                let expected = model.balance(Actor::Designer(designer), token);
+                if actual != expected {
+                    return Err(Violation::StateMismatch(std::format!(
+                        "designer {designer} token {token} balance: expected {expected}, got {actual}"
+                    )));
                 }
-                (None, None) => {}
-                (actual, expected) => {
-                    panic!("portfolio presence mismatch for user {user}: {actual:?} vs {expected:?}")
+            }
+            for sponsor in 0..SPONSORS {
+                let address = &self.sponsors[sponsor as usize];
+                let actual = token_client.balance(address);
+                actual_total += actual;
+                let expected = model.balance(Actor::Sponsor(sponsor), token);
+                if actual != expected {
+                    return Err(Violation::StateMismatch(std::format!(
+                        "sponsor {sponsor} token {token} balance: expected {expected}, got {actual}"
+                    )));
+                }
+            }
+            for (actor, address) in [
+                (Actor::Treasury, &self.treasury),
+                (Actor::WithdrawDest, &self.withdraw_dest),
+            ] {
+                let actual = token_client.balance(address);
+                actual_total += actual;
+                let expected = model.balance(actor, token);
+                if actual != expected {
+                    return Err(Violation::StateMismatch(std::format!(
+                        "{actor:?} token {token} balance: expected {expected}, got {actual}"
+                    )));
                 }
             }
 
-            let actual = client.get_user_template(&address);
-            assert_eq!(
-                actual,
-                model.user_template.get(&user).copied(),
-                "user template mismatch for user {user}"
-            );
+            if actual_total != model.total_minted[token] {
+                return Err(Violation::Conservation {
+                    token,
+                    expected: model.total_minted[token],
+                    actual: actual_total,
+                });
+            }
+            if contract_actual != model.contract_balance[token] {
+                return Err(Violation::StateMismatch(std::format!(
+                    "contract token {token} balance: expected {}, got {contract_actual}",
+                    model.contract_balance[token]
+                )));
+            }
+            if contract_actual < model.liabilities[token] {
+                return Err(Violation::LiabilitiesCovered {
+                    token,
+                    contract_balance: contract_actual,
+                    liabilities: model.liabilities[token],
+                });
+            }
+            let withdrawable_actual = client.withdrawable_balance(token_address);
+            let withdrawable_expected = model.withdrawable(token);
+            if withdrawable_actual != withdrawable_expected {
+                return Err(Violation::StateMismatch(std::format!(
+                    "withdrawable token {token}: expected {withdrawable_expected}, got {withdrawable_actual}"
+                )));
+            }
+            let treasury_balance = client.treasury_balance(token_address);
+            if treasury_balance != contract_actual {
+                return Err(Violation::StateMismatch(std::format!(
+                    "treasury_balance token {token}: expected {contract_actual}, got {treasury_balance}"
+                )));
+            }
+            for designer in 0..DESIGNERS {
+                let actual =
+                    client.get_royalty_balance(&self.designers[designer as usize], token_address);
+                let expected = model.designer_outstanding(designer, token);
+                if actual != expected {
+                    return Err(Violation::StateMismatch(std::format!(
+                        "royalty balance designer {designer} token {token}: expected {expected}, got {actual}"
+                    )));
+                }
+            }
+            let treasury_royalty = client.get_royalty_balance(&self.treasury, token_address);
+            if treasury_royalty != 0 {
+                return Err(Violation::StateMismatch(std::format!(
+                    "royalty balance treasury token {token}: expected 0, got {treasury_royalty}"
+                )));
+            }
+        }
+
+        let expected_fee = ClaimFee {
+            token: self.tokens[FEE_TOKEN].clone(),
+            amount: model.claim_fee_amount,
+            treasury: self.contract_id.clone(),
+        };
+        if client.get_claim_fee() != Some(expected_fee) {
+            return Err(Violation::StateMismatch(StdString::from(
+                "claim fee configuration mismatch",
+            )));
+        }
+
+        let actual_tiers = client.get_price_tiers();
+        let actual_tiers_list: StdVec<(u32, i128)> = actual_tiers.by_len.iter().collect();
+        if actual_tiers_list != model.tiers {
+            return Err(Violation::StateMismatch(std::format!(
+                "price tiers mismatch: expected {:?}, got {:?}",
+                model.tiers,
+                actual_tiers_list
+            )));
+        }
+
+        let expected_lease = LeaseConfig {
+            period_secs: LEASE_PERIOD_SECS,
+            grace_secs: LEASE_GRACE_SECS,
+        };
+        if client.get_lease_config() != Some(expected_lease) {
+            return Err(Violation::StateMismatch(StdString::from(
+                "lease configuration mismatch",
+            )));
+        }
+
+        if !client.is_withdraw_destination_allowed(&self.withdraw_dest) {
+            return Err(Violation::StateMismatch(StdString::from(
+                "withdraw destination is no longer allowlisted",
+            )));
         }
 
         for template in 0..TEMPLATES {
-            let actual = client.try_get_template(&template).ok();
-            let expected = model.templates.get(&template).map(|(uri, admin)| {
-                (metadata_uri(env, *uri), self.admin(*admin))
-            });
-            match (actual, expected) {
-                (Some(actual), Some((uri, creator))) => {
-                    assert_eq!(actual.template_id, template, "template id mismatch");
-                    assert_eq!(actual.metadata_uri, uri, "template uri mismatch");
-                    assert_eq!(actual.creator, creator, "template creator mismatch");
-                }
-                (None, None) => {}
-                (actual, expected) => {
-                    panic!("template presence mismatch for {template}: {actual:?} vs {expected:?}")
-                }
+            let template_id = template + 1;
+            let (designer, designer_bps, amount) = TEMPLATE_CONFIG[template as usize];
+            let expected_price = TemplatePrice {
+                designer: self.designers[designer].clone(),
+                token: self.tokens[ROYALTY_TOKEN].clone(),
+                amount,
+                designer_bps,
+            };
+            if client.get_template_price(&template_id) != Some(expected_price) {
+                return Err(Violation::StateMismatch(std::format!(
+                    "template price mismatch for template {template_id}"
+                )));
+            }
+            let actual_usage = client.get_template_usage(&template_id);
+            let expected_usage = model.usage(template_id);
+            if actual_usage != expected_usage {
+                return Err(Violation::StateMismatch(std::format!(
+                    "template {template_id} usage: expected {expected_usage}, got {actual_usage}"
+                )));
             }
         }
 
-        let actual: StdVec<u32> = client.list_templates().iter().collect();
-        assert_eq!(actual, model.template_list, "template list mismatch");
-
-        // Royalty balances and treasury revenue must mirror the model exactly.
-        let mut liabilities = 0i128;
-        for designer in 0..DESIGNERS {
-            let address = self.designer(designer);
-            let actual = client.get_royalty_balance(&address, &self.token);
-            let expected = model.royalty_balance.get(&designer).copied().unwrap_or(0);
-            assert_eq!(
-                actual, expected,
-                "royalty balance mismatch for designer {designer}"
-            );
-            liabilities += actual;
-        }
-        let treasury = client.get_treasury_balance(&self.token);
-        assert_eq!(
-            treasury,
-            model.treasury_accrued - model.treasury_withdrawn,
-            "treasury balance mismatch"
-        );
-        liabilities += treasury;
-
-        // The contract must always hold enough to cover every liability, and
-        // the token balance must equal liabilities plus unwithdrawn revenue.
-        let balance = self.contract_balance();
-        assert!(
-            balance >= liabilities,
-            "liabilities breached: balance {balance} < liabilities {liabilities}"
-        );
-        assert_eq!(
-            balance,
-            model.total_paid - model.treasury_withdrawn,
-            "contract balance does not reconcile with payments"
-        );
-
-        // Renewal horizons must match the model.
         for user in 0..USERS {
-            let address = self.user(user);
-            let actual = client.try_get_renewal_expiry(&address).ok();
-            let expected = model.renewals.get(&user).copied();
-            assert_eq!(actual, expected, "renewal expiry mismatch for user {user}");
+            let user_address = &self.users[user as usize];
+            let expected_user_template = model.user_template.get(&user).copied();
+            let actual_user_template = client.get_user_template(user_address);
+            if actual_user_template != expected_user_template {
+                return Err(Violation::StateMismatch(std::format!(
+                    "user {user} template: expected {expected_user_template:?}, got {actual_user_template:?}"
+                )));
+            }
+
+            let expected_portfolio = match model.portfolios.get(&user) {
+                Some(portfolio) => Ok(PortfolioNFT {
+                    owner: user_address.clone(),
+                    template_id: portfolio.template_id,
+                    ipfs_cid: cid_string(&self.env, portfolio.cid),
+                    minted_at: portfolio.minted_at,
+                }),
+                None => Err(ContractError::PortfolioNotFound),
+            };
+            let actual_portfolio = normalize(client.try_get_portfolio(user_address));
+            check_value(
+                actual_portfolio,
+                expected_portfolio,
+                &std::format!("portfolio for user {user}"),
+            )?;
+
+            let expected_identity = match model.owner_folder.get(&user) {
+                None => Err(ContractError::FolderNotFound),
+                Some(&folder) => {
+                    if !model.folder_owner.contains_key(&folder) {
+                        Err(ContractError::FolderNotFound)
+                    } else {
+                        match model.lease_status(folder) {
+                            LeaseStatus::Active => Ok(folder_string(&self.env, folder)),
+                            LeaseStatus::Grace => Err(ContractError::FolderExpired),
+                            LeaseStatus::Released => Err(ContractError::FolderNotFound),
+                        }
+                    }
+                }
+            };
+            let actual_identity = normalize(client.try_get_identity(user_address));
+            check_value(
+                actual_identity,
+                expected_identity,
+                &std::format!("identity for user {user}"),
+            )?;
         }
+
+        for folder in 0..FOLDERS {
+            let folder_name = folder_string(&self.env, folder);
+            let expected_expiry = model.folder_expiry.get(&folder).copied();
+            let actual_expiry = client.get_folder_expiry(&folder_name);
+            if actual_expiry != expected_expiry {
+                return Err(Violation::StateMismatch(std::format!(
+                    "folder {folder} expiry: expected {expected_expiry:?}, got {actual_expiry:?}"
+                )));
+            }
+
+            let expected_owner = match model.folder_owner.get(&folder).copied() {
+                None => Err(ContractError::FolderNotFound),
+                Some(owner) => match model.lease_status(folder) {
+                    LeaseStatus::Active => Ok(self.users[owner as usize].clone()),
+                    LeaseStatus::Grace => Err(ContractError::FolderExpired),
+                    LeaseStatus::Released => Err(ContractError::FolderNotFound),
+                },
+            };
+            let actual_owner = normalize(client.try_get_folder(&folder_name));
+            check_value(
+                actual_owner,
+                expected_owner,
+                &std::format!("folder {folder} owner"),
+            )?;
+
+            let expected_quote = model.quote_for_folder(folder);
+            let actual_quote = self.env.as_contract(&self.contract_id, || {
+                pricing::quote_claim(&self.env, &folder_name)
+            });
+            let actual_quote_amount = match actual_quote {
+                Ok(quote) => quote.amount,
+                Err(error) => {
+                    return Err(Violation::StateMismatch(std::format!(
+                        "quote_claim folder {folder} failed: {error:?}"
+                    )))
+                }
+            };
+            if actual_quote_amount != expected_quote || actual_quote_amount < 0 {
+                return Err(Violation::StateMismatch(std::format!(
+                    "folder {folder} quote: expected {expected_quote}, got {actual_quote_amount}"
+                )));
+            }
+        }
+
+        Ok(())
     }
 }
 
-fn run_sequence(ops: &[Op]) {
-    let harness = Harness::new();
-    let mut model = Model::default();
-    model.admins = (0..ADMINS).collect();
+fn normalize<T>(
+    result: Result<T, Result<ContractError, soroban_sdk::InvokeError>>,
+) -> Result<T, StepError> {
+    result.map_err(|error| match error {
+        Ok(contract_error) => StepError::Contract(contract_error),
+        Err(host_error) => StepError::Host(std::format!("{host_error:?}")),
+    })
+}
 
-    for (step, op) in ops.iter().enumerate() {
-        let expected = model.apply(op);
-        let actual = harness.apply(op);
-        assert_eq!(
-            actual, expected,
-            "step {step} ({op:?}) returned a different result"
-        );
-        harness.assert_state(&model);
-        assert!(
-            model.liabilities() <= model.total_paid - model.treasury_withdrawn,
-            "step {step} ({op:?}) breached liabilities"
-        );
+fn check_value<T: PartialEq + core::fmt::Debug>(
+    actual: Result<T, StepError>,
+    expected: Result<T, ContractError>,
+    label: &str,
+) -> Result<(), Violation> {
+    match (actual, expected) {
+        (Ok(actual), Ok(expected)) if actual == expected => Ok(()),
+        (Err(StepError::Contract(actual)), Err(expected)) if actual == expected => Ok(()),
+        (actual, expected) => Err(Violation::StateMismatch(std::format!(
+            "{label}: expected {expected:?}, got {actual:?}"
+        ))),
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 256,
-        max_shrink_iters: 4096,
+fn check_fee_event(expected: i128, actual: i128) -> Result<(), Violation> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(Violation::FeeEventMismatch { expected, actual })
+    }
+}
+
+fn compare_result(
+    expected: Result<Outcome, ContractError>,
+    actual: Result<Outcome, StepError>,
+) -> Result<(), Violation> {
+    match (expected, actual) {
+        (Ok(expected), Ok(actual)) => {
+            match (expected.fee_paid, actual.fee_paid) {
+                (Some(expected_fee), Some(actual_fee)) => {
+                    check_fee_event(expected_fee, actual_fee)?;
+                }
+                (None, None) => {}
+                (expected_fee, actual_fee) => {
+                    return Err(Violation::StateMismatch(std::format!(
+                        "fee_paid presence mismatch: expected {expected_fee:?}, got {actual_fee:?}"
+                    )));
+                }
+            }
+            if expected.renewed_expiry != actual.renewed_expiry {
+                return Err(Violation::StateMismatch(std::format!(
+                    "renewed expiry mismatch: expected {:?}, got {:?}",
+                    expected.renewed_expiry,
+                    actual.renewed_expiry
+                )));
+            }
+            if expected.royalties_claimed != actual.royalties_claimed {
+                return Err(Violation::StateMismatch(std::format!(
+                    "royalties claimed mismatch: expected {:?}, got {:?}",
+                    expected.royalties_claimed,
+                    actual.royalties_claimed
+                )));
+            }
+            Ok(())
+        }
+        (Err(expected), Err(StepError::Contract(actual))) if expected == actual => Ok(()),
+        (Err(expected), Err(StepError::Contract(actual))) => Err(Violation::StateMismatch(
+            std::format!("expected contract error {expected:?}, got {actual:?}"),
+        )),
+        (Err(expected), Err(StepError::Host(message))) => Err(Violation::StateMismatch(
+            std::format!("expected contract error {expected:?}, got host error: {message}"),
+        )),
+        (Err(expected), Ok(actual)) => Err(Violation::StateMismatch(std::format!(
+            "expected contract error {expected:?}, but call succeeded with {actual:?}"
+        ))),
+        (Ok(expected), Err(error)) => Err(Violation::StateMismatch(std::format!(
+            "expected success {expected:?}, got error {error:?}"
+        ))),
+    }
+}
+
+fn apply_step(harness: &Harness, model: &mut Model, op: &Op) -> Result<(), Violation> {
+    let concrete = model.resolve(op);
+    let expected = model.apply(&concrete);
+    let actual = harness.apply(&concrete);
+    compare_result(expected, actual)?;
+    model.check_internal()?;
+    harness.check_state(model)?;
+    Ok(())
+}
+
+fn apply_op(harness: &Harness, model: &mut Model, op: Op) {
+    let outcome = apply_step(harness, model, &op);
+    assert!(outcome.is_ok(), "op {op:?} failed: {outcome:?}");
+}
+
+fn folder_string(env: &Env, folder: u32) -> String {
+    let label = FOLDER_LABELS[folder as usize];
+    String::from_str(env, &std::format!("{label}.folder"))
+}
+
+fn cid_string(env: &Env, cid: u32) -> String {
+    String::from_str(env, CID_POOL[cid as usize % CIDS as usize])
+}
+
+fn withdraw_kind_strategy() -> impl Strategy<Value = WithdrawKind> {
+    proptest::prop_oneof![
+        Just(WithdrawKind::All),
+        Just(WithdrawKind::Half),
+        Just(WithdrawKind::Over),
+        (0u32..=5_000u32).prop_map(|value| WithdrawKind::Fixed(value as i128)),
+    ]
+}
+
+fn op_strategy() -> impl Strategy<Value = Op> {
+    proptest::prop_oneof![
+        (0u32..USERS, 0u32..FOLDERS).prop_map(|(user, folder)| Op::Claim { user, folder }),
+        (0u32..SPONSORS, 0u32..USERS, 0u32..FOLDERS).prop_map(|(sponsor, user, folder)| {
+            Op::SponsoredClaim {
+                sponsor,
+                user,
+                folder,
+            }
+        }),
+        (0u32..USERS, 0u32..TEMPLATES, 0u32..CIDS).prop_map(|(user, template, cid)| Op::Mint {
+            user,
+            template,
+            cid,
+        }),
+        (0u32..DESIGNERS).prop_map(|designer| Op::ClaimRoyalties {
+            actor: RoyaltyActor::Designer(designer),
+            token: ROYALTY_TOKEN,
+        }),
+        (0u32..DESIGNERS).prop_map(|designer| Op::ClaimRoyalties {
+            actor: RoyaltyActor::Designer(designer),
+            token: FEE_TOKEN,
+        }),
+        Just(Op::ClaimRoyalties {
+            actor: RoyaltyActor::Treasury,
+            token: ROYALTY_TOKEN,
+        }),
+        (0u32..USERS, 0u32..=2u32).prop_map(|(user, periods)| Op::Renew { user, periods }),
+        (0u32..ADMINS, 0usize..TOKENS, withdraw_kind_strategy())
+            .prop_map(|(admin, token, kind)| Op::Withdraw { admin, token, kind }),
+        (0u32..ADMINS, 0usize..CLAIM_FEE_OPTIONS.len())
+            .prop_map(|(admin, variant)| { Op::SetClaimFee { admin, variant } }),
+        (0u32..ADMINS, 0usize..TIER_TABLES.len())
+            .prop_map(|(admin, variant)| Op::SetTiers { admin, variant }),
+        (0u32..ADMINS, 0u32..DESIGNERS, any::<bool>()).prop_map(|(admin, designer, blocked)| {
+            Op::ToggleBlock {
+                admin,
+                designer,
+                blocked,
+            }
+        }),
+        (0usize..TIME_JUMPS.len()).prop_map(|jump| Op::AdvanceTime { jump }),
+    ]
+}
+
+fn run_stateful(steps: usize, cases: u32, seed: u64, max_shrink_iters: u32) {
+    let strategy = proptest::collection::vec(op_strategy(), steps..=steps);
+    let config = ProptestConfig {
+        cases,
+        max_shrink_iters,
+        failure_persistence: None,
+        rng_seed: RngSeed::Fixed(seed),
         ..ProptestConfig::default()
-    })]
-
-    #[test]
-    fn model_matches_contract(ops in sequence_strategy()) {
-        run_sequence(&ops);
-    }
-
-    /// Property: the sum of designer accruals plus treasury revenue always
-    /// equals the sum paid by users, minus what has already been withdrawn.
-    #[test]
-    fn accruals_plus_treasury_equal_paid(ops in sequence_strategy()) {
+    };
+    let mut runner = TestRunner::new(config);
+    let result = runner.run(&strategy, move |ops| -> TestCaseResult {
         let harness = Harness::new();
-        let mut model = Model::default();
-        model.admins = (0..ADMINS).collect();
-
-        for op in ops.iter() {
-            let _ = model.apply(op);
-            let _ = harness.apply(op);
-            let accrued: i128 = model.royalty_balance.values().sum();
-            assert_eq!(
-                accrued + model.treasury_accrued,
-                model.total_paid,
-                "accruals plus treasury must equal total paid"
-            );
-            assert!(
-                harness.contract_balance() >= model.liabilities(),
-                "contract balance fell below liabilities"
-            );
+        let mut model = Model::bootstrap();
+        if let Err(violation) = model.check_internal() {
+            return Err(TestCaseError::fail(std::format!(
+                "seed={seed} initial model violation: {violation:?}"
+            )));
         }
+        if let Err(violation) = harness.check_state(&model) {
+            return Err(TestCaseError::fail(std::format!(
+                "seed={seed} initial harness violation: {violation:?}"
+            )));
+        }
+        for (step_index, op) in ops.iter().enumerate() {
+            if let Err(violation) = apply_step(&harness, &mut model, op) {
+                return Err(TestCaseError::fail(std::format!(
+                    "seed={seed} steps={steps} step={step_index} op={op:?} violation={violation:?}. \
+                     Re-run with INVARIANTS_SEED={seed} INVARIANTS_STEPS={steps}"
+                )));
+            }
+        }
+        Ok(())
+    });
+
+    if let Err(error) = result {
+        panic!(
+            "stateful economic invariants failed (seed={seed}, steps={steps}, cases={cases}):\n{error:?}"
+        );
     }
+    std::eprintln!("stateful economic invariants passed: seed={seed} steps={steps} cases={cases}");
 }
 
-/// Historical regression: a minted portfolio follows the owner's template
-/// selection, and a second mint is rejected without touching state.
-#[test]
-fn regression_template_switch_after_mint() {
-    let ops = std::vec![
-        Op::Register {
-            admin: 0,
-            template: 1,
-            uri: 0,
-        },
-        Op::Register {
-            admin: 0,
-            template: 2,
-            uri: 1,
-        },
-        Op::Claim {
-            user: 0,
-            folder: 0,
-        },
-        Op::Mint {
-            user: 0,
-            template: 1,
-            cid: 0,
-        },
-        Op::SetTemplate {
-            user: 0,
-            template: 2,
-        },
-        Op::Mint {
-            user: 0,
-            template: 2,
-            cid: 1,
-        },
-        Op::Update {
-            user: 0,
-            cid: 2,
-        },
-        Op::RemoveAdmin {
-            admin: 0,
-            target: 0,
-        },
-    ];
-    run_sequence(&ops);
+fn env_steps() -> usize {
+    std::env::var("INVARIANTS_STEPS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(10_000)
 }
 
-/// Regression: a deauthorised designer cannot block users from minting or
-/// switching templates, and can still claim once reauthorised.
+fn env_cases() -> u32 {
+    std::env::var("INVARIANTS_CASES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1)
+}
+
+fn env_seed() -> u64 {
+    std::env::var("INVARIANTS_SEED")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_SEED ^ 0x9e37_79b9_7f4a_7c15)
+}
+
+fn env_shrink_iters() -> u32 {
+    std::env::var("INVARIANTS_MAX_SHRINK_ITERS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_MAX_SHRINK_ITERS)
+}
+
 #[test]
-fn regression_deauthorised_designer_does_not_block_users() {
-    let harness = Harness::new();
-    let mut model = Model::default();
-    model.admins = (0..ADMINS).collect();
-
-    let ops = std::vec![
-        Op::Register {
-            admin: 0,
-            template: 1,
-            uri: 0,
-        },
-        Op::Claim {
-            user: 0,
-            folder: 0,
-        },
-    ];
-    for op in ops.iter() {
-        assert_eq!(model.apply(op), harness.apply(op));
-    }
-
-    // Deauthorise the designer's token account: the mint must still succeed
-    // because royalties are accrued rather than pushed.
-    let designer = harness.designer(1);
-    let asset_client = StellarAssetClient::new(&harness.env, &harness.token);
-    asset_client.set_authorized(&designer, &false);
-
-    let mint = Op::Mint {
-        user: 0,
-        template: 1,
-        cid: 0,
-    };
-    assert_eq!(model.apply(&mint), harness.apply(&mint));
-    harness.assert_state(&model);
-
-    // Claiming while deauthorised fails without losing the accrual.
-    let claim = Op::ClaimRoyalties { designer: 1 };
-    assert!(harness.apply(&claim).is_err());
-    assert_eq!(
-        harness.client.get_royalty_balance(&designer, &harness.token),
-        model.royalty_balance[&1]
-    );
-
-    // Reauthorise and claim: exactly the accrued amount moves, then 0.
-    asset_client.set_authorized(&designer, &true);
-    assert_eq!(model.apply(&claim), harness.apply(&claim));
-    harness.assert_state(&model);
-    assert_eq!(
-        harness.token_client().balance(&designer),
-        model.total_paid * ROYALTY_BPS as i128 / 10_000
-    );
-    assert_eq!(harness.apply(&claim), Ok(()));
-    assert_eq!(
-        harness.client.get_royalty_balance(&designer, &harness.token),
-        0
+fn stateful_invariants_short_fixed_seed() {
+    run_stateful(
+        SHORT_STEPS,
+        SHORT_CASES,
+        DEFAULT_SEED,
+        DEFAULT_MAX_SHRINK_ITERS,
     );
 }
 
-/// Regression: withdraw cannot drain accrued royalties, and the rolling daily
-/// limit is enforced across repeated calls.
 #[test]
-fn regression_withdraw_respects_liabilities_and_daily_limit() {
-    let harness = Harness::new();
-    let mut model = Model::default();
-    model.admins = (0..ADMINS).collect();
-
-    let setup = std::vec![
-        Op::Register {
-            admin: 0,
-            template: 1,
-            uri: 0,
-        },
-        Op::Claim {
-            user: 0,
-            folder: 0,
-        },
-        Op::Mint {
-            user: 0,
-            template: 1,
-            cid: 0,
-        },
-    ];
-    for op in setup.iter() {
-        assert_eq!(model.apply(op), harness.apply(op));
-    }
-
-    // Attempting to withdraw more than the protocol revenue must fail even
-    // though the contract balance is much larger.
-    let over = Op::Withdraw {
-        admin: 0,
-        amount: model.withdrawable() + 1,
-    };
-    assert_eq!(model.apply(&over), Err(ContractError::InsufficientBalance));
-    assert_eq!(harness.apply(&over), Err(ContractError::InsufficientBalance));
-    harness.assert_state(&model);
-
-    // Withdrawing exactly the protocol revenue succeeds and leaves royalties.
-    let exact = Op::Withdraw {
-        admin: 0,
-        amount: model.withdrawable(),
-    };
-    assert_eq!(model.apply(&exact), harness.apply(&exact));
-    harness.assert_state(&model);
-
-    // A second withdraw in the same day is rejected by the rolling limit.
-    let again = Op::Withdraw {
-        admin: 0,
-        amount: 1,
-    };
-    assert!(harness.apply(&again).is_err());
-    harness.assert_state(&model);
+#[ignore = "long fixed-seed run (N >= 10k steps); run in the nightly workflow"]
+fn stateful_invariants_configurable() {
+    run_stateful(env_steps(), env_cases(), env_seed(), env_shrink_iters());
 }
 
-/// Regression: renewal is only allowed once the horizon has elapsed.
 #[test]
-fn regression_renewal_horizon() {
-    let harness = Harness::new();
-    let mut model = Model::default();
-    model.admins = (0..ADMINS).collect();
+fn seeded_bug_conservation_is_caught() {
+    let mut model = Model::bootstrap();
+    let expected = model.total_minted[FEE_TOKEN];
+    model.contract_balance[FEE_TOKEN] += 1;
+    assert_eq!(
+        model.check_internal(),
+        Err(Violation::Conservation {
+            token: FEE_TOKEN,
+            expected,
+            actual: expected + 1,
+        })
+    );
+}
 
-    let setup = std::vec![
-        Op::Register {
-            admin: 0,
-            template: 1,
-            uri: 0,
-        },
-        Op::Claim {
-            user: 0,
-            folder: 0,
-        },
+#[test]
+fn seeded_bug_liabilities_above_balance_is_caught() {
+    let harness = Harness::new();
+    let mut model = Model::bootstrap();
+    apply_op(&harness, &mut model, Op::Claim { user: 0, folder: 0 });
+    apply_op(
+        &harness,
+        &mut model,
         Op::Mint {
             user: 0,
-            template: 1,
+            template: 0,
             cid: 0,
         },
-    ];
-    for op in setup.iter() {
-        assert_eq!(model.apply(op), harness.apply(op));
-    }
+    );
+    let contract_balance = model.contract_balance[ROYALTY_TOKEN];
+    model.liabilities[ROYALTY_TOKEN] = contract_balance + 1;
+    assert_eq!(
+        model.check_internal(),
+        Err(Violation::LiabilitiesCovered {
+            token: ROYALTY_TOKEN,
+            contract_balance,
+            liabilities: contract_balance + 1,
+        })
+    );
+}
 
-    let renew = Op::Renew { user: 0 };
-    assert_eq!(model.apply(&renew), harness.apply(&renew));
-    harness.assert_state(&model);
+#[test]
+fn seeded_bug_double_claim_is_caught() {
+    let harness = Harness::new();
+    let mut model = Model::bootstrap();
+    apply_op(&harness, &mut model, Op::Claim { user: 0, folder: 0 });
+    apply_op(
+        &harness,
+        &mut model,
+        Op::Mint {
+            user: 0,
+            template: 0,
+            cid: 0,
+        },
+    );
+    apply_op(
+        &harness,
+        &mut model,
+        Op::ClaimRoyalties {
+            actor: RoyaltyActor::Designer(0),
+            token: ROYALTY_TOKEN,
+        },
+    );
+    model.claimed_total[ROYALTY_TOKEN] += 1;
+    let outstanding = 0;
+    assert_eq!(
+        model.check_internal(),
+        Err(Violation::ClaimOnce {
+            token: ROYALTY_TOKEN,
+            accrued_total: model.accrued_total[ROYALTY_TOKEN],
+            claimed_total: model.claimed_total[ROYALTY_TOKEN],
+            outstanding,
+        })
+    );
+}
 
-    // Renewing again before the horizon elapses is rejected.
-    assert!(harness.apply(&renew).is_err());
-    harness.assert_state(&model);
+#[test]
+fn seeded_bug_liability_accounting_is_caught() {
+    let mut model = Model::bootstrap();
+    model.move_to_contract(Actor::User(0), ROYALTY_TOKEN, 250);
+    model.accrue_designer(0, ROYALTY_TOKEN, 250);
+    model.designer_accrued.insert((0, ROYALTY_TOKEN), 249);
+    assert_eq!(
+        model.check_internal(),
+        Err(Violation::LiabilityAccounting {
+            token: ROYALTY_TOKEN,
+            liabilities: 250,
+            outstanding: 249,
+        })
+    );
+}
 
-    let advance = Op::AdvanceTime {
-        seconds: RENEWAL_HORIZON,
-    };
-    assert_eq!(model.apply(&advance), harness.apply(&advance));
-    assert_eq!(model.apply(&renew), harness.apply(&renew));
-    harness.assert_state(&model);
+#[test]
+fn seeded_bug_wrong_fee_event_is_caught() {
+    assert_eq!(check_fee_event(500, 500), Ok(()));
+    assert_eq!(
+        check_fee_event(500, 501),
+        Err(Violation::FeeEventMismatch {
+            expected: 500,
+            actual: 501,
+        })
+    );
+}
+
+#[test]
+fn royalty_split_and_claim_once() {
+    let harness = Harness::new();
+    let mut model = Model::bootstrap();
+    apply_op(&harness, &mut model, Op::Claim { user: 0, folder: 0 });
+    apply_op(
+        &harness,
+        &mut model,
+        Op::Mint {
+            user: 0,
+            template: 0,
+            cid: 0,
+        },
+    );
+
+    assert_eq!(model.designer_outstanding(0, ROYALTY_TOKEN), 250);
+    assert_eq!(model.balance(Actor::Treasury, ROYALTY_TOKEN), 750);
+    assert_eq!(model.contract_balance[ROYALTY_TOKEN], 250);
+    assert_eq!(model.liabilities[ROYALTY_TOKEN], 250);
+    assert_eq!(model.withdrawable(ROYALTY_TOKEN), 0);
+
+    apply_op(
+        &harness,
+        &mut model,
+        Op::ClaimRoyalties {
+            actor: RoyaltyActor::Designer(0),
+            token: ROYALTY_TOKEN,
+        },
+    );
+    apply_op(
+        &harness,
+        &mut model,
+        Op::ClaimRoyalties {
+            actor: RoyaltyActor::Designer(0),
+            token: ROYALTY_TOKEN,
+        },
+    );
+
+    assert_eq!(model.balance(Actor::Designer(0), ROYALTY_TOKEN), 250);
+    assert_eq!(model.balance(Actor::Treasury, ROYALTY_TOKEN), 750);
+    assert_eq!(model.claimed_total[ROYALTY_TOKEN], 250);
+    assert_eq!(model.contract_balance[ROYALTY_TOKEN], 0);
+    assert_eq!(model.liabilities[ROYALTY_TOKEN], 0);
+}
+
+#[test]
+fn blocked_designer_share_stays_withdrawable() {
+    let harness = Harness::new();
+    let mut model = Model::bootstrap();
+    apply_op(&harness, &mut model, Op::Claim { user: 0, folder: 0 });
+    apply_op(
+        &harness,
+        &mut model,
+        Op::ToggleBlock {
+            admin: 0,
+            designer: 0,
+            blocked: true,
+        },
+    );
+    apply_op(
+        &harness,
+        &mut model,
+        Op::Mint {
+            user: 0,
+            template: 0,
+            cid: 0,
+        },
+    );
+
+    assert_eq!(model.designer_outstanding(0, ROYALTY_TOKEN), 0);
+    assert_eq!(model.balance(Actor::Treasury, ROYALTY_TOKEN), 750);
+    assert_eq!(model.contract_balance[ROYALTY_TOKEN], 250);
+    assert_eq!(model.liabilities[ROYALTY_TOKEN], 0);
+    assert_eq!(model.withdrawable(ROYALTY_TOKEN), 250);
+
+    apply_op(
+        &harness,
+        &mut model,
+        Op::ClaimRoyalties {
+            actor: RoyaltyActor::Designer(0),
+            token: ROYALTY_TOKEN,
+        },
+    );
+    apply_op(
+        &harness,
+        &mut model,
+        Op::Withdraw {
+            admin: 0,
+            token: ROYALTY_TOKEN,
+            kind: WithdrawKind::All,
+        },
+    );
+
+    assert_eq!(model.contract_balance[ROYALTY_TOKEN], 0);
+    assert_eq!(model.balance(Actor::WithdrawDest, ROYALTY_TOKEN), 250);
+}
+
+#[test]
+fn withdrawal_cannot_drain_royalty_liabilities() {
+    let harness = Harness::new();
+    let mut model = Model::bootstrap();
+    apply_op(&harness, &mut model, Op::Claim { user: 0, folder: 0 });
+    apply_op(
+        &harness,
+        &mut model,
+        Op::Mint {
+            user: 0,
+            template: 0,
+            cid: 0,
+        },
+    );
+
+    apply_op(
+        &harness,
+        &mut model,
+        Op::Withdraw {
+            admin: 0,
+            token: ROYALTY_TOKEN,
+            kind: WithdrawKind::Fixed(1),
+        },
+    );
+    assert_eq!(model.contract_balance[ROYALTY_TOKEN], 250);
+    assert_eq!(model.balance(Actor::WithdrawDest, ROYALTY_TOKEN), 0);
+
+    apply_op(
+        &harness,
+        &mut model,
+        Op::Withdraw {
+            admin: 0,
+            token: FEE_TOKEN,
+            kind: WithdrawKind::Fixed(400),
+        },
+    );
+    assert_eq!(model.contract_balance[FEE_TOKEN], 600);
+    assert_eq!(model.balance(Actor::WithdrawDest, FEE_TOKEN), 400);
+
+    apply_op(
+        &harness,
+        &mut model,
+        Op::ClaimRoyalties {
+            actor: RoyaltyActor::Designer(0),
+            token: ROYALTY_TOKEN,
+        },
+    );
+    assert_eq!(model.contract_balance[ROYALTY_TOKEN], 0);
+    assert_eq!(model.balance(Actor::Designer(0), ROYALTY_TOKEN), 250);
+}
+
+#[test]
+fn renewal_charges_per_period_and_caps_horizon() {
+    let harness = Harness::new();
+    let mut model = Model::bootstrap();
+    apply_op(&harness, &mut model, Op::Claim { user: 0, folder: 0 });
+    let initial_expiry = model.folder_expiry[&0];
+    assert_eq!(model.contract_balance[FEE_TOKEN], 1_000);
+
+    apply_op(
+        &harness,
+        &mut model,
+        Op::Renew {
+            user: 0,
+            periods: 2,
+        },
+    );
+    assert_eq!(
+        model.folder_expiry[&0],
+        initial_expiry + 2 * LEASE_PERIOD_SECS
+    );
+    assert_eq!(model.contract_balance[FEE_TOKEN], 3_000);
+
+    let expiry_before = model.folder_expiry[&0];
+    apply_op(
+        &harness,
+        &mut model,
+        Op::Renew {
+            user: 0,
+            periods: 200,
+        },
+    );
+    assert_eq!(model.folder_expiry[&0], expiry_before);
+    assert_eq!(model.contract_balance[FEE_TOKEN], 3_000);
+}
+
+#[test]
+fn tiered_and_sponsored_fee_event_matches_charge() {
+    let harness = Harness::new();
+    let mut model = Model::bootstrap();
+    apply_op(
+        &harness,
+        &mut model,
+        Op::SetTiers {
+            admin: 0,
+            variant: 1,
+        },
+    );
+    apply_op(
+        &harness,
+        &mut model,
+        Op::SponsoredClaim {
+            sponsor: 0,
+            user: 0,
+            folder: 1,
+        },
+    );
+
+    assert_eq!(model.quote_for_folder(1), 250);
+    assert_eq!(model.contract_balance[FEE_TOKEN], 250);
+    assert_eq!(
+        model.balance(Actor::Sponsor(0), FEE_TOKEN),
+        INITIAL_FUNDS - 250
+    );
+    assert_eq!(model.folder_owner[&1], 0);
 }
