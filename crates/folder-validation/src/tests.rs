@@ -33,14 +33,22 @@ fn cid_accepts_v0_and_v1() {
 fn cid_rejects_malformed_values() {
     assert!(!is_valid_cid(b""));
     assert!(!is_valid_cid(b"Qm"));
-    assert!(!is_valid_cid(b"QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd0"));
-    assert!(!is_valid_cid(b"bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdI"));
-    assert!(!is_valid_cid(b"zdj7WkRPAX9o9nb9zPbXzwG7JEs78uyhwbUs8JSUayB98DWWY"));
+    assert!(!is_valid_cid(
+        b"QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd0"
+    ));
+    assert!(!is_valid_cid(
+        b"bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdI"
+    ));
+    assert!(!is_valid_cid(
+        b"zdj7WkRPAX9o9nb9zPbXzwG7JEs78uyhwbUs8JSUayB98DWWY"
+    ));
 }
 
 #[test]
 fn metadata_uri_accepts_cid_and_path() {
-    assert!(is_valid_metadata_uri(b"ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"));
+    assert!(is_valid_metadata_uri(
+        b"ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"
+    ));
     assert!(is_valid_metadata_uri(
         b"ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi/1.json"
     ));
@@ -48,7 +56,9 @@ fn metadata_uri_accepts_cid_and_path() {
 
 #[test]
 fn metadata_uri_rejects_bad_scheme_cid_or_path() {
-    assert!(!is_valid_metadata_uri(b"https://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"));
+    assert!(!is_valid_metadata_uri(
+        b"https://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"
+    ));
     assert!(!is_valid_metadata_uri(b"ipfs://not-a-cid"));
     assert!(!is_valid_metadata_uri(
         b"ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG/a b"

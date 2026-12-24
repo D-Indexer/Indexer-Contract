@@ -192,11 +192,13 @@ impl State {
 }
 
 fn parse_u32(raw: &str) -> Result<u32, String> {
-    raw.parse::<u32>().map_err(|_| format!("invalid u32 {:?}", raw))
+    raw.parse::<u32>()
+        .map_err(|_| format!("invalid u32 {:?}", raw))
 }
 
 fn parse_u64(raw: &str) -> Result<u64, String> {
-    raw.parse::<u64>().map_err(|_| format!("invalid u64 {:?}", raw))
+    raw.parse::<u64>()
+        .map_err(|_| format!("invalid u64 {:?}", raw))
 }
 
 /// One difference between rebuilt and live state.
@@ -221,8 +223,18 @@ pub fn diff(rebuilt: &State, live: &State) -> Vec<Diff> {
             live: Some(admins_live.join(",")),
         });
     }
-    diff_map(&mut diffs, "folder_owner", &rebuilt.folder_owner, &live.folder_owner);
-    diff_map(&mut diffs, "owner_folder", &rebuilt.owner_folder, &live.owner_folder);
+    diff_map(
+        &mut diffs,
+        "folder_owner",
+        &rebuilt.folder_owner,
+        &live.folder_owner,
+    );
+    diff_map(
+        &mut diffs,
+        "owner_folder",
+        &rebuilt.owner_folder,
+        &live.owner_folder,
+    );
     diff_map(
         &mut diffs,
         "user_template",
@@ -250,7 +262,12 @@ pub fn diff(rebuilt: &State, live: &State) -> Vec<Diff> {
         .iter()
         .map(|(k, (id, cid))| (k.clone(), format!("{}|{}", id, cid)))
         .collect();
-    diff_map(&mut diffs, "portfolio", &portfolios_rebuilt, &portfolios_live);
+    diff_map(
+        &mut diffs,
+        "portfolio",
+        &portfolios_rebuilt,
+        &portfolios_live,
+    );
     if rebuilt.lease != live.lease {
         diffs.push(Diff {
             key: "lease".to_string(),
@@ -288,7 +305,12 @@ pub fn diff(rebuilt: &State, live: &State) -> Vec<Diff> {
             live: Some(committed_live.join(",")),
         });
     }
-    diff_map(&mut diffs, "recovery", &rebuilt.recoveries, &live.recoveries);
+    diff_map(
+        &mut diffs,
+        "recovery",
+        &rebuilt.recoveries,
+        &live.recoveries,
+    );
     diff_map(
         &mut diffs,
         "revoked_template",
@@ -353,21 +375,45 @@ mod tests {
         ];
         let state = State::replay(&events).expect("all documented topics decode");
         assert_eq!(state.admins, vec!["GADMIN".to_string()]);
-        assert_eq!(state.folder_owner.get("folder-1").map(String::as_str), Some("GOWNER"));
-        assert_eq!(state.owner_folder.get("GOWNER").map(String::as_str), Some("folder-1"));
-        assert_eq!(state.templates.get(&7), Some(&("ipfs://tmpl".to_string(), "GOWNER".to_string())));
+        assert_eq!(
+            state.folder_owner.get("folder-1").map(String::as_str),
+            Some("GOWNER")
+        );
+        assert_eq!(
+            state.owner_folder.get("GOWNER").map(String::as_str),
+            Some("folder-1")
+        );
+        assert_eq!(
+            state.templates.get(&7),
+            Some(&("ipfs://tmpl".to_string(), "GOWNER".to_string()))
+        );
         assert_eq!(state.user_template.get("GOWNER"), Some(&7));
-        assert_eq!(state.portfolios.get("GOWNER"), Some(&(7, "cid-2".to_string())));
+        assert_eq!(
+            state.portfolios.get("GOWNER"),
+            Some(&(7, "cid-2".to_string()))
+        );
         assert!(state.recoveries.is_empty());
-        assert_eq!(state.revoked_templates.get(&7).map(String::as_str), Some("GADMIN"));
-        assert_eq!(state.records.get("GOWNER").map(String::as_str), Some("payload"));
-        assert_eq!(state.payments.get("GOWNER").map(String::as_str), Some("100"));
+        assert_eq!(
+            state.revoked_templates.get(&7).map(String::as_str),
+            Some("GADMIN")
+        );
+        assert_eq!(
+            state.records.get("GOWNER").map(String::as_str),
+            Some("payload")
+        );
+        assert_eq!(
+            state.payments.get("GOWNER").map(String::as_str),
+            Some("100")
+        );
     }
 
     #[test]
     fn recovery_is_pending_until_done() {
         let pending = State::replay(&[ev(1, "rec_init", &["GOWNER", "GNEW"])]).unwrap();
-        assert_eq!(pending.recoveries.get("GOWNER").map(String::as_str), Some("GNEW"));
+        assert_eq!(
+            pending.recoveries.get("GOWNER").map(String::as_str),
+            Some("GNEW")
+        );
         let done = State::replay(&[
             ev(1, "rec_init", &["GOWNER", "GNEW"]),
             ev(2, "rec_done", &["GOWNER"]),
@@ -385,7 +431,9 @@ mod tests {
     #[test]
     fn diff_reports_new_state_maps() {
         let mut rebuilt = State::new();
-        rebuilt.records.insert("GOWNER".to_string(), "payload".to_string());
+        rebuilt
+            .records
+            .insert("GOWNER".to_string(), "payload".to_string());
         let live = State::new();
         let diffs = diff(&rebuilt, &live);
         assert!(diffs.iter().any(|d| d.key == "record:GOWNER"));

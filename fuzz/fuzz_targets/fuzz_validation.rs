@@ -40,5 +40,8 @@ fuzz_target!(|data: &[u8]| {
         *slot = *byte;
     }
     let template_id = u32::from_be_bytes(id_bytes);
-    assert_eq!(require_valid_template_id(template_id).is_ok(), template_id != 0);
+    assert_eq!(
+        require_valid_template_id(template_id).is_ok(),
+        template_id != 0
+    );
 });

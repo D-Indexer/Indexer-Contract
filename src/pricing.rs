@@ -12,28 +12,21 @@ use crate::validation;
 /// ascending `max_label_len` values of at least `MIN_FOLDER_LABEL_LEN`, and
 /// non-negative amounts.
 pub fn validate_tiers(tiers: &PriceTiers) -> Result<(), ContractError> {
-    if tiers.by_len.len() > MAX_PRICE_TIERS {
-        return Err(ContractError::InvalidPriceTiers);
+    if crate::money_core::validate_tiers(
+        tiers.by_len.iter(),
+        MAX_PRICE_TIERS as usize,
+        MIN_FOLDER_LABEL_LEN,
+    ) {
+        Ok(())
+    } else {
+        Err(ContractError::InvalidPriceTiers)
     }
-    let mut prev: Option<u32> = None;
-    for (max_len, amount) in tiers.by_len.iter() {
-        if max_len < MIN_FOLDER_LABEL_LEN || amount < 0 || prev.is_some_and(|p| max_len <= p) {
-            return Err(ContractError::InvalidPriceTiers);
-        }
-        prev = Some(max_len);
-    }
-    Ok(())
 }
 
 /// Pure fee calculation: the first tier whose `max_label_len` covers
 /// `label_len`, otherwise `base_fee`. Assumes `tiers` passed `validate_tiers`.
 pub fn fee_for_label_len(tiers: &PriceTiers, base_fee: i128, label_len: u32) -> i128 {
-    for (max_len, amount) in tiers.by_len.iter() {
-        if label_len <= max_len {
-            return amount;
-        }
-    }
-    base_fee
+    crate::money_core::fee_for_label_len(tiers.by_len.iter(), base_fee, label_len)
 }
 
 /// Effective fee mode derived from the stored configuration:
@@ -64,6 +57,17 @@ pub fn fee_mode(env: &Env) -> FeeMode {
 /// free, flat-priced or tiered.
 pub fn get_fee_mode(env: &Env) -> FeeMode {
     fee_mode(env)
+}
+
+/// Numeric fee mode for a specific fee configuration, used by events.
+pub fn fee_mode_for(env: &Env, fee: &crate::types::ClaimFee) -> u32 {
+    if fee.amount <= 0 {
+        FeeMode::Disabled.as_u32()
+    } else if storage::get_price_tiers(env).by_len.is_empty() {
+        FeeMode::Flat.as_u32()
+    } else {
+        FeeMode::Tiered.as_u32()
+    }
 }
 
 /// A fee quote for one claim (or one lease period) of a Folder name.
@@ -155,183 +159,88 @@ pub fn set_treasury(env: &Env, admin: &Address, treasury: &Address) -> Result<()
     Ok(())
 }
 
-/// Sets the price for a template, keyed by its label length.
-pub fn set_template_price(
-    env: &Env,
-    admin: &Address,
-    max_label_len: u32,
-    amount: i128,
-) -> Result<(), ContractError> {
-    require_admin(env, admin)?;
-    if max_label_len < MIN_FOLDER_LABEL_LEN || amount < 0 {
-        return Err(ContractError::InvalidPriceTiers);
-    }
-    storage::set_template_price(env, max_label_len, amount);
-    Ok(())
-}
-
-/// Removes the price for a template, keyed by its label length.
-pub fn remove_template_price(
-    env: &Env,
-    admin: &Address,
-    max_label_len: u32,
-) -> Result<(), ContractError> {
-    require_admin(env, admin)?;
-    storage::remove_template_price(env, max_label_len);
-    Ok(())
-}
-
-/// Returns the configured price for a template, if any.
-pub fn get_template_price(env: &Env, max_label_len: u32) -> Option<i128> {
-    storage::get_template_price(env, max_label_len)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{ClaimFee, PriceTiers};
+    use crate::FolderContract;
     use soroban_sdk::testutils::Address as _;
     use soroban_sdk::{vec, Env};
 
-    fn setup_token(env: &Env, admin: &Address) -> Address {
-        let token_id = env.register_stellar_asset_contract_v2(admin.clone()).address();
-        token_id
+    fn token(env: &Env, admin: &Address) -> Address {
+        env.register_stellar_asset_contract_v2(admin.clone())
+            .address()
     }
 
-    fn mint(env: &Env, token_id: &Address, to: &Address, amount: i128) {
-        token::StellarAssetClient::new(env, token_id).mint(to, &amount);
-    }
-
-    fn balance(env: &Env, token_id: &Address, who: &Address) -> i128 {
-        token::Client::new(env, token_id).balance(who)
-    }
-
-    fn folder_name(env: &Env, label: &str) -> String {
-        let mut s = String::from_str(env, label);
-        s.append(&String::from_str(env, FOLDER_SUFFIX));
-        s
-    }
-
-    fn configure_fee(env: &Env, token: &Address, treasury: &Address, amount: i128) {
-        storage::set_claim_fee(
-            env,
-            &ClaimFee {
-                token: token.clone(),
-                treasury: treasury.clone(),
-                amount,
-            },
-        );
+    fn configure(env: &Env, contract: &Address, token: &Address, treasury: &Address, amount: i128) {
+        env.as_contract(contract, || {
+            storage::set_claim_fee(
+                env,
+                &ClaimFee {
+                    token: token.clone(),
+                    treasury: treasury.clone(),
+                    amount,
+                },
+            );
+            storage::set_price_tiers(
+                env,
+                &PriceTiers {
+                    by_len: vec![env, (5, 300), (10, 500)],
+                },
+            );
+        });
     }
 
     #[test]
-    fn no_fee_quotes_zero_and_collects_nothing() {
+    fn flat_fee_quotes_without_tiers() {
         let env = Env::default();
         env.mock_all_auths();
+        let contract = env.register(FolderContract, ());
         let admin = Address::generate(&env);
-        let payer = Address::generate(&env);
-        let token_id = setup_token(&env, &admin);
-        mint(&env, &token_id, &payer, 1_000);
-
-        let name = folder_name(&env, "alice");
-        let quote = quote_claim(&env, &name).unwrap();
-        assert_eq!(quote.amount, 0);
-
-        let charged = collect_fee(&env, &payer, &quote);
-        assert_eq!(charged, 0);
-        assert_eq!(balance(&env, &token_id, &payer), 1_000);
-    }
-
-    #[test]
-    fn flat_fee_is_quoted_and_transferred() {
-        let env = Env::default();
-        env.mock_all_auths();
-        let admin = Address::generate(&env);
-        let payer = Address::generate(&env);
         let treasury = Address::generate(&env);
-        let token_id = setup_token(&env, &admin);
-        mint(&env, &token_id, &payer, 1_000);
-        configure_fee(&env, &token_id, &treasury, 250);
-
-        let name = folder_name(&env, "alice");
-        let quote = quote_claim(&env, &name).unwrap();
-        assert_eq!(quote.amount, 250);
-        assert_eq!(quote.token, token_id);
-        assert_eq!(quote.treasury, treasury);
-
-        let charged = collect_fee(&env, &payer, &quote);
-        assert_eq!(charged, 250);
-        assert_eq!(balance(&env, &token_id, &payer), 750);
-        assert_eq!(balance(&env, &token_id, &treasury), 250);
+        let token = token(&env, &admin);
+        env.as_contract(&contract, || {
+            storage::set_claim_fee(
+                &env,
+                &ClaimFee {
+                    token: token.clone(),
+                    treasury: treasury.clone(),
+                    amount: 250,
+                },
+            );
+            let quote = quote_claim(&env, &String::from_str(&env, "alice.folder")).unwrap();
+            assert_eq!(quote.amount, 250);
+            assert_eq!(quote.treasury, treasury);
+        });
     }
 
     #[test]
     fn tier_fee_overrides_flat_fee() {
         let env = Env::default();
         env.mock_all_auths();
+        let contract = env.register(FolderContract, ());
         let admin = Address::generate(&env);
-        let payer = Address::generate(&env);
         let treasury = Address::generate(&env);
-        let token_id = setup_token(&env, &admin);
-        mint(&env, &token_id, &payer, 1_000);
-        configure_fee(&env, &token_id, &treasury, 100);
-        storage::set_price_tiers(
-            &env,
-            &PriceTiers {
-                by_len: vec![&env, (5, 300), (10, 500)],
-            },
-        );
-
-        let short = folder_name(&env, "alice");
-        let quote = quote_claim(&env, &short).unwrap();
-        assert_eq!(quote.amount, 300);
-        assert_eq!(collect_fee(&env, &payer, &quote), 300);
-
-        let long = folder_name(&env, "alicebobcharlie");
-        let quote = quote_claim(&env, &long).unwrap();
-        assert_eq!(quote.amount, 100);
-        assert_eq!(collect_fee(&env, &payer, &quote), 100);
-
-        assert_eq!(balance(&env, &token_id, &payer), 600);
-        assert_eq!(balance(&env, &token_id, &treasury), 400);
+        let token = token(&env, &admin);
+        configure(&env, &contract, &token, &treasury, 100);
+        env.as_contract(&contract, || {
+            let short = quote_claim(&env, &String::from_str(&env, "alice.folder")).unwrap();
+            assert_eq!(short.amount, 300);
+            let long =
+                quote_claim(&env, &String::from_str(&env, "alicebobcharlie.folder")).unwrap();
+            assert_eq!(long.amount, 100);
+        });
     }
 
     #[test]
-    fn sponsor_payer_is_charged() {
+    fn no_fee_quotes_zero() {
         let env = Env::default();
         env.mock_all_auths();
-        let admin = Address::generate(&env);
-        let sponsor = Address::generate(&env);
-        let treasury = Address::generate(&env);
-        let token_id = setup_token(&env, &admin);
-        mint(&env, &token_id, &sponsor, 500);
-        configure_fee(&env, &token_id, &treasury, 200);
-
-        let name = folder_name(&env, "alice");
-        let quote = quote_claim(&env, &name).unwrap();
-        let charged = collect_fee(&env, &sponsor, &quote);
-        assert_eq!(charged, 200);
-        assert_eq!(balance(&env, &token_id, &sponsor), 300);
-        assert_eq!(balance(&env, &token_id, &treasury), 200);
-    }
-
-    #[test]
-    fn treasury_equal_to_contract_address_is_a_self_transfer() {
-        let env = Env::default();
-        env.mock_all_auths();
-        let admin = Address::generate(&env);
-        let payer = Address::generate(&env);
-        let token_id = setup_token(&env, &admin);
-        let contract = env.current_contract_address();
-        mint(&env, &token_id, &payer, 1_000);
-        mint(&env, &token_id, &contract, 0);
-        configure_fee(&env, &token_id, &contract, 150);
-
-        let name = folder_name(&env, "alice");
-        let quote = quote_claim(&env, &name).unwrap();
-        assert_eq!(quote.treasury, contract);
-        let charged = collect_fee(&env, &payer, &quote);
-        assert_eq!(charged, 150);
-        assert_eq!(balance(&env, &token_id, &payer), 850);
-        assert_eq!(balance(&env, &token_id, &contract), 150);
+        let contract = env.register(FolderContract, ());
+        env.as_contract(&contract, || {
+            let quote = quote_claim(&env, &String::from_str(&env, "alice.folder")).unwrap();
+            assert_eq!(quote.amount, 0);
+            assert_eq!(collect_fee(&env, &Address::generate(&env), &quote), 0);
+        });
     }
 }

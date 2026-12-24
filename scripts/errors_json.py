@@ -24,7 +24,7 @@ USER_PREFIX = "User message:"
 
 VARIANT = re.compile(r"^\s*([A-Z][A-Za-z0-9]*)\s*=\s*(\d+)\s*,?\s*$")
 README_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*`?([A-Z][A-Za-z0-9]*)`?\s*\|")
-TS_ENTRY = re.compile(r"^\s*(\d+)\s*:\s*['\"]([A-Z][A-Za-z0-9]*)['\"]\s*,?\s*$")
+TS_ENTRY = re.compile(r"^\s*([A-Z][A-Za-z0-9]*)\s*:\s*(\d+)\s*,?\s*$")
 REFERENCE = re.compile(r"ContractError::([A-Za-z][A-Za-z0-9]*)")
 
 
@@ -74,6 +74,58 @@ def check_references(errors):
         raise ValueError(f"undefined ContractError variant(s) referenced: {details}")
 
 
+ERRORS_JSON = OUT
+TS_MAP = TS_OUT
+ERRORS_BEGIN = "<!-- BEGIN GENERATED:errors -->"
+ERRORS_END = "<!-- END GENERATED:errors -->"
+
+
+def referenced_variants(source):
+    """Return the set of ContractError variants referenced in Rust source."""
+    return set(REFERENCE.findall(source))
+
+
+def render_json(errors):
+    return render(errors)
+
+
+def render_errors_block(errors):
+    rows = ["| Code | Error | Code | Error |", "| --- | --- | --- | --- |"]
+    ordered = sorted(errors, key=lambda e: e["code"])
+    for i in range(0, len(ordered), 2):
+        left = ordered[i]
+        right = ordered[i + 1] if i + 1 < len(ordered) else None
+        left_cell = f"`{left['name']}`"
+        right_cell = f"`{right['name']}`" if right else ""
+        right_code = str(right["code"]) if right else ""
+        rows.append(
+            f"| {left['code']} | {left_cell} | {right_code} | {right_cell} |"
+        )
+    return "\n".join(rows)
+
+
+def render_readme(errors):
+    text = README.read_text()
+    pattern = re.compile(
+        re.escape(ERRORS_BEGIN) + r".*?" + re.escape(ERRORS_END), re.DOTALL
+    )
+    replacement = f"{ERRORS_BEGIN}\n{render_errors_block(errors)}\n{ERRORS_END}"
+    if not pattern.search(text):
+        raise ValueError("README.md is missing the generated errors markers")
+    return pattern.sub(lambda _m: replacement, text, count=1)
+
+
+def render_ts(errors):
+    text = TS_MAP.read_text()
+    start = text.index("export const ErrorCode = {")
+    body_start = start + len("export const ErrorCode = {")
+    end = text.index("} as const;", body_start)
+    entries = "\n" + "".join(
+        f"  {e['name']}: {e['code']},\n" for e in sorted(errors, key=lambda e: e["code"])
+    )
+    return text[:body_start] + entries + text[end:]
+
+
 def render(errors):
     return json.dumps(errors, indent=2) + "\n"
 
@@ -88,7 +140,13 @@ def check_lock(errors, existing):
 
     Returns a list of human-readable violations (empty when valid).
     """
-    current = {e["name"]: e["code"] for e in errors}
+    if isinstance(errors, list) and isinstance(existing, dict):
+        current = {e["name"]: e["code"] for e in errors}
+        existing = dict(existing)
+    else:
+        old = errors if isinstance(errors, dict) else {e["name"]: e["code"] for e in errors}
+        current = existing if isinstance(existing, dict) else {e["name"]: e["code"] for e in existing}
+        existing = dict(old)
     problems = []
     for name, code in existing.items():
         if name not in current:
@@ -139,21 +197,33 @@ def check_sources(errors):
     expected = render(errors)
     if not OUT.exists() or OUT.read_text() != expected:
         problems.append("errors.json is stale; run: python3 scripts/errors_json.py")
-    pairs = sorted((e["code"], e["name"]) for e in errors)
     if not README.exists():
         problems.append("README.md is missing")
-    elif sorted(parse_readme(README.read_text())) != pairs:
-        problems.append(
-            "README.md error-code table disagrees with src/errors.rs; "
-            "run: python3 scripts/errors_json.py"
-        )
+    else:
+        readme = README.read_text()
+        try:
+            rendered_readme = render_readme(errors)
+        except ValueError as exc:
+            problems.append(str(exc))
+        else:
+            if rendered_readme != readme:
+                problems.append(
+                    "README.md error-code table disagrees with src/errors.rs; "
+                    "run: python3 scripts/errors_json.py"
+                )
     if not TS_OUT.exists():
         problems.append(f"{TS_OUT.relative_to(ROOT)} is missing")
-    elif sorted(parse_ts(TS_OUT.read_text())) != pairs:
-        problems.append(
-            f"{TS_OUT.relative_to(ROOT)} disagrees with src/errors.rs; "
-            "run: python3 scripts/errors_json.py"
-        )
+    else:
+        try:
+            rendered_ts = render_ts(errors)
+        except ValueError as exc:
+            problems.append(str(exc))
+        else:
+            if rendered_ts != TS_OUT.read_text():
+                problems.append(
+                    f"{TS_OUT.relative_to(ROOT)} disagrees with src/errors.rs; "
+                    "run: python3 scripts/errors_json.py"
+                )
     return problems
 
 
@@ -197,6 +267,8 @@ def main(argv):
             return 1
         return 0
     OUT.write_text(render(errors))
+    README.write_text(render_readme(errors))
+    TS_OUT.write_text(render_ts(errors))
     return 0
 
 

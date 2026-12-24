@@ -49,6 +49,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Portfolio transfer | ⬜ | Portfolios are bound to the minting address; this is not a transferable token standard ([#141](https://github.com/D-Indexer/Indexer-Contract/issues/141)) |
 | Contract upgrade entry point | ✅ | Timelocked (~3 days) via `AdminOp::Upgrade(wasm_hash)`; the queued hash is emitted in `adm_q` |
 | Fuzz / property tests | ⬜ | Validation is covered by example-based unit tests only ([#136](https://github.com/D-Indexer/Indexer-Contract/issues/136)) |
+| Formal verification | ✅ | Kani proofs cover royalty split, fee tiers, renewal arithmetic and withdrawal accounting ([docs/KANI.md](docs/KANI.md)); `scripts/kani-seeded-mutants.sh` checks each proof rejects a seeded bug |
 | Mainnet deployment | ⬜ | See [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) and [#127](https://github.com/D-Indexer/Indexer-Contract/issues/127) |
 
 ## Quick start
@@ -403,28 +404,41 @@ fixture, `errors.json`, this README and `src/errors.rs`) is in
 
 <!-- BEGIN GENERATED:errors -->
 | Code | Error | Code | Error |
-|---|---|---|---|
-| 1 | `AlreadyInitialized` | 11 | `AdminNotFound` |
-| 2 | `NotInitialized` | 12 | `CannotRemoveLastAdmin` |
-| 3 | `FolderNameTaken` | 13 | `PortfolioAlreadyMinted` |
-| 4 | `FolderNotFound` | 14 | `InvalidMetadataURI` |
-| 5 | `PortfolioNotFound` | 15 | `TemplateAlreadyExists` |
-| 6 | `TemplateNotFound` | 16 | `FolderAlreadyClaimed` |
-| 7 | `Unauthorized` | 17 | `InvalidTemplateID` |
-| 8 | `InvalidCID` | 18 | `TemplateLimitReached` |
-| 9 | `InvalidFolderName` | 19 | `TooManyAdmins` |
-| 10 | `AdminAlreadyExists` | 20 | `InvalidAmount` |
-| 21 | `InsufficientBalance` | 22 | `AdminChangeNotFound` |
-| 23 | `AdminChangeNotReady` | 24 | `AdminChangeQueueFull` |
-| 25 | `FolderExpired` | 26 | `InvalidPriceTiers` |
-| 27 | `InvalidRenewal` | 28 | `LeasesDisabled` |
-| 29 | `CommitmentNotFound` | 30 | `CommitmentMismatch` |
-| 31 | `RevealTooEarly` | 32 | `InvalidGuardians` |
-| 33 | `NotGuardian` | 34 | `RecoveryInProgress` |
-| 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
-| 37 | `AlreadyApproved` | 38 | `SponsorshipExpired` |
-| 39 | `WithdrawDestinationNotAllowed` | 40 | `WithdrawTimelockRequired` |
-| 41 | `DailyWithdrawLimitExceeded` | | |
+| --- | --- | --- | --- |
+| 1 | `AlreadyInitialized` | 2 | `NotInitialized` |
+| 3 | `FolderNameTaken` | 4 | `FolderNotFound` |
+| 5 | `PortfolioNotFound` | 6 | `TemplateNotFound` |
+| 7 | `Unauthorized` | 8 | `InvalidCID` |
+| 9 | `InvalidFolderName` | 10 | `AdminAlreadyExists` |
+| 11 | `AdminNotFound` | 12 | `CannotRemoveLastAdmin` |
+| 13 | `PortfolioAlreadyMinted` | 14 | `InvalidMetadataURI` |
+| 15 | `TemplateAlreadyExists` | 16 | `FolderAlreadyClaimed` |
+| 17 | `InvalidTemplateID` | 18 | `TemplateLimitReached` |
+| 19 | `TooManyAdmins` | 20 | `InvalidAmount` |
+| 21 | `InsufficientBalance` | 22 | `AddressBlocked` |
+| 23 | `CannotBlockAdmin` | 24 | `InvalidPortfolioFlag` |
+| 25 | `SubmissionNotFound` | 26 | `SubmissionQueueFull` |
+| 27 | `InvalidLeaseConfig` | 28 | `InvalidRenewal` |
+| 29 | `LeasesDisabled` | 30 | `InvalidPriceTiers` |
+| 31 | `InvalidFee` | 32 | `FolderExpired` |
+| 33 | `AdminChangeQueueFull` | 34 | `AdminChangeNotFound` |
+| 35 | `AdminChangeNotReady` | 36 | `FolderRevoked` |
+| 37 | `AdminQuorumTooLow` | 38 | `AlreadyApproved` |
+| 39 | `CidBadPrefix` | 40 | `CommitmentMismatch` |
+| 41 | `CommitmentNotFound` | 42 | `FolderNameBadChars` |
+| 43 | `FolderNameBadHyphen` | 44 | `FolderNameTooLong` |
+| 45 | `FolderNameTooShort` | 46 | `InvalidBatchSize` |
+| 47 | `InvalidConfig` | 48 | `InvalidGuardians` |
+| 49 | `InvalidPrice` | 50 | `InvalidReasonCode` |
+| 51 | `InvalidRecordKey` | 52 | `InvalidRecordValue` |
+| 53 | `InvalidRoyaltyShare` | 54 | `NotGuardian` |
+| 55 | `PortfolioLimitReached` | 56 | `RecordLimitReached` |
+| 57 | `RecordNotFound` | 58 | `RecoveryInProgress` |
+| 59 | `RecoveryNotFound` | 60 | `RecoveryNotReady` |
+| 61 | `RevealTooEarly` | 62 | `TokenNotFound` |
+| 63 | `TreasuryNotSet` | 64 | `RevealWindowClosed` |
+| 65 | `TimelockRequired` | 66 | `DailyWithdrawLimitExceeded` |
+| 67 | `RecoveryNotCancellable` | 68 | `RecoveryCooldownActive` |
 <!-- END GENERATED:errors -->
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),

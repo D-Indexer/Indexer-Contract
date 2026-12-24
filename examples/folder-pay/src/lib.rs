@@ -1,6 +1,8 @@
 #![no_std]
 
-use soroban_sdk::{contract, contractclient, contracterror, contractimpl, token, Address, Env, String};
+use soroban_sdk::{
+    contract, contractclient, contracterror, contractimpl, token, Address, Env, String,
+};
 
 /// Minimal cross-contract interface exposed by the Indexer Folder contract.
 #[contractclient(name = "FolderResolverClient")]

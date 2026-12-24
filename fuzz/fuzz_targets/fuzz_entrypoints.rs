@@ -57,13 +57,21 @@ fuzz_target!(|data: &[u8]| {
                 let _ = client.try_claim_folder(user, &names[pick % names.len()]);
             }
             1 => {
-                let _ = client.try_register_template(&admin, &((pick % 3) as u32 + 1), &uris[pick % uris.len()]);
+                let _ = client.try_register_template(
+                    &admin,
+                    &((pick % 3) as u32 + 1),
+                    &uris[pick % uris.len()],
+                );
             }
             2 => {
                 let _ = client.try_set_user_template(user, &((pick % 3) as u32 + 1));
             }
             3 => {
-                let _ = client.try_mint_portfolio(user, &((pick % 3) as u32 + 1), &cids[pick % cids.len()]);
+                let _ = client.try_mint_portfolio(
+                    user,
+                    &((pick % 3) as u32 + 1),
+                    &cids[pick % cids.len()],
+                );
             }
             4 => {
                 let _ = client.try_update_portfolio(user, &cids[pick % cids.len()]);
