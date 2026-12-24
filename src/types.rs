@@ -49,6 +49,18 @@ pub struct PriceTiers {
     pub by_len: Vec<(u32, i128)>,
 }
 
+/// Price for a paid template: the buyer pays `amount` of `token`, the
+/// designer accrues `amount * designer_bps / 10_000`, and the treasury gets
+/// the remainder.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplatePrice {
+    pub designer: Address,
+    pub token: Address,
+    pub amount: i128,
+    pub designer_bps: u32,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeaseConfig {

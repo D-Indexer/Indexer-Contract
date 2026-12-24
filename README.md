@@ -311,9 +311,12 @@ Notes:
   Each call is capped at `MAX_WITHDRAW_PER_CALL` (`src/constants.rs`) and amounts must be
   positive and not above the balance.
 - **Paid templates.** `set_treasury` sets the address that receives the designer/treasury split,
-  and `set_template_price` / `remove_template_price` set or clear the price of a registered
-  template (`get_template_price` reads it back). A price must be positive; `remove_template_price`
-  makes the template free again.
+  and `set_template_price(admin, template_id, price: TemplatePrice)` /
+  `remove_template_price` set or clear the price of a registered template
+  (`get_template_price` reads it back). `TemplatePrice` carries `designer`, `token`, `amount` and
+  `designer_bps`; `amount` must be positive and `designer_bps` at most `MAX_BPS` (10 000), with
+  the designer share accrued for pull-based `claim_royalties`. `remove_template_price` makes the
+  template free again.
 - **Text records and payment address.** `set_text_record` stores a key/value pair per owner
   (keys and values are length- and shape-checked, see [docs/VALIDATION.md](docs/VALIDATION.md)),
   and `set_payment_address` stores the address the owner wants payments sent to. Both are

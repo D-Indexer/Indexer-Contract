@@ -2,10 +2,18 @@
 // conversions) live in `crate::time` so that the two bases cannot be mixed.
 // Re-exported here for backwards compatibility with existing imports.
 pub use crate::time::{
-    ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT,
-    INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
-    PERSISTENT_LIFETIME_THRESHOLD,
+    ADMIN_TIMELOCK_LEDGERS, ADMIN_TIMELOCK_SECONDS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT,
+    INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    RECOVERY_DELAY_SECONDS,
 };
+
+/// Guard against shipping the short-delay e2e build as a release artifact.
+/// `debug_assertions` is off in the optimized/release profile, so enabling the
+/// feature there is a hard compile error.
+#[cfg(all(feature = "testing-short-delays", not(debug_assertions)))]
+compile_error!(
+    "feature `testing-short-delays` must not be enabled in release builds;      use it only for local/e2e test networks"
+);
 
 /// Required Folder name suffix.
 pub const FOLDER_SUFFIX: &[u8] = b".folder";
@@ -94,7 +102,7 @@ pub const MAX_PENDING_TEMPLATE_SUBMISSIONS: u32 = 50;
 /// Ledger delay before a queued contract upgrade can execute. Longer than
 /// `ADMIN_TIMELOCK_LEDGERS` (3 days) so users and integrators have time to
 /// inspect the committed wasm hash before it goes live.
-pub const UPGRADE_TIMELOCK_LEDGERS: u32 = 3 * DAY_IN_LEDGERS;
+pub const UPGRADE_TIMELOCK_LEDGERS: u32 = 3 * crate::time::DAY_IN_LEDGERS.0;
 
 /// Maximum number of pending admin changes.
 pub const MAX_PENDING_ADMIN_CHANGES: u32 = 16;
@@ -131,12 +139,17 @@ pub const MAX_REVOKE_REASON: u32 = 256;
 /// ledgers, about 50 seconds). This is the front-running window: a reveal
 /// submitted earlier than this is rejected, so an observer cannot copy a
 /// commitment and reveal it in the same ledger. Unit: ledgers.
+#[cfg(not(feature = "testing-short-delays"))]
 pub const MIN_REVEAL_DELAY: u32 = 10;
+/// Short e2e value: still non-zero so a same-ledger reveal is rejected, but
+/// waitable on a local network. Unit: ledgers.
+#[cfg(feature = "testing-short-delays")]
+pub const MIN_REVEAL_DELAY: u32 = 5;
 
 /// Number of ledgers after the commitment during which a reveal is accepted
 /// (~1 day). Must be strictly greater than `MIN_REVEAL_DELAY` so there is a
 /// non-empty valid reveal window. Unit: ledgers.
-pub const REVEAL_WINDOW: u32 = DAY_IN_LEDGERS;
+pub const REVEAL_WINDOW: u32 = crate::time::DAY_IN_LEDGERS.0;
 
 /// Maximum number of guardians that can be registered for a Folder. The
 /// guardian set is loaded on recovery paths, so it is capped to keep those
@@ -146,8 +159,17 @@ pub const MAX_GUARDIANS: u32 = 5;
 /// Delay between a recovery request and its execution (~3 days). Gives the
 /// owner time to cancel a malicious recovery before it takes effect. Must be
 /// at least two days so the owner has a meaningful cancellation window.
-/// Unit: ledgers.
-pub const RECOVERY_DELAY: u32 = 3 * DAY_IN_LEDGERS;
+/// Unit: seconds (mirrors `time::RECOVERY_DELAY`; exposed as wall-clock).
+#[cfg(not(feature = "testing-short-delays"))]
+pub const RECOVERY_DELAY: u32 = 3 * 86_400;
+/// Short e2e value (20 seconds, ~4 ledgers). Unit: seconds.
+#[cfg(feature = "testing-short-delays")]
+pub const RECOVERY_DELAY: u32 = 20;
+
+/// Wall-clock admin timelock in seconds.
+pub const ADMIN_TIMELOCK_SECS: u64 = crate::time::ADMIN_TIMELOCK.0;
+/// Wall-clock recovery delay in seconds.
+pub const RECOVERY_DELAY_SECS: u64 = crate::time::RECOVERY_DELAY.0;
 
 /// Maximum royalty in basis points (100% = 10_000 bps). Bounds the royalty
 /// a template author can charge so buyers are never charged more than the
@@ -176,7 +198,10 @@ pub const ADMIN_LOG_SIZE: u32 = 50;
 // security relationships documented above so a future edit cannot silently
 // weaken the protocol.
 const _: () = assert!(REVEAL_WINDOW > MIN_REVEAL_DELAY);
-const _: () = assert!(RECOVERY_DELAY >= 2 * DAY_IN_LEDGERS);
+#[cfg(not(feature = "testing-short-delays"))]
+const _: () = assert!(RECOVERY_DELAY >= 2 * 86_400);
+#[cfg(feature = "testing-short-delays")]
+const _: () = assert!(RECOVERY_DELAY > 0 && MIN_REVEAL_DELAY > 0);
 const _: () = assert!(MAX_BPS <= 10_000);
 const _: () = assert!(MAX_GUARDIANS > 0);
 const _: () = assert!(MAX_CID_HISTORY > 0);

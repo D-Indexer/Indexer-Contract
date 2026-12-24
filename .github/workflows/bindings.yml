@@ -69,3 +69,93 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" bindings/ts/*.tgz --clobber
+
+  e2e-local-network:
+    name: TypeScript e2e (local network, testing-short-delays)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Stellar CLI ${{ env.STELLAR_CLI_VERSION }}
+        run: |
+          ./scripts/install-stellar-cli.sh "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Start local Stellar network (quickstart)
+        run: |
+          docker run --rm -d --name stellar -p 8000:8000 \
+            stellar/quickstart:latest --local --enable core,rpc,horizon,friendbot
+          for _ in $(seq 1 90); do
+            if curl -fsS -X POST -H 'Content-Type: application/json' \
+              --data '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' \
+              http://localhost:8000/rpc | jq -e '.result.status == "healthy"' >/dev/null 2>&1; then
+              echo "Stellar local network is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs stellar || true
+          echo "local network did not become healthy in time" >&2
+          exit 1
+
+      - name: Deploy with testing-short-delays
+        env:
+          STELLAR_IDENTITY: e2e-admin
+          ADMIN_IDENTITY: e2e-admin
+          WASM_BUILD_TARGET: build-e2e
+          FRIENDBOT_URL: http://localhost:8000/friendbot
+        run: ./scripts/deploy.sh local --fresh
+
+      - name: Export admin secret for admin-gated e2e flows
+        run: |
+          SECRET="$(python3 - <<'PY' || true
+          import os, pathlib, tomllib
+          config = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config"))
+          path = config / "stellar" / "identity" / "e2e-admin.toml"
+          print(tomllib.loads(path.read_text())["secret_key"])
+          PY
+          )"
+          if [[ -z "$SECRET" ]]; then
+            SECRET="$(stellar keys show e2e-admin 2>/dev/null | grep -oE 'S[A-Z2-7]{55}' | head -1 || true)"
+          fi
+          test -n "$SECRET" || { echo "could not read e2e-admin secret" >&2; exit 1; }
+          echo "::add-mask::$SECRET"
+          echo "E2E_ADMIN_SECRET=$SECRET" >> "$GITHUB_ENV"
+
+      - name: Create test SAC token for the royalty flow
+        run: |
+          ADMIN_ADDRESS="$(stellar keys address e2e-admin)"
+          stellar contract asset deploy \
+            --asset "E2E:${ADMIN_ADDRESS}" \
+            --source e2e-admin \
+            --network local \
+            --rpc-url http://localhost:8000/rpc \
+            --network-passphrase "Standalone Network ; February 2017" \
+            2>&1 | tee token-deploy.log
+          TOKEN_ID="$(grep -oE 'C[A-Z2-7]{55}' token-deploy.log | tail -1)"
+          test -n "$TOKEN_ID" || { echo "could not determine test SAC token id" >&2; exit 1; }
+          echo "E2E_TOKEN_ID=$TOKEN_ID" >> "$GITHUB_ENV"
+
+      - name: Generate TypeScript bindings and install test deps
+        working-directory: clients/ts-e2e
+        run: |
+          npm run bindings
+          npm ci
+
+      - name: Typecheck
+        working-directory: clients/ts-e2e
+        run: npm run typecheck
+
+      - name: Run e2e suite
+        working-directory: clients/ts-e2e
+        run: npm test

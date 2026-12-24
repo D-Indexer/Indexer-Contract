@@ -175,7 +175,7 @@ else
 fi
 
 echo "==> Building optimized WASM"
-make -s build-optimized >/dev/null
+make -s "${WASM_BUILD_TARGET:-build-optimized}" >/dev/null
 LOCAL_HASH="$(sha256sum "$WASM" | cut -d' ' -f1)"
 echo "    local wasm sha256: $LOCAL_HASH"
 SAVED_HASH="$(state .wasm_hash)"

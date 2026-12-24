@@ -1,4 +1,4 @@
-.PHONY: errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
+.PHONY: errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized build-e2e optimize-wasm wasm-hash script-check snapshot-list check clean docker-build
 
 STELLAR_CLI_VERSION ?= 28.1.0
 WASM_OUT_DIR := target/stellar
@@ -62,6 +62,13 @@ build-optimized:
 	# SEP-0055 revision 0.4.1 (Updated 2025-03-12): deterministic source metadata.
 	stellar contract build --locked --optimize --meta source_repo=github:D-Indexer/Indexer-Contract --out-dir $(WASM_OUT_DIR)
 	@sha256sum $(OPTIMIZED_WASM)
+
+# E2E-only build: shrinks commit-reveal, recovery and admin-timelock delays so
+# the TypeScript suite does not have to wait days. NEVER release this wasm;
+# release.yml and a compile_error guard reject the feature in release builds.
+build-e2e:
+	@command -v stellar >/dev/null || { echo "stellar CLI not found (expected $(STELLAR_CLI_VERSION))" >&2; exit 1; }
+	stellar contract build --locked --features testing-short-delays --meta source_repo=github:D-Indexer/Indexer-Contract --out-dir $(WASM_OUT_DIR)
 
 # Dedicated build path for the JS binding crate (wasm32-unknown-unknown).
 build-js:

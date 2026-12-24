@@ -30,6 +30,13 @@ license = "MIT"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Shrinks ledger/wall-clock delays so the TypeScript e2e suite can exercise
+# time-dependent flows on a local network. Never enable this in a release
+# build: a compile-time guard below turns it into a build error when debug
+# assertions are off, and release.yml rejects it explicitly.
+testing-short-delays = []
+
 [dependencies]
 soroban-sdk = { workspace = true }
 

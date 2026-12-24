@@ -33,6 +33,20 @@ jobs:
       - name: Verify errors.json is current
         run: python3 scripts/errors_json.py --check
 
+      - name: Guard release build against testing-short-delays
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              manifest = tomllib.load(f)
+          default = manifest.get("features", {}).get("default", [])
+          if "testing-short-delays" in default:
+              raise SystemExit(
+                  "testing-short-delays must never be a default feature in a release build"
+              )
+          print("ok: testing-short-delays is not enabled by default")
+          PY
+
       - name: Build release wasm without a cache
         run: make build-optimized
 
