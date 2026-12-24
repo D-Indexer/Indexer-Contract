@@ -1,7 +1,9 @@
-use soroban_sdk::{symbol_short, Address, Env, String, Vec};
+use soroban_sdk::{symbol_short, Address, BytesN, Env, String, Vec};
 
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
-use crate::constants::{MAX_PENDING_TEMPLATE_SUBMISSIONS, MAX_TEMPLATES};
+use crate::constants::{
+    MAX_BATCH_REGISTER, MAX_PENDING_TEMPLATE_SUBMISSIONS, MAX_TEMPLATE_PAGE_SIZE, MAX_TEMPLATES,
+};
 use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
@@ -33,17 +35,45 @@ pub fn plan_register_template(
         return Err(ContractError::TemplateLimitReached);
     }
 
+    let _ = list;
     let template = Template {
         template_id,
         metadata_uri: metadata_uri.clone(),
         creator: admin.clone(),
     };
-    storage::save_template_with_list(env, &template, list);
-    events::template_registered(env, template_id, metadata_uri, admin);
-    if let Some(content_sha256) = content_sha256 {
-        storage::set_template_hash(env, template_id, content_sha256);
-        events::template_hash_registered(env, template_id, content_sha256);
-    }
+    Ok(RegisterTemplatePlan { template })
+}
+
+fn apply_register_plan(env: &Env, plan: &RegisterTemplatePlan, metadata_uri: &String, admin: &Address) {
+    let list = storage::get_template_list(env);
+    storage::save_template_with_list(env, &plan.template, list);
+    events::template_registered(env, plan.template.template_id, metadata_uri, admin);
+}
+
+pub fn register_template(
+    env: &Env,
+    admin: &Address,
+    template_id: u32,
+    metadata_uri: &String,
+) -> Result<(), ContractError> {
+    let plan = plan_register_template(env, admin, template_id, metadata_uri)?;
+    apply_register_plan(env, &plan, metadata_uri, admin);
+    Ok(())
+}
+
+/// Registers a template together with its content hash and emits both
+/// `tmpl_reg` and `tmpl_hash`.
+pub fn register_template_with_hash(
+    env: &Env,
+    admin: &Address,
+    template_id: u32,
+    metadata_uri: &String,
+    content_sha256: &BytesN<32>,
+) -> Result<(), ContractError> {
+    let plan = plan_register_template(env, admin, template_id, metadata_uri)?;
+    apply_register_plan(env, &plan, metadata_uri, admin);
+    storage::set_template_hash(env, template_id, content_sha256);
+    events::template_hash_registered(env, template_id, content_sha256);
     Ok(())
 }
 
@@ -92,6 +122,51 @@ pub fn get_template(env: &Env, template_id: u32) -> Result<Template, ContractErr
 
 pub fn list_templates(env: &Env) -> Vec<u32> {
     storage::get_template_list(env)
+}
+
+/// Returns up to `MAX_TEMPLATE_PAGE_SIZE` templates starting at `start`.
+pub fn list_templates_page(env: &Env, start: u32, limit: u32) -> Vec<Template> {
+    let ids = storage::get_template_list(env);
+    let mut out = Vec::new(env);
+    if start >= ids.len() || limit == 0 {
+        return out;
+    }
+    let cap = limit.min(MAX_TEMPLATE_PAGE_SIZE);
+    let mut i = start;
+    while i < ids.len() && out.len() < cap {
+        if let Some(id) = ids.get(i) {
+            if let Some(template) = storage::get_template(env, id) {
+                out.push_back(template);
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    out
+}
+
+/// Templates are always allowed once registered; retained as an extension point.
+pub fn require_template_allowed(env: &Env, template_id: u32) -> Result<(), ContractError> {
+    storage::get_template(env, template_id).ok_or(ContractError::TemplateNotFound)?;
+    Ok(())
+}
+
+/// The current schema supports every registered template.
+pub fn require_schema_supported(_env: &Env, _template_id: u32) -> Result<(), ContractError> {
+    Ok(())
+}
+
+/// Keeps the owner's template selection and the global usage counters in sync
+/// with a freshly minted portfolio.
+pub fn sync_user_template_usage(env: &Env, owner: &Address, template_id: u32) {
+    let previous = storage::get_user_template(env, owner);
+    if previous == Some(template_id) {
+        return;
+    }
+    storage::set_user_template(env, owner, template_id);
+    if let Some(old_id) = previous {
+        storage::decrement_template_usage(env, old_id);
+    }
+    storage::increment_template_usage(env, template_id);
 }
 
 /// Validated, side-effect-free description of a user template assignment.

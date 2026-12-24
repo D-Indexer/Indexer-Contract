@@ -30,6 +30,10 @@ license = "MIT"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Exposes the storage `DataKey` type to off-chain tooling (tools/ledger-keys).
+lib = []
+
 [dependencies]
 soroban-sdk = { workspace = true }
 

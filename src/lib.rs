@@ -30,18 +30,25 @@ mod validation_core;
 
 #[cfg(test)]
 mod test;
+#[cfg(test)]
+mod test_adversarial_tokens;
+#[cfg(test)]
+mod test_utils;
+
+#[cfg(feature = "lib")]
+pub use crate::types::DataKey;
 
 use soroban_sdk::{
-    contract, contractimpl, symbol_short, Address, BytesN, ContractExecutable, Env, String, Vec,
+    contract, contractimpl, symbol_short, Address, BytesN, ContractExecutable, Env, String, Symbol,
+    Vec,
 };
 
-use crate::constants;
 use crate::errors::ContractError;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{
-    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
-    PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest,
-    Revocation, Template, TemplatePrice, TextRecord,
+    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, FeeMode, GuardianConfig, LeaseConfig,
+    Limits, PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest,
+    ResolveResult, ResolveStatus, Revocation, Template, TemplatePrice, TextRecord,
 };
 
 #[contract]
@@ -55,6 +62,22 @@ fn require_initialized(env: &Env) -> Result<(), ContractError> {
     }
     storage::extend_instance(env);
     Ok(())
+}
+
+fn string_to_symbol(env: &Env, key: &String) -> Symbol {
+    let bytes = key.to_bytes();
+    let mut buf = [0u8; 16];
+    let mut len = 0usize;
+    for byte in bytes.iter() {
+        if let Some(slot) = buf.get_mut(len) {
+            *slot = byte;
+            len = len.saturating_add(1);
+        }
+    }
+    match core::str::from_utf8(buf.get(..len).unwrap_or(&[])) {
+        Ok(text) => Symbol::new(env, text),
+        Err(_) => Symbol::new(env, "invalid"),
+    }
 }
 
 #[contractimpl]
@@ -180,7 +203,6 @@ impl FolderContract {
         reason_code: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        access_control::require_admin(&env, &admin)?;
         nft_mint::set_portfolio_status(&env, &admin, &owner, status, reason_code)
     }
 
@@ -235,7 +257,7 @@ impl FolderContract {
     /// Fee charged to claim `folder_name` (or to renew it for one period).
     /// Labels longer than every configured tier pay the `ClaimFee` amount.
     pub fn quote_claim(env: Env, folder_name: String) -> Result<i128, ContractError> {
-        pricing::quote_claim(&env, &folder_name)
+        pricing::quote_claim(&env, &folder_name).map(|quote| quote.amount)
     }
 
     // ── Leases ────────────────────────────────────────────────────────────────
@@ -256,7 +278,6 @@ impl FolderContract {
         grace_days: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        access_control::require_admin(&env, &admin)?;
         if period_days > 0
             && (period_days < constants::MIN_LEASE_PERIOD_DAYS
                 || grace_days < constants::MIN_GRACE_DAYS
@@ -265,8 +286,8 @@ impl FolderContract {
             return Err(ContractError::InvalidLeaseConfig);
         }
         let config = (period_days > 0).then(|| LeaseConfig {
-            period_secs: Seconds::days(period_days).get(),
-            grace_secs: Seconds::days(grace_days).get(),
+            period_secs: Seconds::days(period_days as u64).get(),
+            grace_secs: Seconds::days(grace_days as u64).get(),
         });
         access_control::queue_lease_config(&env, &admin, &config)
     }
@@ -359,10 +380,16 @@ impl FolderContract {
         economics::is_withdraw_destination_allowed(&env, &destination)
     }
 
-    /// Returns the amount of `token` currently withdrawable by the treasury
-    /// (`balance - liabilities`).
+    /// Returns the amount of `token` currently withdrawable by the treasury:
+    /// `min(reported balance, tracked inflows) - liabilities`.
     pub fn withdrawable_balance(env: Env, token: Address) -> i128 {
         economics::withdrawable_balance(&env, &token)
+    }
+
+    /// Returns the contract-tracked token balance (fees and royalties that
+    /// entered through tracked paths), independent of token-reported balance.
+    pub fn tracked_balance(env: Env, token: Address) -> i128 {
+        economics::tracked_balance(&env, &token)
     }
 
     // ── Royalties ─────────────────────────────────────────────────────────────
@@ -384,24 +411,9 @@ impl FolderContract {
         royalties::claim_royalties(&env, &designer, &token)
     }
 
-    /// Replaces the length-based premium tiers (at most 5, sorted, validated).
-    /// Labels longer than every tier pay the `ClaimFee` amount.
-    pub fn set_price_tiers(
-        env: Env,
-        admin: Address,
-        tiers: PriceTiers,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        pricing::set_price_tiers(&env, &admin, &tiers)
-    }
-
-    pub fn get_price_tiers(env: Env) -> PriceTiers {
-        storage::get_price_tiers(&env)
-    }
-
-    /// Fee charged to claim `folder_name` (or to renew it for one period).
-    pub fn quote_claim(env: Env, folder_name: String) -> Result<i128, ContractError> {
-        pricing::quote_claim(&env, &folder_name)
+    /// Total accrued claimable royalty liabilities for `token`.
+    pub fn get_liabilities(env: Env, token: Address) -> i128 {
+        economics::liabilities(&env, &token)
     }
 
     /// Returns this contract's balance of `token`.
@@ -426,10 +438,10 @@ impl FolderContract {
         env: Env,
         admin: Address,
         template_id: u32,
-        price: i128,
+        price: TemplatePrice,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        royalties::set_template_price(&env, &admin, template_id, price)
+        royalties::set_template_price(&env, &admin, template_id, &price)
     }
 
     /// Removes the royalty price for `template_id`. Admin only.
@@ -540,7 +552,7 @@ impl FolderContract {
             &owner,
             &folder_name,
             max_fee,
-            Ledgers::new(deadline_ledger),
+            deadline_ledger,
         )
     }
 
@@ -585,6 +597,8 @@ impl FolderContract {
         value: String,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        validation::require_valid_record_key_string(&key)?;
+        let key = string_to_symbol(&env, &key);
         identity_map::set_record(&env, &owner, &key, &value)
     }
 
@@ -595,36 +609,25 @@ impl FolderContract {
         key: String,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        validation::require_valid_record_key_string(&key)?;
+        let key = string_to_symbol(&env, &key);
         identity_map::remove_record(&env, &owner, &key)
     }
 
     /// Returns the text record stored under `key` for `owner`, if any.
     pub fn get_record(env: Env, owner: Address, key: String) -> Option<TextRecord> {
-        identity_map::get_record(&env, &owner, &key)
+        validation::require_valid_record_key_string(&key).ok()?;
+        let folder_name = storage::get_owner_folder(&env, &owner)?;
+        let key = string_to_symbol(&env, &key);
+        identity_map::get_record(&env, &folder_name, &key).ok()
     }
 
     // ── Payment address ───────────────────────────────────────────────────────
 
-    /// Sets the payment address for `owner`'s Folder. Owner only.
-    pub fn set_payment_address(
-        env: Env,
-        owner: Address,
-        payment: Address,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        identity_map::set_payment_address(&env, &owner, &payment)
-    }
-
-    /// Clears the payment address for `owner`'s Folder. Owner only.
-    pub fn clear_payment_address(env: Env, owner: Address) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        identity_map::clear_payment_address(&env, &owner)
-    }
-
     /// Resolves the payment address for `folder_name`, falling back to the
     /// Folder owner when no payment address is set.
     pub fn resolve_payment(env: Env, folder_name: String) -> Option<PaymentAddress> {
-        identity_map::resolve_payment(&env, &folder_name)
+        identity_map::resolve_payment(&env, &folder_name).ok()
     }
 
     // ── Recovery ──────────────────────────────────────────────────────────────
@@ -699,9 +702,16 @@ impl FolderContract {
         identity_map::set_payment_address(&env, &owner, &payment_address)
     }
 
+    /// Clears the payment address for `owner`'s Folder. Owner only.
+    pub fn clear_payment_address(env: Env, owner: Address) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::clear_payment_address(&env, &owner)
+    }
+
     /// Returns the payment address configured for `owner`, if any.
     pub fn get_payment_address(env: Env, owner: Address) -> Option<Address> {
-        identity_map::get_payment_address(&env, &owner)
+        let folder_name = storage::get_owner_folder(&env, &owner)?;
+        identity_map::get_payment_address(&env, &folder_name)
     }
 
     // ── Cross-contract resolver interface ─────────────────────────────────────
@@ -861,10 +871,10 @@ impl FolderContract {
         nft_mint::set_min_update_interval(&env, &admin, Ledgers::new(ledgers))
     }
 
-    /// Returns the active fee mode (`0` = flat claim fee, `1` = length-based
-    /// premium tiers). Pure read: no state is written.
-    pub fn get_fee_mode(env: Env) -> u32 {
-        storage::get_fee_mode(&env)
+    /// Returns the active fee mode (Disabled, Flat or Tiered). Pure read: no
+    /// state is written.
+    pub fn get_fee_mode(env: Env) -> FeeMode {
+        pricing::get_fee_mode(&env)
     }
 
     /// Minimum number of ledgers between portfolio updates (0 = unlimited).

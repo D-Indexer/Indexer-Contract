@@ -46,6 +46,32 @@ privileged role calls `access_control::require_not_blocked(env, &[...])`, which 
 | Royalty recipient | royalty payout | Ignored (skipped) | Royalties owed to a blocked address are not paid out; the payout is skipped rather than reverting unrelated mints. |
 | Template owner / usage | `set_user_template`, `mint_portfolio`, `update_portfolio` | Refused | A blocked owner cannot switch templates or mint/update a portfolio. |
 
+## Fee token policy
+
+`set_claim_fee` accepts any Soroban token contract address, not only Stellar Asset Contracts
+(SACs) on an allowlist. This is deliberate: the contract has no reliable on-chain way to
+distinguish a SAC from a custom token, and a hardcoded allowlist would make it impossible to add
+new assets without an upgrade. Admins are expected to vet a token before configuring it as the fee
+or template payment token.
+
+All money paths fail closed and do not rely on the token telling the truth:
+
+- Transfers are checked for success and any failure aborts the whole call before state is
+  committed, so a malicious token cannot leave half-applied claims, renewals, mints, royalty
+  claims or withdrawals.
+- Inflows to the contract-held treasury are tracked separately from the token's reported balance
+  (`tracked_balance`). `withdrawable_balance` is `min(reported balance, tracked inflows) -
+  liabilities`, so a token that lies about its balance cannot inflate withdrawals, and a token
+  that burns the payer's budget without crediting the contract cannot credit the treasury.
+- Royalty liabilities are still recorded independently of the token transfer, and a designer
+  payout failure leaves the accrued balance intact.
+- SAC issuer deauthorisation (payer, treasury or designer) and clawback after payment surface as
+  failed transfers or reduced reported balances; tracked accounting and the spend paths reject
+  over-withdrawal.
+
+Tests covering these behaviours live in `src/test_adversarial_tokens.rs`, backed by the
+switchable `EvilToken` in `src/test_utils.rs` and the SAC issuer flags in the SDK test environment.
+
 ## Known risks
 
 - **Recovery cancellation by a compromised owner key.** `cancel_recovery` requires only the
