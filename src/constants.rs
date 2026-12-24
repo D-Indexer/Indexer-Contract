@@ -1,11 +1,71 @@
-// Time-related constants (ledger counts, wall-clock seconds and their
-// conversions) live in `crate::time` so that the two bases cannot be mixed.
-// Re-exported here for backwards compatibility with existing imports.
-pub use crate::time::{
-    ADMIN_TIMELOCK_LEDGERS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT,
-    INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
-    PERSISTENT_LIFETIME_THRESHOLD,
-};
+// Numeric time constants used by storage, validation and the public limits
+// view. Typed (`Seconds`/`Ledgers`) equivalents live in `crate::time`.
+
+/// Number of ledgers in a day at the assumed 5-second close time.
+pub const DAY_IN_LEDGERS: u32 = 17_280;
+
+/// Persistent entry lifetime threshold (90 days in ledgers).
+pub const PERSISTENT_LIFETIME_THRESHOLD: u32 = 90 * DAY_IN_LEDGERS;
+
+/// Persistent entry bump amount (120 days in ledgers).
+pub const PERSISTENT_BUMP_AMOUNT: u32 = 120 * DAY_IN_LEDGERS;
+
+/// Instance entry lifetime threshold.
+pub const INSTANCE_LIFETIME_THRESHOLD: u32 = DAY_IN_LEDGERS;
+
+/// Instance entry bump amount.
+pub const INSTANCE_BUMP_AMOUNT: u32 = 2 * DAY_IN_LEDGERS;
+
+/// Admin timelock in ledgers (legacy ledger-based ETA).
+pub const ADMIN_TIMELOCK_LEDGERS: u32 = 3 * DAY_IN_LEDGERS;
+
+/// Admin timelock in wall-clock seconds.
+pub const ADMIN_TIMELOCK_SECS: u64 = 3 * SECONDS_PER_DAY;
+
+/// Recovery delay in wall-clock seconds.
+pub const RECOVERY_DELAY_SECS: u64 = 3 * SECONDS_PER_DAY;
+
+/// Recovery delay in wall-clock seconds (legacy name).
+pub const RECOVERY_DELAY_SECONDS: u64 = 3 * SECONDS_PER_DAY;
+
+/// Recovery delay in ledgers (legacy ledger-based ETA).
+pub const RECOVERY_DELAY_LEDGERS: u32 = 3 * DAY_IN_LEDGERS;
+
+/// Claim commitment time-to-live in ledgers.
+pub const CLAIM_COMMIT_TTL: u32 = DAY_IN_LEDGERS;
+
+/// Extra guardian approvals above the threshold that trigger the override.
+pub const RECOVERY_OVERRIDE_THRESHOLD: u32 = RECOVERY_OVERRIDE_EXTRA_APPROVALS;
+
+/// Minimum number of admins that must remain after a resignation.
+pub const MIN_ADMINS_AFTER_RESIGN: u32 = 1;
+
+/// Number of ledgers in a withdrawal "day" window.
+pub const LEDGER_DAY_SEQUENCE: u32 = DAY_IN_LEDGERS;
+
+/// Ledger window for sponsor rate limiting.
+pub const SPONSOR_CLAIM_WINDOW_LEDGERS: u32 = DAY_IN_LEDGERS;
+
+/// Maximum sponsored claims per sponsor per window.
+pub const SPONSOR_MAX_CLAIMS_PER_WINDOW: u32 = 10;
+
+/// Maximum number of templates registered in a single batch call.
+pub const MAX_BATCH_REGISTER: u32 = 20;
+
+/// Hard ceiling for the tunable Folder name length.
+pub const HARD_MAX_FOLDER_NAME_LEN: u32 = 128;
+
+/// Hard ceiling for the tunable metadata URI length.
+pub const HARD_MAX_METADATA_URI_LEN: u32 = 512;
+
+/// Hard ceiling for the tunable template count.
+pub const HARD_MAX_TEMPLATES: u32 = 1024;
+
+/// Maximum record key length in bytes.
+pub const MAX_RECORD_KEY_LEN: u32 = 16;
+
+/// Maximum record value length in bytes.
+pub const MAX_RECORD_VALUE_LEN: u32 = 256;
 
 /// Required Folder name suffix.
 pub const FOLDER_SUFFIX: &[u8] = b".folder";

@@ -14,6 +14,9 @@ soroban-sdk = { workspace = true, features = ["testutils"] }
 [dependencies.indexer-contract]
 path = ".."
 
+[dependencies.folder-differential]
+path = "../spike/differential"
+
 [[bin]]
 name = "fuzz_validation"
 path = "fuzz_targets/fuzz_validation.rs"
@@ -24,6 +27,13 @@ bench = false
 [[bin]]
 name = "fuzz_entrypoints"
 path = "fuzz_targets/fuzz_entrypoints.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_differential"
+path = "fuzz_targets/fuzz_differential.rs"
 test = false
 doc = false
 bench = false

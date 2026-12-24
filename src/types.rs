@@ -1,4 +1,6 @@
-use soroban_sdk::{contracttype, Address, BytesN, String, Vec};
+use soroban_sdk::{contracttype, Address, BytesN, String, Symbol, Vec};
+
+use crate::time::Seconds;
 
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,11 +60,6 @@ pub struct LeaseConfig {
 
 /// Effective pricing mode for `claim_folder`, exposed to UIs via
 /// `get_fee_mode()` and included in the `fee_set` event.
-///
-/// - `Disabled`: no fee is charged for any name (e.g. `amount == 0`).
-/// - `Flat`: every name is charged `ClaimFee::amount`.
-/// - `Tiered`: the price is looked up in `PriceTiers` by name length,
-///   falling back to `ClaimFee::amount` when no tier matches.
 #[contracttype]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeeMode {
@@ -71,15 +68,31 @@ pub enum FeeMode {
     Tiered,
 }
 
+impl FeeMode {
+    pub fn as_u32(self) -> u32 {
+        match self {
+            FeeMode::Disabled => 0,
+            FeeMode::Flat => 1,
+            FeeMode::Tiered => 2,
+        }
+    }
+}
+
 /// Lease snapshot stored per name at claim or renewal time.
-///
-/// `grace_secs` is captured from the `LeaseConfig` in force at that moment so
-/// that later config changes are never retroactive for existing names.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderLease {
     pub expiry: u64,
     pub grace_secs: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplatePrice {
+    pub designer: Address,
+    pub token: Address,
+    pub amount: i128,
+    pub designer_bps: u32,
 }
 
 #[contracttype]
@@ -94,15 +107,12 @@ pub struct TemplateSubmission {
 pub enum AdminOp {
     Add,
     Remove,
-    /// Queue a contract wasm upgrade. The hash must already be uploaded to
-    /// the network before the change is queued; the upgrade is applied by
-    /// `execute_admin_change` once the timelock ETA has passed.
     Upgrade(BytesN<32>),
 }
 
 /// Lease state of a folder name as reported by `resolve_with_status`.
 #[contracttype]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResolveStatus {
     Active,
     Grace,
@@ -111,9 +121,7 @@ pub enum ResolveStatus {
     Unknown,
 }
 
-/// Result of `resolve_with_status`: the current owner (only set when the
-/// lease is `Active`) together with the lease status and expiry ledger
-/// timestamp, if the name is known.
+/// Result of `resolve_with_status`.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolveResult {
@@ -127,21 +135,11 @@ pub struct ResolveResult {
 pub struct AdminChange {
     pub op: AdminOp,
     pub target: Address,
-    /// Ledger sequence at which the change becomes executable. Kept for
-    /// changes queued before the timestamp migration.
     pub eta_ledger: u32,
-    /// Wall-clock timestamp (seconds) at which the change becomes executable.
-    /// Zero for legacy entries, which are interpreted through `eta_ledger`.
-    pub eta_ts: u64,
+    pub eta_timestamp: u64,
 }
 
 /// Moderation state of an owner's portfolio.
-///
-/// - `Visible`: the portfolio is active and passes verification.
-/// - `Flagged`: the portfolio is active and passes verification, but is
-///   marked for review; the flag is surfaced through `get_portfolio_status`.
-/// - `Hidden`: the portfolio is withheld from public reads and fails
-///   `verify_portfolio`.
 #[contracttype]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortfolioStatus {
@@ -150,9 +148,26 @@ pub enum PortfolioStatus {
     Hidden,
 }
 
-/// Owner-signed intent for a sponsored claim. The owner authorises the
-/// folder name, the maximum fee the sponsor may charge and the ledger after
-/// which the intent is no longer valid.
+impl PortfolioStatus {
+    /// Legacy numeric flags: 0 Visible, 1 Hidden, 2 Flagged.
+    pub fn from_legacy(value: u32) -> PortfolioStatus {
+        match value {
+            1 => PortfolioStatus::Hidden,
+            2 => PortfolioStatus::Flagged,
+            _ => PortfolioStatus::Visible,
+        }
+    }
+
+    pub fn as_u32(self) -> u32 {
+        match self {
+            PortfolioStatus::Visible => 0,
+            PortfolioStatus::Flagged => 1,
+            PortfolioStatus::Hidden => 2,
+        }
+    }
+}
+
+/// Owner-signed intent for a sponsored claim.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SponsoredClaimIntent {
@@ -182,8 +197,7 @@ pub struct PendingWithdrawal {
     pub eta_ledger: u32,
 }
 
-/// Rolling per-day withdrawal total for a token: the ledger day the total
-/// belongs to and the amount withdrawn so far in that day.
+/// Rolling per-day withdrawal total for a token.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WithdrawDailyTotal {
@@ -191,247 +205,273 @@ pub struct WithdrawDailyTotal {
     pub amount: i128,
 }
 
+/// Tunable protocol limits stored in `Config`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub max_folder_name_len: u32,
+    pub max_metadata_uri_len: u32,
+    pub max_templates: u32,
+}
+
+/// Guardian configuration for owner recovery.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardianConfig {
+    pub guardians: Vec<Address>,
+    pub threshold: u32,
+}
+
+pub type Guardians = GuardianConfig;
+
+/// Pending guardian recovery state keyed by the original owner.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recovery {
+    pub new_owner: Address,
+    pub approvals: Vec<Address>,
+    pub initiated_ledger: u32,
+    pub initiated_at: Option<u64>,
+}
+
+/// Public view of a recovery request returned by `get_recovery_request`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryRequest {
+    pub owner: Address,
+    pub new_owner: Address,
+    pub approvals: Vec<Address>,
+    pub threshold: u32,
+    pub initiated_ledger: u32,
+    pub initiated_at: Option<u64>,
+}
+
+/// Stored claim commitment.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaimCommitment {
+    pub commitment: BytesN<32>,
+    pub ledger: u32,
+}
+
+/// Record of an admin revocation of a folder name.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revocation {
+    pub admin: Address,
+    pub reason_code: u32,
+    pub ledger: u32,
+}
+
+/// Sponsor rate-limit window state stored under `RateLimit(sponsor)`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SponsorRateLimit {
+    pub window_start_ledger: u32,
+    pub count: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdminSubject {
+    Address(Address),
+    Template(u32),
+    Folder(String),
+    None,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminLogEntry {
+    pub seq: u32,
+    pub actor: Address,
+    pub action: Symbol,
+    pub subject: AdminSubject,
+    pub ledger: u32,
+}
+
 /// Protocol limits exposed through `get_limits`.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
-    pub max_withdraw_per_call: i128,
-    pub max_withdraw_per_day: i128,
-    pub withdraw_timelock_threshold: i128,
+    pub min_folder_label_len: u32,
+    pub max_folder_name_len: u32,
+    pub folder_suffix: String,
+    pub min_ipfs_cid_len: u32,
+    pub max_ipfs_cid_len: u32,
+    pub metadata_uri_scheme: String,
+    pub max_metadata_uri_len: u32,
+    pub max_templates: u32,
+    pub max_admins: u32,
+    pub day_in_ledgers: u32,
+    pub seconds_per_day: u64,
+    pub min_reveal_delay_ledgers: u32,
+    pub reveal_window_ledgers: u32,
+    pub admin_timelock_ledgers: u32,
+    pub admin_timelock_secs: u64,
+    pub recovery_delay_secs: u64,
+    pub max_update_interval_ledgers: u32,
+    pub persistent_bump_amount: u32,
+    pub persistent_lifetime_threshold: u32,
+    pub instance_bump_amount: u32,
+    pub instance_lifetime_threshold: u32,
     pub max_lease_horizon_secs: u64,
-    pub max_revoke_reason: u32,
     pub min_reveal_delay: u32,
     pub reveal_window: u32,
-    pub max_guardians: u32,
     pub recovery_delay: u32,
-    pub max_bps: u32,
-    pub max_records: u32,
-    pub max_update_interval_ledgers: u32,
+    pub max_guardians: u32,
     pub max_cid_history: u32,
-    pub admin_log_size: u32,
 }
 
+pub type PaymentAddress = Address;
+pub type Treasury = Address;
+pub type TemplateHash = BytesN<32>;
+pub type TextRecord = String;
+
 #[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DataKey {
     AdminList,
-    // admin membership: admin -> its slot index in `AdminAt`
     Admin(Address),
     AdminIndex(u32),
-    // admin membership: number of admins, kept in sync with `Admin(Address)`
     AdminCount,
     Initialized,
-    // config: admin-tunable protocol limits
     Config,
-    // identity_map: sha256(folder_name) -> owner (current layout)
+    Limits,
+    MinUpdateInterval,
+    Treasury,
+    StorageVersion,
     FolderOwnerHash(BytesN<32>),
-    // identity_map: folder_name -> owner (legacy layout, read-only migration path)
     FolderOwner(String),
-    // identity_map: owner -> folder_name
     OwnerFolder(Address),
-    // template_registry: template_id -> Template
     Template(u32),
-    // Legacy template ID list, migrated lazily to TemplateCount/TemplatePage.
     TemplateList,
-    // user template selection: owner -> template_id
+    TemplateCount,
+    TemplatePage(u32),
     UserTemplate(Address),
-    // nft_mint: owner -> PortfolioNFT
     Portfolio(Address),
-    // nft_mint: owner -> last MAX_CID_HISTORY CidEntry values, oldest first
     PortfolioHistory(Address),
-    // token IDs: next ID to assign, starts at 1 (instance)
+    CidEntry(String),
     NextTokenId,
-    // token IDs: token_id -> owner
     TokenOwner(u64),
-    // token IDs: owner -> token_id
     OwnerToken(Address),
-    // economics: Folder claim fee configuration (instance storage)
     ClaimFee,
     FeeConfig,
     PriceTiers,
     LeaseConfig,
     FolderExpiry(String),
-    // identity_map: folder_name -> FolderLease (expiry + grace snapshot)
     FolderLease(String),
-    // admin timelock
     PendingAdminChanges,
+    LegacyPendingAdminChanges,
     NextAdminChangeId,
-    // address blocklist
     BlockedAddress(Address),
-    // portfolio moderation: owner -> PortfolioStatus
     PortfolioFlag(Address),
-    // legacy portfolio moderation: owner -> raw u32 flag, read-only migration path
     PortfolioFlagLegacy(Address),
-    // template submission queue
     TemplateSubmission(u32),
     PendingTemplateSubmissions,
     NextTemplateSubmissionId,
     TemplateDesigner(u32),
-    // template usage
     TemplateUsage(u32),
-    // royalties: accrued claimable balance per (designer, token)
     RoyaltyBalance(Address, Address),
-    // economics: total claimable liabilities per token (royalties + escrow)
     Liabilities(Address),
-    // economics: allowlisted withdrawal destinations
     WithdrawDestination(Address),
-    // economics: rolling daily withdrawal total per token
+    DailyWithdraw(Address, u64),
     WithdrawDailyTotal(Address),
-    // economics: pending timelocked allowlist changes
     PendingWithdrawAllowlistChange(u32),
     NextWithdrawAllowlistChangeId,
-    // economics: pending timelocked large withdrawals
     PendingWithdrawal(u32),
     NextPendingWithdrawalId,
-    // revocation: owner -> revocation record
-    Revocation(Address),
-    // claim commit: folder hash -> pending claim commitment
-    ClaimCommit(BytesN<32>),
-    // guardians: owner -> guardian list
+    Revocation(String),
+    ClaimCommit(Address),
     Guardians(Address),
-    // recovery: owner -> pending recovery state
-    Recovery(Address),
-    // payment address: owner -> payment address
-    PaymentAddress(Address),
-    // records: owner -> record data
-    Record(Address),
-    // records: owner -> record key list
-    RecordKeys(Address),
-    // last update: owner -> last update ledger
-    LastUpdate(Address),
-    // treasury address
-    Treasury,
-    // template price: template_id -> price
-    TemplatePrice(u32),
-    // template hash: template_id -> metadata hash
-    TemplateHash(u32),
-    // admin log: entry index -> log entry
-    AdminLog(u32),
-    // admin log: head index
-    AdminLogHead,
-    // storage schema version
-    StorageVersion,
-    // extra slots: owner -> extra slot data
-    ExtraSlots(Address),
-    // recovery: owner -> guardian configuration
     GuardianConfig(Address),
-    // rate limiting: owner -> last action ledger
-    RateLimit(Address),
-    // per-folder records: folder_name -> record value
-    FolderRecord(String),
-    // per-folder payment address: folder_name -> payment address
+    Recovery(Address),
+    RecoveryRequest(u32),
+    RecoveryRequestByOwner(Address),
+    RecoveryOwnerByRequest(u32),
+    NextRecoveryId,
+    LegacyPendingRecoveries,
+    PaymentAddress(String),
     FolderPayment(String),
+    Record(String, Symbol),
+    FolderRecord(String, Symbol),
+    RecordKeys(String),
+    FolderRecordKeys(String),
+    LastUpdate(Address),
+    TemplatePrice(u32),
+    TemplateHash(u32),
+    AdminLog(u32),
+    AdminLogHead,
+    ExtraSlots(Address),
+    ExtraSlot(u32),
+    RateLimit(Address),
+    LeaseHorizon,
 }
 
 /// Classification of a [`DataKey`] for the per-owner / per-name key registries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyScope {
-    /// Keyed by an owner `Address`; must be rekeyed on recovery and removed on revoke.
     Owner,
-    /// Keyed by a folder name `String`; must be removed on revoke.
     Name,
-    /// Not keyed by an owner or folder name.
     Global,
 }
 
-/// Compile-time exhaustiveness guard: every `DataKey` variant must be classified
-/// here. There is deliberately no wildcard arm, so adding a new variant (in
-/// particular a new `Address`-keyed one) fails to compile until it is registered.
 pub fn key_scope(key: &DataKey) -> KeyScope {
     match key {
-        // owner-keyed variants
-        DataKey::Admin(_)
-        | DataKey::OwnerFolder(_)
+        DataKey::OwnerFolder(_)
         | DataKey::UserTemplate(_)
         | DataKey::Portfolio(_)
         | DataKey::PortfolioHistory(_)
         | DataKey::OwnerToken(_)
-        | DataKey::BlockedAddress(_)
         | DataKey::PortfolioFlag(_)
-        | DataKey::LastUpdate(_)
+        | DataKey::PortfolioFlagLegacy(_)
         | DataKey::GuardianConfig(_)
-        | DataKey::Recovery(_)
-        | DataKey::RateLimit(_)
-        | DataKey::Revocation(_)
         | DataKey::Guardians(_)
-        | DataKey::PaymentAddress(_)
-        | DataKey::Record(_)
-        | DataKey::RecordKeys(_)
-        | DataKey::ExtraSlots(_) => KeyScope::Owner,
-
-        // name-keyed variants
-        DataKey::FolderOwner(_)
-        | DataKey::FolderExpiry(_)
-        | DataKey::FolderRecord(_)
-        | DataKey::FolderPayment(_) => KeyScope::Name,
-
-        // global / non-owner-keyed variants
-        DataKey::AdminList
-        | DataKey::AdminIndex(_)
-        | DataKey::AdminCount
-        | DataKey::Initialized
-        | DataKey::Config
-        | DataKey::FolderOwnerHash(_)
-        | DataKey::Template(_)
-        | DataKey::TemplateList
-        | DataKey::NextTokenId
-        | DataKey::TokenOwner(_)
-        | DataKey::ClaimFee
-        | DataKey::FeeConfig
-        | DataKey::PriceTiers
-        | DataKey::LeaseConfig
-        | DataKey::FolderLease(_)
-        | DataKey::PendingAdminChanges
-        | DataKey::NextAdminChangeId
-        | DataKey::TemplateSubmission(_)
-        | DataKey::PendingTemplateSubmissions
-        | DataKey::NextTemplateSubmissionId
-        | DataKey::TemplateDesigner(_)
-        | DataKey::TemplateUsage(_)
-        | DataKey::RoyaltyBalance(_, _)
-        | DataKey::Liabilities(_)
-        | DataKey::WithdrawDestination(_)
-        | DataKey::WithdrawDailyTotal(_)
-        | DataKey::PendingWithdrawAllowlistChange(_)
-        | DataKey::NextWithdrawAllowlistChangeId
-        | DataKey::PendingWithdrawal(_)
-        | DataKey::NextPendingWithdrawalId
+        | DataKey::Recovery(_)
         | DataKey::ClaimCommit(_)
-        | DataKey::Treasury
-        | DataKey::TemplatePrice(_)
-        | DataKey::TemplateHash(_)
-        | DataKey::AdminLog(_)
-        | DataKey::AdminLogHead
-        | DataKey::StorageVersion => KeyScope::Global,
+        | DataKey::LastUpdate(_)
+        | DataKey::ExtraSlots(_)
+        | DataKey::RateLimit(_) => KeyScope::Owner,
+
+        DataKey::FolderOwner(_)
+        | DataKey::FolderOwnerHash(_)
+        | DataKey::FolderExpiry(_)
+        | DataKey::FolderLease(_)
+        | DataKey::Revocation(_)
+        | DataKey::PaymentAddress(_)
+        | DataKey::FolderPayment(_)
+        | DataKey::Record(_, _)
+        | DataKey::FolderRecord(_, _)
+        | DataKey::RecordKeys(_)
+        | DataKey::FolderRecordKeys(_)
+        | DataKey::CidEntry(_) => KeyScope::Name,
+
+        _ => KeyScope::Global,
     }
 }
 
-/// Registry of every per-owner `DataKey` constructor. `rekey_identity`,
-/// `remove_owner_records` and `extend_owner_ttl` are generated from this list.
 pub const OWNER_KEYS: &[fn(&Address) -> DataKey] = &[
-    |a| DataKey::Admin(a.clone()),
     |a| DataKey::OwnerFolder(a.clone()),
     |a| DataKey::UserTemplate(a.clone()),
     |a| DataKey::Portfolio(a.clone()),
     |a| DataKey::PortfolioHistory(a.clone()),
     |a| DataKey::OwnerToken(a.clone()),
-    |a| DataKey::BlockedAddress(a.clone()),
     |a| DataKey::PortfolioFlag(a.clone()),
-    |a| DataKey::LastUpdate(a.clone()),
+    |a| DataKey::PortfolioFlagLegacy(a.clone()),
     |a| DataKey::GuardianConfig(a.clone()),
-    |a| DataKey::Recovery(a.clone()),
-    |a| DataKey::RateLimit(a.clone()),
-    |a| DataKey::Revocation(a.clone()),
     |a| DataKey::Guardians(a.clone()),
-    |a| DataKey::PaymentAddress(a.clone()),
-    |a| DataKey::Record(a.clone()),
-    |a| DataKey::RecordKeys(a.clone()),
+    |a| DataKey::Recovery(a.clone()),
+    |a| DataKey::ClaimCommit(a.clone()),
+    |a| DataKey::LastUpdate(a.clone()),
     |a| DataKey::ExtraSlots(a.clone()),
+    |a| DataKey::RateLimit(a.clone()),
 ];
 
-/// Registry of every per-name `DataKey` constructor, used when revoking a folder.
 pub const NAME_KEYS: &[fn(&String) -> DataKey] = &[
     |n| DataKey::FolderOwner(n.clone()),
     |n| DataKey::FolderExpiry(n.clone()),
-    |n| DataKey::FolderRecord(n.clone()),
+    |n| DataKey::FolderLease(n.clone()),
+    |n| DataKey::Revocation(n.clone()),
+    |n| DataKey::PaymentAddress(n.clone()),
     |n| DataKey::FolderPayment(n.clone()),
 ];

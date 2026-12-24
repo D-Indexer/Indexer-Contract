@@ -48,9 +48,55 @@ impl Seconds {
         self.0
     }
 
+    /// Alias for [`Seconds::value`].
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    /// Alias for [`Seconds::value`].
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// Read the current ledger timestamp as `Seconds`.
+    pub fn now(env: &Env) -> Seconds {
+        Seconds(env.ledger().timestamp())
+    }
+
+    /// Whole days as `Seconds`.
+    pub const fn days(days: u64) -> Seconds {
+        Seconds(days.saturating_mul(86_400))
+    }
+
+    /// Convert a ledger count to seconds using the default assumed close time.
+    pub fn from_ledgers(_env: &Env, ledgers: Ledgers) -> Seconds {
+        ledgers.to_seconds(ASSUMED_LEDGER_CLOSE_SECONDS)
+    }
+
+    /// Saturating addition, usable through method syntax as `a.add(b)`.
+    pub const fn add(self, other: Seconds) -> Seconds {
+        self.saturating_add(other)
+    }
+
     /// Saturating addition.
     pub const fn saturating_add(self, other: Seconds) -> Seconds {
         Seconds(self.0.saturating_add(other.0))
+    }
+
+    /// Checked addition; returns `None` on overflow.
+    pub const fn checked_add(self, other: Seconds) -> Option<Seconds> {
+        match self.0.checked_add(other.0) {
+            Some(v) => Some(Seconds(v)),
+            None => None,
+        }
+    }
+
+    /// Checked multiplication by a scalar; returns `None` on overflow.
+    pub const fn checked_mul(self, rhs: u64) -> Option<Seconds> {
+        match self.0.checked_mul(rhs) {
+            Some(v) => Some(Seconds(v)),
+            None => None,
+        }
     }
 
     /// Saturating subtraction.
@@ -129,6 +175,26 @@ impl Ledgers {
     /// The underlying raw value.
     pub const fn value(self) -> u32 {
         self.0
+    }
+
+    /// Alias for [`Ledgers::value`].
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// Alias for [`Ledgers::value`].
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// Read the current ledger sequence as `Ledgers`.
+    pub fn now(env: &Env) -> Ledgers {
+        Ledgers(env.ledger().sequence())
+    }
+
+    /// Saturating addition, usable through method syntax as `a.add(b)`.
+    pub const fn add(self, other: Ledgers) -> Ledgers {
+        self.saturating_add(other)
     }
 
     /// Saturating addition.
@@ -226,6 +292,9 @@ pub const ADMIN_TIMELOCK: Seconds = Seconds(3 * 86_400);
 /// migration to wall-clock time.
 pub const ADMIN_TIMELOCK_LEDGERS: Ledgers = Ledgers(3 * 17_280);
 
+/// Upgrade timelock expressed in ledgers.
+pub const UPGRADE_TIMELOCK_LEDGERS: Ledgers = Ledgers(3 * 17_280);
+
 /// Recovery delay: wall-clock delay between initiating a recovery and being
 /// able to execute it.
 pub const RECOVERY_DELAY: Seconds = Seconds(3 * 86_400);
@@ -316,7 +385,7 @@ mod tests {
     #[test]
     fn conversion_saturates() {
         assert_eq!(Seconds(u64::MAX).to_ledgers(1), Ledgers(u32::MAX));
-        assert_eq!(Ledgers(u32::MAX).to_seconds(2), Seconds(u64::MAX));
+        assert_eq!(Ledgers(u32::MAX).to_seconds(2), Seconds(8_589_934_590));
     }
 
     #[test]

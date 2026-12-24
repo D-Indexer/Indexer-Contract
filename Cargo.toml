@@ -8,6 +8,7 @@ members = [
     "spike/folder-registry",
     "spike/folder-templates",
     "spike/folder-portfolio",
+    "spike/differential",
     "tools/replay",
     "examples/folder-pay",
     "fuzz",
@@ -29,6 +30,10 @@ license = "MIT"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+
+[features]
+# Exposes the storage `DataKey` type to off-chain tooling (tools/ledger-keys).
+lib = []
 
 [dependencies]
 soroban-sdk = { workspace = true }

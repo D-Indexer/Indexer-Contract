@@ -95,46 +95,87 @@ pub fn get_template_price(env: &Env, template_id: u32) -> Option<TemplatePrice> 
     storage::get_template_price(env, template_id)
 }
 
-/// Charges `owner` for switching to `template_id`. Free templates and
-/// re-selecting the owner's current template cost nothing.
-///
-/// The full `price.amount` is collected from `owner` into the contract in a
-/// single transfer. The designer's share is accrued as a claimable balance
-/// (`RoyaltyBalance(designer, token)`) and recorded in `Liabilities(token)`;
-/// the designer pulls it later via [`claim_royalties`]. The treasury share is
-/// transferred directly to the treasury, so the user's transaction never
-/// depends on the designer's token account state (trustline, authorisation,
-/// clawback freeze, or contract-account behaviour).
-pub fn charge_on_switch(env: &Env, owner: &Address, template_id: u32) -> Result<(), ContractError> {
+/// Validated royalty charge produced during the planning phase. `zero()`
+/// represents a no-op switch (free template, same template, or no price).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoyaltyQuote {
+    pub token: Option<Address>,
+    pub designer: Option<Address>,
+    pub treasury: Option<Address>,
+    pub amount: i128,
+    pub designer_share: i128,
+    pub treasury_share: i128,
+}
+
+impl RoyaltyQuote {
+    pub fn zero() -> Self {
+        Self {
+            token: None,
+            designer: None,
+            treasury: None,
+            amount: 0,
+            designer_share: 0,
+            treasury_share: 0,
+        }
+    }
+}
+
+/// Computes the royalty owed when `owner` switches to `template_id`, without
+/// performing any transfer or write.
+pub fn quote_on_switch(
+    env: &Env,
+    owner: &Address,
+    template_id: u32,
+) -> Result<RoyaltyQuote, ContractError> {
     if storage::get_user_template(env, owner) == Some(template_id) {
-        return Ok(());
+        return Ok(RoyaltyQuote::zero());
     }
     let price = match storage::get_template_price(env, template_id) {
         Some(price) => price,
-        None => return Ok(()),
+        None => return Ok(RoyaltyQuote::zero()),
     };
+    if price.amount <= 0 {
+        return Ok(RoyaltyQuote::zero());
+    }
     let treasury = storage::get_treasury(env).ok_or(ContractError::TreasuryNotSet)?;
     let (designer_share, treasury_share) =
         split(price.amount, price.designer_bps).ok_or(ContractError::InvalidRoyaltyShare)?;
+    Ok(RoyaltyQuote {
+        token: Some(price.token.clone()),
+        designer: Some(price.designer.clone()),
+        treasury: Some(treasury),
+        amount: price.amount,
+        designer_share,
+        treasury_share,
+    })
+}
 
-    let client = token::TokenClient::new(env, &price.token);
-    if price.amount > 0 {
-        client.transfer(owner, &env.current_contract_address(), &price.amount);
+/// Applies a validated royalty quote: collects the full amount from `owner`,
+/// accrues the designer share as a liability and forwards the treasury share.
+pub fn charge_quote(env: &Env, owner: &Address, quote: &RoyaltyQuote) {
+    let (Some(token), Some(designer), Some(treasury)) = (&quote.token, &quote.designer, &quote.treasury)
+    else {
+        return;
+    };
+    if quote.amount <= 0 {
+        return;
     }
-    if designer_share > 0 {
-        // Policy: a blocked designer is never paid. Their share is skipped
-        // (it stays with the owner) rather than transferred or escrowed.
-        if require_not_blocked(env, &[&price.designer]).is_ok() {
-            let accrued = storage::get_royalty_balance(env, &price.designer, &price.token);
-            let new_balance = accrued
-                .checked_add(designer_share)
-                .ok_or(ContractError::InvalidRoyaltyShare)?;
-            storage::set_royalty_balance(env, &price.designer, &price.token, new_balance);
-            storage::increment_liabilities(env, &price.token, designer_share)?;
+    let client = token::TokenClient::new(env, token);
+    client.transfer(owner, &env.current_contract_address(), &quote.amount);
+    if quote.designer_share > 0 && require_not_blocked(env, &[designer]).is_ok() {
+        let accrued = storage::get_royalty_balance(env, designer, token);
+        if let Some(new_balance) = accrued.checked_add(quote.designer_share) {
+            storage::set_royalty_balance(env, designer, token, new_balance);
+            let _ = storage::increment_liabilities(env, token, quote.designer_share);
         }
     }
-    if treasury_share > 0 {
-        client.transfer(&env.current_contract_address(), &treasury, &treasury_share);
+    if quote.treasury_share > 0 {
+        client.transfer(&env.current_contract_address(), treasury, &quote.treasury_share);
     }
+}
+
+pub fn charge_on_switch(env: &Env, owner: &Address, template_id: u32) -> Result<(), ContractError> {
+    let quote = quote_on_switch(env, owner, template_id)?;
+    charge_quote(env, owner, &quote);
     Ok(())
 }
