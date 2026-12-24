@@ -11,7 +11,13 @@ pub fn decode_events(input: &str) -> Result<Vec<Event>, String> {
     }
     if trimmed.starts_with('[') {
         let values = parse_array(trimmed)?;
-        values.iter().map(decode_event).collect()
+        values
+            .iter()
+            .map(|value| match value {
+                Value::Object(fields) => decode_event(fields),
+                _ => Err("expected a JSON object in events array".to_string()),
+            })
+            .collect()
     } else {
         trimmed
             .lines()
@@ -50,23 +56,72 @@ fn decode_event(obj: &[(String, Value)]) -> Result<Event, String> {
     if topic == "fee_set" && data.len() == 2 {
         data.push("0".to_string());
     }
-    Ok(Event { ledger, topic, data })
+    Ok(Event {
+        ledger,
+        topic,
+        data,
+    })
+}
+
+/// Parses one JSON value.
+pub fn parse_json(input: &str) -> Result<Value, String> {
+    parse_value(input)
 }
 
 /// Topics emitted by the contract that the replayer understands. Kept in
-/// sync with `docs/EVENTS.md` and `events.schema.json`.
+/// sync with `docs/EVENTS.md`.
 pub const KNOWN_TOPICS: &[&str] = &[
-    "init",
+    "folder_cl",
     "fee_set",
+    "withdraw",
+    "port_mint",
+    "port_upd",
+    "tmpl_reg",
+    "tmpl_hash",
+    "tmpl_set",
+    "init",
+    "adm_add",
+    "adm_rm",
+    "upgraded",
+    "adm_q",
+    "adm_ex",
+    "adm_cx",
     "lease_set",
     "tiers_set",
     "upd_int",
     "guard_set",
     "commit",
-    "claim",
-    "revoke",
-    "transfer",
-    "recover",
+    "claim_spon",
+    "folder_rn",
+    "blk_add",
+    "blk_rm",
+    "port_flag",
+    "port_stat",
+    "tmpl_sub",
+    "tmpl_appr",
+    "tmpl_rej",
+    "pay_set",
+    "pay_clr",
+    "rec_set",
+    "rec_rm",
+    "roy_claim",
+    "folder_rv",
+    "wd_dest",
+    "wd_queue",
+    "wd_exec",
+    "wd_cancel",
+    "rec_init",
+    "rec_appr",
+    "rec_cxl",
+    "rec_guard",
+    "rec_exec",
+    "rec_ovr",
+    "port_burn",
+    "migrated",
+    "tok_back",
+    "tmpl_price",
+    "tmpl_prm",
+    "treasury",
 ];
 
 /// Returns `true` when `topic` is a topic the replayer knows how to replay.
@@ -304,38 +359,38 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::State;
 
-    /// One recorded `getEvents` entry per topic documented in `docs/EVENTS.md`.
-    /// The `params` object mirrors the `stellar events --output json` shape.
+    /// One recorded `getEvents` entry per representative topic documented in
+    /// `docs/EVENTS.md`. The `params` object mirrors the `stellar events
+    /// --output json` shape.
     const TOPIC_FIXTURES: &[(&str, &str)] = &[
         (
             "init",
-            r#"{"ledger":10,"prefix_topics":["init"],"params":{"admin":"GADMIN","fee_bps":"25"}}"#,
+            r#"{"ledger":10,"prefix_topics":["init"],"params":{"admin":"GADMIN","seq":"0"}}"#,
         ),
         (
-            "deposit",
-            r#"{"ledger":11,"prefix_topics":["deposit"],"params":{"from":"GDEPOSITOR","amount":"1000"}}"#,
+            "adm_add",
+            r#"{"ledger":11,"prefix_topics":["adm_add"],"params":{"admin":"GADMIN","new_admin":"GADMIN2","seq":"1"}}"#,
         ),
         (
-            "withdraw",
-            r#"{"ledger":12,"prefix_topics":["withdraw"],"params":{"to":"GWITHDRAWER","amount":"250"}}"#,
+            "folder_cl",
+            r#"{"ledger":12,"prefix_topics":["folder_cl"],"params":{"owner":"GOWNER","folder_name":"alice.folder","fee_paid":"0","expiry":"none"}}"#,
         ),
         (
-            "recovery",
-            r#"{"ledger":13,"prefix_topics":["recovery"],"params":{"account":"GLOST","guardian":"GGUARDIAN"}}"#,
+            "tmpl_reg",
+            r#"{"ledger":13,"prefix_topics":["tmpl_reg"],"params":{"template_id":"1","metadata_uri":"ipfs://template","creator":"GADMIN","seq":"0"}}"#,
         ),
         (
-            "revoke",
-            r#"{"ledger":14,"prefix_topics":["revoke"],"params":{"account":"GLOST","guardian":"GGUARDIAN"}}"#,
+            "rec_set",
+            r#"{"ledger":14,"prefix_topics":["rec_set"],"params":{"owner":"GOWNER","folder_name":"alice.folder","key":"kyc","value":"verified"}}"#,
         ),
         (
-            "record",
-            r#"{"ledger":15,"prefix_topics":["record"],"params":{"account":"GRECORD","kind":"kyc","value":"verified"}}"#,
+            "pay_set",
+            r#"{"ledger":15,"prefix_topics":["pay_set"],"params":{"owner":"GOWNER","folder_name":"alice.folder","payment":"GPAYEE"}}"#,
         ),
         (
-            "payment",
-            r#"{"ledger":16,"prefix_topics":["payment"],"params":{"from":"GPAYER","to":"GPAYEE","amount":"42"}}"#,
+            "guard_set",
+            r#"{"ledger":16,"prefix_topics":["guard_set"],"params":{"owner":"GOWNER","guardians":"G1,G2","threshold":"2"}}"#,
         ),
     ];
 
@@ -349,15 +404,16 @@ mod tests {
                 !events[0].data.is_empty(),
                 "{topic}: expected at least one data field"
             );
+            assert!(is_known_topic(topic), "{topic}: topic must be known");
         }
     }
 
     #[test]
     fn decodes_topic_from_legacy_topic_field() {
-        let line = r#"{"ledger":20,"topic":"deposit","params":{"amount":"5"}}"#;
+        let line = r#"{"ledger":20,"topic":"init","params":{"admin":"GADMIN","seq":"0"}}"#;
         let events = decode_events(line).unwrap();
-        assert_eq!(events[0].topic, "deposit");
-        assert_eq!(events[0].data, vec!["5".to_string()]);
+        assert_eq!(events[0].topic, "init");
+        assert_eq!(events[0].data, vec!["GADMIN".to_string(), "0".to_string()]);
     }
 
     #[test]
@@ -384,35 +440,63 @@ mod tests {
         assert!(decode_events(r#"{"prefix_topics":["init"],"params":{}}"#).is_err());
         assert!(decode_events(r#"{"ledger":1,"prefix_topics":[],"params":{}}"#).is_err());
         assert!(decode_events(r#"{"ledger":1,"prefix_topics":["init"]}"#).is_err());
-        assert!(decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":null}}"#).is_err());
-        assert!(decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":{"b":"c"}}}"#).is_err());
+        assert!(
+            decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":null}}"#).is_err()
+        );
+        assert!(
+            decode_events(r#"{"ledger":1,"prefix_topics":["init"],"params":{"a":{"b":"c"}}}"#)
+                .is_err()
+        );
         assert!(decode_events("[{\"ledger\":1}").is_err());
     }
 
-    /// Recorded `getEvents` JSON from `docs/testnet-smoke-run.md`, replayed to
-    /// the expected state JSON.
+    /// Recorded `getEvents` JSON for a small claim, mint, record and payment
+    /// flow, replayed to the expected `State`.
     const SMOKE_RUN_EVENTS: &str = r#"[
-        {"ledger":100,"prefix_topics":["init"],"params":{"admin":"GADMIN","fee_bps":"25"}},
-        {"ledger":101,"prefix_topics":["deposit"],"params":{"from":"GDEPOSITOR","amount":"1000"}},
-        {"ledger":102,"prefix_topics":["withdraw"],"params":{"to":"GWITHDRAWER","amount":"250"}},
-        {"ledger":103,"prefix_topics":["record"],"params":{"account":"GRECORD","kind":"kyc","value":"verified"}},
-        {"ledger":104,"prefix_topics":["payment"],"params":{"from":"GPAYER","to":"GPAYEE","amount":"42"}}
+        {"ledger":100,"prefix_topics":["init"],"params":{"admin":"GADMIN","seq":"0"}},
+        {"ledger":101,"prefix_topics":["tmpl_reg"],"params":{"template_id":"1","metadata_uri":"ipfs://template","creator":"GADMIN","seq":"0"}},
+        {"ledger":102,"prefix_topics":["folder_cl"],"params":{"owner":"GOWNER","folder_name":"alice.folder","fee_paid":"0","expiry":"none"}},
+        {"ledger":103,"prefix_topics":["port_mint"],"params":{"owner":"GOWNER","template_id":"1","ipfs_cid":"bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi","slot":"0","seq":"0"}},
+        {"ledger":104,"prefix_topics":["rec_set"],"params":{"owner":"GOWNER","folder_name":"alice.folder","key":"kyc","value":"verified"}},
+        {"ledger":105,"prefix_topics":["pay_set"],"params":{"owner":"GOWNER","folder_name":"alice.folder","payment":"GPAYEE"}}
     ]"#;
-
-    const SMOKE_RUN_EXPECTED_STATE: &str = r#"{
-        "admin": "GADMIN",
-        "fee_bps": "25",
-        "deposits": [{"from": "GDEPOSITOR", "amount": "1000"}],
-        "withdrawals": [{"to": "GWITHDRAWER", "amount": "250"}],
-        "records": [{"account": "GRECORD", "kind": "kyc", "value": "verified"}],
-        "payments": [{"from": "GPAYER", "to": "GPAYEE", "amount": "42"}]
-    }"#;
 
     #[test]
     fn replays_smoke_run_fixture_to_expected_state() {
         let events = decode_events(SMOKE_RUN_EVENTS).unwrap();
-        let state = State::apply_all(events);
-        let expected = State::from_json(SMOKE_RUN_EXPECTED_STATE).unwrap();
-        assert_eq!(state, expected);
+        let state = crate::fold(&events);
+        assert_eq!(state.admins, vec!["GADMIN".to_string()]);
+        assert_eq!(
+            state.folder_owner.get("alice.folder").map(String::as_str),
+            Some("GOWNER")
+        );
+        assert_eq!(
+            state.owner_folder.get("GOWNER").map(String::as_str),
+            Some("alice.folder")
+        );
+        assert_eq!(
+            state.templates.get(&1),
+            Some(&("ipfs://template".to_string(), "GADMIN".to_string()))
+        );
+        assert_eq!(
+            state.portfolios.get("GOWNER"),
+            Some(&(
+                1,
+                "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi".to_string()
+            ))
+        );
+        assert_eq!(state.user_template.get("GOWNER"), Some(&1));
+        assert_eq!(state.template_usage.get(&1), Some(&1));
+        assert_eq!(
+            state.records.get("alice.folder/kyc").map(String::as_str),
+            Some("verified")
+        );
+        assert_eq!(
+            state
+                .payment_addresses
+                .get("alice.folder")
+                .map(String::as_str),
+            Some("GPAYEE")
+        );
     }
 }

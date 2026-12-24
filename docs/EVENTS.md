@@ -13,8 +13,12 @@ committed file is stale. Do not edit the schema by hand.
 
 Every event has:
 
-- **topics**: a single `Symbol`, the short name below (`topics[0]`). No data fields are in topics.
+- **topics**: `topics[0]` is a `Symbol`, the short name below. No data fields are in topics.
+  Owner-filtered variants (`folder_cl`, `port_mint`, `port_upd`, `tmpl_set`) are emitted twice:
+  first the full event, then a duplicate with the static `Symbol("owner")` as `topics[1]`, so
+  indexers can filter by owner. The duplicate still carries `owner` as its first data field.
 - **data**: an `ScVal::Vec` holding the fields **in the order listed** (`data_format = "vec"`).
+  Owner-filtered duplicates carry only the leading summary fields documented in the table.
 
 Compatibility rules:
 
@@ -33,20 +37,19 @@ Compatibility rules:
 | `adm_ex` | `AdminChangeExecuted` | `admin: Address`, `op_id: u32`, `target: Address` | `execute_admin_change` |
 | `adm_cx` | `AdminChangeCancelled` | `admin: Address`, `op_id: u32`, `target: Address` | `cancel_admin_change` |
 | `upgraded` | `ContractUpgraded` | `admin: Address`, `old_version: u32`, `new_wasm_hash: BytesN<32>` | `execute_admin_change` (`Upgrade`) |
-| `folder_cl` | `FolderClaimed` | `owner: Address`, `folder_name: String`, `fee_paid: i128` | `claim_folder`, `reveal_claim`, `sponsored_claim`, `claim_and_mint` |
+| `folder_cl` | `FolderClaimed` | `owner: Address`, `folder_name: String`, `fee_paid: i128`, `expiry: Option<u64>` | `claim_folder`, `reveal_claim`, `sponsored_claim`, `claim_and_mint` (plus owner-filtered duplicate `[owner, folder_name]`) |
 | `claim_spon` | `ClaimSponsored` | `owner: Address`, `sponsor: Address`, `folder_name: String` | `claim_folder` (sponsored) |
-| `folder_rn` | `FolderRenewed` | `owner: Address`, `folder_name: String`, `expires_at: u64` | `renew_folder` |
-| `folder_rev` | `FolderRevoked` | `admin: Address`, `owner: Address`, `folder_name: String` | `revoke_folder` |
-| `rec_init` | `RecoveryInitiated` | `owner: Address`, `guardian: Address`, `new_owner: Address`, `eta_ledger: u32` | `initiate_recovery` |
-| `rec_appr` | `RecoveryApproved` | `guardian: Address`, `owner: Address`, `new_owner: Address` | `approve_recovery` |
-| `rec_cancel` | `RecoveryCancelled` | `owner: Address`, `new_owner: Address` | `cancel_recovery` |
-| `rec_exec` | `RecoveryExecuted` | `owner: Address`, `new_owner: Address` | `execute_recovery` |
-| `tmpl_reg` | `TemplateRegistered` | `template_id: u32`, `metadata_uri: String`, `creator: Address` | `register_template`, `register_template_with_hash` |
+| `folder_rn` | `FolderRenewed` | `owner: Address`, `folder_name: String`, `expiry: u64`, `fee_paid: i128` | `renew_folder` |
+| `rec_init` | `RecoveryStarted` | `guardian: Address`, `owner: Address`, `new_owner: Address` | `initiate_recovery` |
+| `rec_appr` | `RecoveryApprovedEvent` | `guardian: Address`, `owner: Address`, `approvals: u32` | `approve_recovery` |
+| `rec_cxl` | `RecoveryCancelledEvent` | `owner: Address`, `new_owner: Address` | `cancel_recovery`, `revoke_folder` |
+| `rec_exec` | `RecoveryExecuted` | `owner: Address`, `new_owner: Address`, `folder_name: String` | `execute_recovery` |
+| `tmpl_reg` | `TemplateRegistered` | `template_id: u32`, `metadata_uri: String`, `creator: Address`, `seq: u64` | `register_template`, `register_template_with_hash` |
 | `tmpl_hash` | `TemplateHashRegistered` | `template_id: u32`, `content_sha256: BytesN<32>` | `register_template_with_hash` |
-| `tmpl_set` | `TemplateAssigned` | `owner: Address`, `template_id: u32` | `apply_set_user_template` (via `set_user_template`) |
+| `tmpl_set` | `TemplateAssigned` | `owner: Address`, `template_id: u32`, `seq: u64` | `set_user_template` (plus owner-filtered duplicate `[owner, template_id]`) |
 | `tmpl_price` | `TemplatePriceSet` | `admin: Address`, `template_id: u32`, `price: i128`, `token: Address` | `set_template_price` |
-| `port_mint` | `PortfolioMinted` | `owner: Address`, `template_id: u32`, `ipfs_cid: String` | `mint_portfolio`, `claim_and_mint` |
-| `port_upd` | `PortfolioUpdated` | `owner: Address`, `ipfs_cid: String`, `previous_cid: String` | `update_portfolio` |
+| `port_mint` | `PortfolioMinted` | `owner: Address`, `template_id: u32`, `ipfs_cid: String`, `slot: u32`, `seq: u64` | `mint_portfolio`, `claim_and_mint` (plus owner-filtered duplicate `[owner, template_id, ipfs_cid]`) |
+| `port_upd` | `PortfolioUpdated` | `owner: Address`, `ipfs_cid: String`, `previous_cid: String` | `update_portfolio` (plus owner-filtered duplicate `[owner, ipfs_cid]`) |
 | `fee_set` | `ClaimFeeSet` | `admin: Address`, `token: Address`, `amount: i128`, `treasury: Address`, `mode: u32` | `set_claim_fee` |
 | `withdraw` | `Withdrawn` | `admin: Address`, `token: Address`, `to: Address`, `amount: i128` | `withdraw` |
 | `roy_claim` | `RoyaltiesClaimed` | `designer: Address`, `token: Address`, `amount: i128` | `claim_royalties` |
@@ -54,20 +57,21 @@ Compatibility rules:
 | `lease_set` | `LeaseConfigSet` | `admin: Address`, `period_secs: u64`, `grace_secs: u64` | `set_lease_config` |
 | `tiers_set` | `PriceTiersSet` | `admin: Address`, `tiers: Vec<(u32, i128)>` | `set_price_tiers` |
 | `upd_int` | `MinUpdateIntervalSet` | `admin: Address`, `ledgers: u32` | `set_min_update_interval` |
-| `guard_set` | `GuardiansSet` | `owner: Address`, `guardians: Vec<Address>`, `threshold: u32` | `set_guardians` |
+| `guard_set` | `GuardiansSet` / `GuardiansConfigured` | `owner: Address`, `guardians: Vec<Address>`, `threshold: u32` | `set_guardians` |
 | `commit` | `CommitmentRecorded` | `owner: Address` | `commit_claim` |
 | `blk_add` | `AddressBlocked` | `admin: Address`, `address: Address`, `reason_code: u32` | `block_address` |
 | `blk_rm` | `AddressUnblocked` | `admin: Address`, `address: Address` | `unblock_address` |
-| `port_flag` | `PortfolioFlagSet` | `admin: Address`, `owner: Address`, `status: PortfolioStatus`, `reason_code: u32` | `set_portfolio_flag` |
+| `port_flag` | `PortfolioFlagSet` | `admin: Address`, `owner: Address`, `flag: u32`, `reason_code: u32`, `status: PortfolioStatus` | `set_portfolio_flag` |
+| `port_stat` | `PortfolioStatusChanged` | `admin: Address`, `owner: Address`, `status: PortfolioStatus`, `reason_code: u32` | `set_portfolio_flag` |
 | `tmpl_sub` | `TemplateSubmitted` | `submission_id: u32`, `designer: Address`, `metadata_uri: String` | `submit_template` |
 | `tmpl_appr` | `TemplateSubmissionApproved` | `admin: Address`, `submission_id: u32`, `template_id: u32` | `approve_submission` |
 | `tmpl_rej` | `TemplateSubmissionRejected` | `admin: Address`, `submission_id: u32`, `reason_code: u32` | `reject_submission` |
-| `port_burn` | `PortfolioBurned` | `owner: Address`, `token_id: u32` | `revoke_folder` |
-| `folder_rv` | `FolderRevoked` | `admin: Address`, `owner: Address`, `folder_name: String`, `token_id: u32`, `template_id: u32`, `recovery_cancelled: bool`, `records_removed: u32` | `revoke_folder` |
+| `port_burn` | `PortfolioBurned` | `owner: Address`, `token_id: u64` | `revoke_folder` |
+| `folder_rv` | `FolderRevoked` | `admin: Address`, `folder_name: String`, `owner: Address`, `reason_code: u32`, `recovery_cancelled: bool`, `template_usage_decremented: bool`, `token_burned: bool` | `revoke_folder` |
 | `rec_esc` | `RecoveryEscalated` | `owner: Address`, `new_owner: Address`, `approvals: u32`, `override_threshold: u32`, `eta_ledger: u32` | `approve_recovery` |
 | `rec_cxl_ref` | `RecoveryCancelRefused` | `owner: Address`, `new_owner: Address`, `approvals: u32`, `override_threshold: u32` | `cancel_recovery` |
 | `migrated` | `Migrated` | `admin: Address`, `from_version: u32`, `to_version: u32` | `migrate` |
-| `tok_backfill` | `TokenIdBackfilled` | `admin: Address`, `owner: Address`, `token_id: u32` | `backfill_token_id` |
+| `tok_back` | `TokenIdBackfilled` | `owner: Address`, `token_id: u64` | `backfill_token_id` |
 
 ### Fee mode on `fee_set` (#324)
 
@@ -245,13 +249,12 @@ when `status` is `Active`; `expiry` is the lease expiry ledger when known.
 | `folder_cl` | Upsert identity `owner ↔ folder_name` (a re-claim of an expired name replaces the previous owner); record `fee_paid` as the amount actually transferred |
 | `claim_spon` | Record the sponsor of the claim |
 | `folder_rn` | Update the Folder's lease expiry |
-| `folder_rev` | Mark the Folder name as revoked and drop the `owner ↔ folder_name` identity |
-| `rec_init` / `rec_appr` / `rec_cancel` | Track the pending recovery (for owner and guardian notifications) |
+| `rec_init` / `rec_appr` / `rec_cxl` | Track or clear the pending recovery (for owner and guardian notifications) |
 | `rec_esc` | Mark the pending recovery as escalated: it can no longer be cancelled by the owner key and executes at `eta_ledger` |
 | `rec_cxl_ref` | Record a refused cancel attempt (the owner key tried to cancel an escalated recovery). Alert the owner and guardians; do not clear the pending recovery |
-| `rec_exec` | Re-key the identity: move the Folder name, portfolio and template selection from `owner` to `new_owner` and drop every record of `owner` |
+| `rec_exec` | Re-key the identity: move the Folder name, portfolio, template selection, guardians, moderation status and pending commit from `owner` to `new_owner`; folder-scoped records, payment address and expiry stay with the folder |
 | `port_burn` | Delete the portfolio row for `owner` and drop the token ID from any token index; the token ID is never reused |
-| `folder_rv` | Delete every record of `owner` and `folder_name` (name mapping, portfolio, template selection, text records, payment address, guardian config, pending claim commit, pending recovery) and mark the name as revoked. `records_removed` is the count of deleted records for audit |
+| `folder_rv` | Delete every record of `owner` and `folder_name` (name mapping, portfolio, template selection, text records, payment address, expiry, guardian config, pending claim commit, pending recovery) and mark the name as revoked. The boolean flags report whether a recovery was cancelled, template usage decremented and a token burned |
 | `tmpl_reg` | Cache template `template_id → metadata_uri, creator` and fetch the metadata from IPFS |
 | `tmpl_hash` | Cache `template_id → content_sha256`; hash the fetched metadata response bytes with SHA-256 and compare the lowercase hex digest with this value (or `get_template_hash`) before accepting the metadata |
 | `tmpl_set` | Set the owner's template and the portfolio's `template_id` if one is minted |
@@ -390,3 +393,23 @@ the current accrued balance.
   requires updating both.
 - `owner` is in data rather than topics, so RPC topic filters can't select one owner's events.
   Filter by contract ID and route on `topics[0]` instead.
+
+
+### Replay fold and property test (#368)
+
+The event stream is folded by the `replay` library (`tools/replay`) and compared against contract
+storage reads in `src/replay_property.rs`.
+
+- `folder_cl` appends `expiry: Option<u64>` as its fourth field: `None` for a permanent claim,
+  `Some(timestamp)` for a leased claim. Reclaiming a name clears or replaces the stored expiry to
+  match the new claim.
+- `commit` is emitted from the single `identity_map::commit_claim` path used by
+  `commit_claim`, so the event is not duplicated. A successful claim, revocation or recovery
+  cleanup removes the pending commitment; replayers should drop `owner` from the committed set on
+  `folder_cl`, `folder_rv` and owner cleanup/re-key transitions.
+- `revoke_folder` emits `rec_cxl` for an in-flight recovery (when present), then `port_burn` when
+  a portfolio token existed, then `folder_rv`.
+- `port_flag` carries the legacy numeric `flag` at field 2 and the typed `status` at field 4;
+  `port_stat` carries that same status at field 2. `Visible` clears the moderation status.
+- The fixed-seed property test runs in CI; the `Replay property` workflow also runs random seeds
+  nightly. Override locally with `REPLAY_PROP_SEED` / `REPLAY_PROP_STEPS`.

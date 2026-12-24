@@ -979,6 +979,7 @@ dependencies = [
 name = "indexer-contract"
 version = "0.1.0"
 dependencies = [
+ "replay",
  "soroban-sdk",
 ]
 

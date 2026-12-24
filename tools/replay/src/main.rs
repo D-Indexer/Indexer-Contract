@@ -1,13 +1,11 @@
 //! Reference event replayer: rebuilds contract state from `getEvents` output
 //! and diffs it against live reads. See `tools/replay/README.md`.
 
-mod decode;
-mod live;
-mod state;
-
 use std::process::ExitCode;
 
-use state::{diff, Event, State};
+use replay::decode;
+use replay::state::diff;
+use replay::{live, Event};
 
 /// Exit code returned when the rebuilt state matches live reads.
 const EXIT_OK: u8 = 0;
@@ -52,7 +50,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             "--rpc-url" => rpc_url = Some(value("--rpc-url")?),
             "-h" | "--help" => {
                 println!("{USAGE}");
-                return Ok(ExitCode::SUCCESS);
+                return Ok(ExitCode::from(EXIT_OK));
             }
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -61,7 +59,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
     let events_path = events_path.ok_or_else(|| format!("--events is required\n{USAGE}"))?;
     let raw = read_input(&events_path)?;
     let events: Vec<Event> = decode::decode_events(&raw)?;
-    let rebuilt = State::replay(&events)?;
+    let rebuilt = replay::try_fold(&events)?;
     println!(
         "replayed {} events: {} admins, {} identities, {} templates, {} portfolios",
         events.len(),
@@ -80,20 +78,17 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         (None, Some(_), None) => return Err("--contract requires --rpc-url".to_string()),
         (None, None, _) => {
             println!("no --live or --contract given; skipping diff");
-            return Ok(ExitCode::SUCCESS);
+            return Ok(ExitCode::from(EXIT_OK));
         }
     };
 
     let diffs = diff(&rebuilt, &live);
     if diffs.is_empty() {
         println!("no diffs: rebuilt state matches live reads");
-        return Ok(ExitCode::SUCCESS);
+        return Ok(ExitCode::from(EXIT_OK));
     }
     for d in &diffs {
-        println!(
-            "diff {}: rebuilt={:?} live={:?}",
-            d.key, d.rebuilt, d.live
-        );
+        println!("diff {}: rebuilt={:?} live={:?}", d.key, d.rebuilt, d.live);
     }
     println!("{} diff(s) found", diffs.len());
     Ok(ExitCode::from(EXIT_DIFFS))
@@ -123,7 +118,10 @@ mod tests {
     #[test]
     fn missing_events_is_a_usage_error() {
         let err = run(Vec::new()).expect_err("missing --events must fail");
-        assert!(err.contains("--events is required"), "unexpected error: {err}");
+        assert!(
+            err.contains("--events is required"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -141,7 +139,10 @@ mod tests {
             "CABC".to_string(),
         ])
         .expect_err("--contract without --rpc-url must fail");
-        assert!(err.contains("--contract requires --rpc-url"), "unexpected error: {err}");
+        assert!(
+            err.contains("--contract requires --rpc-url"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

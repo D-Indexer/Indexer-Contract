@@ -1,8 +1,6 @@
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
-use crate::constants::{
-    MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES, RECOVERY_OVERRIDE_THRESHOLD,
-};
+use crate::constants::{MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES, RECOVERY_OVERRIDE_THRESHOLD};
 use crate::errors::ContractError;
 use crate::events;
 use crate::storage;
@@ -109,7 +107,10 @@ pub fn queue_admin_change(
     }
     let op_id = storage::next_admin_change_id(env);
     let (delay_ledgers, delay_seconds) = match op {
-        AdminOp::Upgrade(_) => (UPGRADE_TIMELOCK_LEDGERS, UPGRADE_TIMELOCK_LEDGERS.to_seconds_default()),
+        AdminOp::Upgrade(_) => (
+            UPGRADE_TIMELOCK_LEDGERS,
+            UPGRADE_TIMELOCK_LEDGERS.to_seconds_default(),
+        ),
         _ => (ADMIN_TIMELOCK_LEDGERS, ADMIN_TIMELOCK),
     };
     let now_ledger = Ledgers::now(env);
@@ -226,11 +227,7 @@ fn apply_remove_admin(env: &Env, caller: &Address, target: &Address) -> Result<(
 
 /// Applies a queued upgrade. The wasm must already be uploaded to the
 /// network; `update_current_contract_wasm` traps if the hash is unknown.
-fn apply_upgrade(
-    env: &Env,
-    caller: &Address,
-    wasm_hash: &BytesN<32>,
-) -> Result<(), ContractError> {
+fn apply_upgrade(env: &Env, caller: &Address, wasm_hash: &BytesN<32>) -> Result<(), ContractError> {
     let old_version = storage::get_version(env);
     env.deployer()
         .update_current_contract_wasm(wasm_hash.clone());
@@ -266,15 +263,14 @@ pub fn resign_admin(env: &Env, admin: &Address) -> Result<(), ContractError> {
     }
 }
 
-
-/// Applies or clears the lease configuration. The admin check is performed
-/// here; callers may queue this through the admin timelock.
+/// Applies or clears the lease configuration. Callers must already have
+/// authenticated an admin; this may later be called from the admin timelock
+/// where the executor is not necessarily the original admin.
 pub fn queue_lease_config(
     env: &Env,
     admin: &Address,
     config: &Option<crate::types::LeaseConfig>,
 ) -> Result<(), ContractError> {
-    require_admin(env, admin)?;
     match config {
         Some(cfg) => {
             storage::set_lease_config(env, cfg);
@@ -299,9 +295,7 @@ pub fn migrate_pending_to_seconds(env: &Env) {
     for i in 0..pending.len() {
         if let Some((id, mut change)) = pending.get(i) {
             if change.eta_timestamp == 0 {
-                change.eta_timestamp = Ledgers::new(change.eta_ledger)
-                    .to_seconds_default()
-                    .raw();
+                change.eta_timestamp = Ledgers::new(change.eta_ledger).to_seconds_default().raw();
                 change.eta_ledger = 0;
             }
             migrated.push_back((id, change));

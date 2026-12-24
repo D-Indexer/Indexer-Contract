@@ -5,13 +5,13 @@ use crate::constants::{
     MAX_LEASE_HORIZON_SECS, MAX_RECORDS, MAX_REVOKE_REASON, MIN_REVEAL_DELAY, REVEAL_WINDOW,
     SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW,
 };
-use crate::types::{Limits, ResolveResult, ResolveStatus};
 use crate::errors::ContractError;
 use crate::events;
 use crate::pricing;
 use crate::storage;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{ClaimCommitment, FolderLease, Revocation};
+use crate::types::{Limits, ResolveResult, ResolveStatus};
 use crate::validation;
 
 /// Lease state of a Folder name that has an owner.
@@ -161,7 +161,13 @@ pub fn sponsored_claim(
     if fee.amount > max_fee {
         return Err(ContractError::FeeExceedsMax);
     }
-    storage::record_sponsor_claim(env, sponsor, now, SPONSOR_CLAIM_WINDOW_LEDGERS, SPONSOR_MAX_CLAIMS_PER_WINDOW)?;
+    storage::record_sponsor_claim(
+        env,
+        sponsor,
+        now,
+        SPONSOR_CLAIM_WINDOW_LEDGERS,
+        SPONSOR_MAX_CLAIMS_PER_WINDOW,
+    )?;
     let fee_paid = claim(env, sponsor, owner, folder_name)?;
     events::claim_sponsored(env, sponsor, owner, folder_name, fee_paid);
     Ok(())
@@ -199,6 +205,7 @@ pub fn commit_claim(
             ledger: Ledgers::now(env).0,
         },
     );
+    events::claim_committed(env, owner);
     Ok(())
 }
 
@@ -315,24 +322,22 @@ pub(crate) fn apply_claim(
         // Drops the previous owner's stale reverse mapping as well.
         storage::remove_folder(env, folder_name, &previous);
     }
+    storage::remove_claim_commit(env, owner);
+    let expiry = plan.expiry;
 
     // Covered by the payer's require_auth. A failed transfer aborts the whole
     // invocation, so no name mapping is written.
     let fee_paid = pricing::collect_fee(env, payer, &plan.fee);
 
     storage::set_folder_owner(env, folder_name, owner);
-    if let Some(expiry) = plan.expiry {
+    if let Some(expiry) = expiry {
         let grace_secs = storage::get_lease_config(env)
             .map(|lease| lease.grace_secs)
             .unwrap_or(0);
         storage::set_folder_expiry(env, folder_name, expiry);
-        storage::set_folder_lease(
-            env,
-            folder_name,
-            &FolderLease { expiry, grace_secs },
-        );
+        storage::set_folder_lease(env, folder_name, &FolderLease { expiry, grace_secs });
     }
-    events::folder_claimed(env, owner, folder_name, fee_paid);
+    events::folder_claimed(env, owner, folder_name, fee_paid, expiry);
     fee_paid
 }
 

@@ -3,15 +3,16 @@ use soroban_sdk::{Address, Env, String, Symbol, Vec};
 use crate::constants::{
     ADMIN_LOG_SIZE, CLAIM_COMMIT_TTL, HARD_MAX_FOLDER_NAME_LEN, HARD_MAX_METADATA_URI_LEN,
     HARD_MAX_TEMPLATES, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, MAX_CID_HISTORY,
-    MAX_FOLDER_NAME_LEN, MAX_METADATA_URI_LEN, MAX_TEMPLATES, MAX_RECORDS,
-    PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
+    MAX_FOLDER_NAME_LEN, MAX_METADATA_URI_LEN, MAX_RECORDS, MAX_TEMPLATES, PERSISTENT_BUMP_AMOUNT,
+    PERSISTENT_LIFETIME_THRESHOLD,
 };
 use crate::errors::ContractError;
 use crate::types::{
     AdminChange, AdminLogEntry, AdminSubject, CidEntry, ClaimCommitment, ClaimFee, Config, DataKey,
-    FeeConfig, FolderLease, Guardians, LeaseConfig, PaymentAddress, PortfolioNFT, PortfolioStatus,
-    PendingWithdrawal, PriceTiers, Recovery, RecoveryRequest, Revocation, SponsorRateLimit,
-    Template, TemplateHash, TemplatePrice, TemplateSubmission, Treasury, WithdrawAllowlistChange,
+    FeeConfig, FolderLease, Guardians, LeaseConfig, PaymentAddress, PendingWithdrawal,
+    PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest, Revocation,
+    SponsorRateLimit, Template, TemplateHash, TemplatePrice, TemplateSubmission, Treasury,
+    WithdrawAllowlistChange,
 };
 
 // ── Initialization ────────────────────────────────────────────────────────────
@@ -162,7 +163,11 @@ pub fn save_admins(env: &Env, admins: &Vec<Address>) {
     let count = admin_count(env);
     let mut i = 0u32;
     while i < count {
-        if let Some(admin) = env.storage().instance().get::<_, Address>(&DataKey::AdminIndex(i)) {
+        if let Some(admin) = env
+            .storage()
+            .instance()
+            .get::<_, Address>(&DataKey::AdminIndex(i))
+        {
             env.storage().instance().remove(&DataKey::Admin(admin));
         }
         env.storage().instance().remove(&DataKey::AdminIndex(i));
@@ -335,7 +340,9 @@ pub fn set_folder_owner(env: &Env, folder_name: &String, owner: &Address) {
     let owner_key = DataKey::OwnerFolder(owner.clone());
     env.storage().persistent().set(&folder_key, owner);
     env.storage().persistent().set(&owner_key, folder_name);
-    env.storage().persistent().remove(&DataKey::FolderOwner(folder_name.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::FolderOwner(folder_name.clone()));
     env.storage().persistent().extend_ttl(
         &folder_key,
         PERSISTENT_LIFETIME_THRESHOLD,
@@ -390,7 +397,9 @@ fn extend_persistent(env: &Env, key: &DataKey) {
 /// contract instance entry, which is loaded on every invocation.
 /// Read-only getter: does not extend the TTL (see `get_folder_owner`).
 pub fn get_template(env: &Env, template_id: u32) -> Option<Template> {
-    env.storage().persistent().get(&DataKey::Template(template_id))
+    env.storage()
+        .persistent()
+        .get(&DataKey::Template(template_id))
 }
 
 /// Saves a template reusing an already-loaded registry list, avoiding a second
@@ -408,7 +417,9 @@ pub fn save_template_with_list(env: &Env, template: &Template, mut list: Vec<u32
 
     if !list.contains(id) {
         list.push_back(id);
-        env.storage().persistent().set(&DataKey::TemplateList, &list);
+        env.storage()
+            .persistent()
+            .set(&DataKey::TemplateList, &list);
         extend_persistent(env, &DataKey::TemplateList);
     }
 }
@@ -795,11 +806,7 @@ pub fn get_template_submission(env: &Env, submission_id: u32) -> Option<Template
     env.storage().persistent().get(&key)
 }
 
-pub fn save_template_submission(
-    env: &Env,
-    submission_id: u32,
-    submission: &TemplateSubmission,
-) {
+pub fn save_template_submission(env: &Env, submission_id: u32, submission: &TemplateSubmission) {
     let key = DataKey::TemplateSubmission(submission_id);
     env.storage().persistent().set(&key, submission);
     extend_persistent(env, &key);
@@ -1005,12 +1012,7 @@ pub fn set_royalty_balance(env: &Env, designer: &Address, token: &Address, amoun
 /// Adds `amount` to the accrued royalty balance for `(designer, token)` and
 /// returns the new balance. Callers must keep `Liabilities(token)` in sync in
 /// the same invocation (see `add_liability`) so the two never diverge.
-pub fn add_royalty_balance(
-    env: &Env,
-    designer: &Address,
-    token: &Address,
-    amount: i128,
-) -> i128 {
+pub fn add_royalty_balance(env: &Env, designer: &Address, token: &Address, amount: i128) -> i128 {
     let new_balance = get_royalty_balance(env, designer, token) + amount;
     set_royalty_balance(env, designer, token, new_balance);
     new_balance
@@ -1111,7 +1113,9 @@ pub fn get_lease_horizon(env: &Env) -> Option<u64> {
 
 /// Stores the maximum lease horizon in seconds.
 pub fn set_lease_horizon(env: &Env, horizon: u64) {
-    env.storage().instance().set(&DataKey::LeaseHorizon, &horizon);
+    env.storage()
+        .instance()
+        .set(&DataKey::LeaseHorizon, &horizon);
 }
 
 // ── Revocation ────────────────────────────────────────────────────────────────
@@ -1294,10 +1298,17 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
     if let Some(folder_name) = get_owner_folder(env, old_owner) {
         set_folder_owner(env, &folder_name, new_owner);
     }
+    remove_owner_folder(env, old_owner);
     if let Some(token_id) = get_owner_token(env, old_owner) {
         let token_key = DataKey::TokenOwner(token_id);
         env.storage().persistent().set(&token_key, new_owner);
         extend_persistent(env, &token_key);
+        let new_owner_key = DataKey::OwnerToken(new_owner.clone());
+        env.storage().persistent().set(&new_owner_key, &token_id);
+        extend_persistent(env, &new_owner_key);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OwnerToken(old_owner.clone()));
     }
     if let Some(mut portfolio) = load_portfolio(env, old_owner) {
         portfolio.owner = new_owner.clone();
@@ -1308,7 +1319,7 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
         set_claim_commit(env, new_owner, &commit);
         remove_claim_commit(env, old_owner);
     }
-    let mut old_keys = owner_keys(old_owner);
+    let old_keys = owner_keys(old_owner);
     let mut i = 0u32;
     while i < old_keys.len() {
         let old_key = match old_keys.get(i) {
@@ -1338,7 +1349,11 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
                 continue;
             }
         };
-        if let Some(value) = env.storage().persistent().get::<DataKey, soroban_sdk::Val>(&old_key) {
+        if let Some(value) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, soroban_sdk::Val>(&old_key)
+        {
             env.storage().persistent().set(&new_key, &value);
             extend_persistent(env, &new_key);
             storage_remove_persistent(env, &old_key);
@@ -1423,21 +1438,22 @@ pub fn owner_keys(owner: &Address) -> Vec<DataKey> {
 /// Removes every owner-keyed record for `owner`. Used by revoke and recovery
 /// cleanup so no stale per-owner state is left behind.
 pub fn remove_owner_records(env: &Env, owner: &Address) {
+    let token_id = env
+        .storage()
+        .persistent()
+        .get::<DataKey, u64>(&DataKey::OwnerToken(owner.clone()));
     let keys = owner_keys(owner);
     for key in keys.iter() {
         env.storage().persistent().remove(&key);
     }
     // Burn the token ID mapping: `TokenOwner(id)` is removed and the ID is
     // never reused because `NextTokenId` only grows.
-    if let Some(token_id) = env
-        .storage()
-        .persistent()
-        .get::<DataKey, u64>(&DataKey::OwnerToken(owner.clone()))
-    {
+    if let Some(token_id) = token_id {
         env.storage()
             .persistent()
             .remove(&DataKey::TokenOwner(token_id));
     }
+    remove_claim_commit(env, owner);
 }
 
 // ── Name-keyed record registry ────────────────────────────────────────────────
@@ -1577,9 +1593,7 @@ pub fn set_storage_version(env: &Env, version: u32) {
 
 /// Spare persistent slots reserved for forward-compatible extensions.
 pub fn get_extra_slot(env: &Env, slot: u32) -> Option<String> {
-    env.storage()
-        .persistent()
-        .get(&DataKey::ExtraSlot(slot))
+    env.storage().persistent().get(&DataKey::ExtraSlot(slot))
 }
 
 pub fn set_extra_slot(env: &Env, slot: u32, value: &String) {
@@ -1589,11 +1603,8 @@ pub fn set_extra_slot(env: &Env, slot: u32, value: &String) {
 }
 
 pub fn remove_extra_slot(env: &Env, slot: u32) {
-    env.storage()
-        .persistent()
-        .remove(&DataKey::ExtraSlot(slot));
+    env.storage().persistent().remove(&DataKey::ExtraSlot(slot));
 }
-
 
 // ── Compatibility / missing helpers ──────────────────────────────────────────
 

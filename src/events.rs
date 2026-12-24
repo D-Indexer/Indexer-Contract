@@ -8,6 +8,8 @@ pub struct FolderClaimed {
     pub folder_name: String,
     /// Appended field: the claim fee paid, 0 when the fee is disabled.
     pub fee_paid: i128,
+    /// Appended field: the lease expiry, or `None` for a permanent claim.
+    pub expiry: Option<u64>,
 }
 
 #[contractevent(topics = ["fee_set"], data_format = "vec")]
@@ -337,13 +339,20 @@ pub fn withdrawn(env: &Env, admin: &Address, token: &Address, to: &Address, amou
     .publish(env);
 }
 
-/// Emits `folder_cl` with fields `(owner, folder_name, fee_paid)` and the
-/// owner-filtered `folder_cl` variant with `owner` as `topics[1]`.
-pub fn folder_claimed(env: &Env, owner: &Address, folder_name: &String, fee_paid: i128) {
+/// Emits `folder_cl` with fields `(owner, folder_name, fee_paid, expiry)` and
+/// the owner-filtered `folder_cl` variant with `owner` as `topics[1]`.
+pub fn folder_claimed(
+    env: &Env,
+    owner: &Address,
+    folder_name: &String,
+    fee_paid: i128,
+    expiry: Option<u64>,
+) {
     FolderClaimed {
         owner: owner.clone(),
         folder_name: folder_name.clone(),
         fee_paid,
+        expiry,
     }
     .publish(env);
     FolderClaimedByOwner {
@@ -744,12 +753,7 @@ pub struct WithdrawDestinationSet {
     pub allowed: bool,
 }
 
-pub fn withdraw_destination_set(
-    env: &Env,
-    admin: &Address,
-    destination: &Address,
-    allowed: bool,
-) {
+pub fn withdraw_destination_set(env: &Env, admin: &Address, destination: &Address, allowed: bool) {
     WithdrawDestinationSet {
         admin: admin.clone(),
         destination: destination.clone(),
@@ -823,7 +827,6 @@ pub fn withdraw_cancelled(env: &Env, admin: &Address, token: &Address, to: &Addr
     }
     .publish(env);
 }
-
 
 /// Emitted when an owner configures their guardians.
 #[contractevent(topics = ["guard_set"], data_format = "vec")]

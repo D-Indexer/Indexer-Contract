@@ -275,12 +275,12 @@ Notes:
   | yes | `> 0` | no | `Flat` | `amount` |
   | yes | `> 0` | yes | `Tiered` | first tier whose `max_label_len` covers the label, otherwise `amount` |
 
-- **Lease configuration.** `set_lease_config` is timelocked like the other admin changes: it is
-  queued with `queue_admin_change` (`AdminOp::SetLeaseConfig`) and only takes effect once
-  `execute_admin_change` runs after `ADMIN_TIMELOCK_LEDGERS`. `period_days` must be within
-  `MIN_LEASE_PERIOD_DAYS..=MAX_LEASE_PERIOD_DAYS` and `grace_days` within
+- **Lease configuration.** `set_lease_config` is an admin call that applies immediately and emits
+  `lease_set`; `period_days == 0` disables leases and clears the config. When leases are enabled,
+  `period_days` must be at least `MIN_LEASE_PERIOD_DAYS` and `grace_days` must be within
   `MIN_GRACE_DAYS..=MAX_GRACE_DAYS` (`src/constants.rs`); out-of-range values fail with
-  `InvalidLeaseConfig` (38).
+  `InvalidLeaseConfig` (38). `set_lease_config` performs the admin authentication once; the
+  internal applier in `access_control::queue_lease_config` does not re-authenticate.
 - **Lease config changes are never retroactive.** The grace period in force when a name is claimed
   or renewed is stored with that name (`FolderLease { expiry, grace_secs }`), and `lease_state`
   reads the stored grace rather than the current config. Lowering or disabling leases therefore

@@ -38,6 +38,7 @@ lib = []
 soroban-sdk = { workspace = true }
 
 [dev-dependencies]
+replay = { path = "tools/replay" }
 soroban-sdk = { workspace = true, features = ["testutils"] }
 
 [lints.rust]
