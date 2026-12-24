@@ -19,6 +19,13 @@ exclude_re = [
     # purely to silence the unused-parameter lint, so replacing it with `()`
     # is behaviourally identical.
     "access_control.rs:.*: replace `let _ = env` with `()`",
+    # Same unused-parameter guard in identity_map::get_limits; replacing it
+    # with `()` is behaviourally identical and no test can distinguish it.
+    "identity_map.rs:.*: replace `let _ = env` with `()`",
+    # In `withdrawable_balance`, `balance > owed` and `balance >= owed` differ
+    # only when `balance == owed`, and both branches return 0 in that case.
+    # The `>` -> `>=` mutant is therefore equivalent by construction.
+    "economics.rs:.*: replace `>` with `>=` in withdrawable_balance",
     # `starts_with`/`ends_with`/`all_bytes` loop counters: `<` vs `<=` on the
     # final iteration is unreachable because the loop body returns early on
     # the last index; the mutants are equivalent by construction.

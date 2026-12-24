@@ -174,7 +174,8 @@ pub fn cancel_recovery(env: &Env, owner: &Address) -> Result<(), ContractError> 
     require_owner(env, owner)?;
     let recovery = storage::get_recovery(env, owner).ok_or(ContractError::RecoveryNotFound)?;
     if let Some(config) = storage::get_guardians(env, owner) {
-        if recovery.approvals.len() >= override_threshold(config.threshold, config.guardians.len()) {
+        if recovery.approvals.len() >= override_threshold(config.threshold, config.guardians.len())
+        {
             return Err(ContractError::RecoveryUncancellable);
         }
     }
@@ -192,5 +193,530 @@ fn override_threshold(threshold: u32, guardian_count: u32) -> u32 {
         supermajority
     } else {
         threshold
+    }
+}
+
+#[cfg(test)]
+mod mutation_tests {
+    use super::*;
+    use crate::types::{GuardianConfig, PortfolioNFT, Recovery};
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::{vec, String};
+
+    struct Harness<'a> {
+        env: &'a Env,
+        contract: Address,
+        owner: Address,
+        folder: String,
+    }
+
+    fn setup(env: &Env) -> Harness<'_> {
+        env.mock_all_auths();
+        let contract = env.register(crate::FolderContract, ());
+        let owner = Address::generate(env);
+        let folder = String::from_str(env, "alice.folder");
+        env.as_contract(&contract, || {
+            storage::set_folder_owner(env, &folder, &owner);
+        });
+        Harness {
+            env,
+            contract,
+            owner,
+            folder,
+        }
+    }
+
+    impl Harness<'_> {
+        fn set_guardians(
+            &self,
+            guardians: &Vec<Address>,
+            threshold: u32,
+        ) -> Result<(), ContractError> {
+            self.env.as_contract(&self.contract, || {
+                set_guardians(self.env, &self.owner, guardians, threshold)
+            })
+        }
+
+        fn guardians(&self, guardians: &Vec<Address>, threshold: u32) {
+            self.set_guardians(guardians, threshold).unwrap();
+        }
+
+        fn initiate(&self, guardian: &Address, new_owner: &Address) -> Result<(), ContractError> {
+            self.env.as_contract(&self.contract, || {
+                initiate_recovery(self.env, guardian, &self.owner, new_owner)
+            })
+        }
+
+        fn approve(&self, guardian: &Address) -> Result<(), ContractError> {
+            self.env.as_contract(&self.contract, || {
+                approve_recovery(self.env, guardian, &self.owner)
+            })
+        }
+
+        fn execute(&self) -> Result<Address, ContractError> {
+            self.env
+                .as_contract(&self.contract, || execute_recovery(self.env, &self.owner))
+        }
+
+        fn cancel(&self) -> Result<(), ContractError> {
+            self.env
+                .as_contract(&self.contract, || cancel_recovery(self.env, &self.owner))
+        }
+
+        fn recovery(&self) -> Option<Recovery> {
+            self.env.as_contract(&self.contract, || {
+                storage::get_recovery(self.env, &self.owner)
+            })
+        }
+
+        fn set_folder(&self, folder: &String, owner: &Address) {
+            self.env.as_contract(&self.contract, || {
+                storage::set_folder_owner(self.env, folder, owner);
+            })
+        }
+
+        fn block(&self, address: &Address) {
+            self.env.as_contract(&self.contract, || {
+                storage::block_address(self.env, address);
+            });
+        }
+
+        fn save_portfolio(&self, owner: &Address) {
+            self.env.as_contract(&self.contract, || {
+                storage::save_portfolio(
+                    self.env,
+                    &PortfolioNFT {
+                        owner: owner.clone(),
+                        template_id: 1,
+                        ipfs_cid: String::from_str(self.env, "ipfs://portfolio"),
+                        minted_at: 0,
+                    },
+                );
+            });
+        }
+    }
+
+    fn guardians(env: &Env, count: u32) -> Vec<Address> {
+        let mut out = Vec::new(env);
+        for _ in 0..count {
+            out.push_back(Address::generate(env));
+        }
+        out
+    }
+
+    #[test]
+    fn test_mutants_recovery_set_guardians_threshold_zero_is_invalid() {
+        let env = Env::default();
+        let h = setup(&env);
+        let gs = guardians(&env, 2);
+        assert_eq!(
+            h.set_guardians(&gs, 0),
+            Err(ContractError::InvalidGuardians)
+        );
+    }
+
+    #[test]
+    fn test_mutants_recovery_set_guardians_threshold_above_len_and_equal_len() {
+        let env = Env::default();
+        let h = setup(&env);
+        let gs = guardians(&env, 2);
+        assert_eq!(
+            h.set_guardians(&gs, 3),
+            Err(ContractError::InvalidGuardians)
+        );
+        assert_eq!(h.set_guardians(&gs, 2), Ok(()));
+    }
+
+    #[test]
+    fn test_mutants_recovery_set_guardians_respects_max_boundary() {
+        let env = Env::default();
+        let h = setup(&env);
+        let at_max = guardians(&env, MAX_GUARDIANS);
+        assert_eq!(h.set_guardians(&at_max, 1), Ok(()));
+
+        // Threshold equal to the maximum guardian count is still valid.
+        assert_eq!(h.set_guardians(&at_max, MAX_GUARDIANS), Ok(()));
+
+        let over_max = guardians(&env, MAX_GUARDIANS + 1);
+        assert_eq!(
+            h.set_guardians(&over_max, 1),
+            Err(ContractError::InvalidGuardians)
+        );
+    }
+
+    #[test]
+    fn test_mutants_recovery_set_guardians_rejects_owner_and_duplicates() {
+        let env = Env::default();
+        let h = setup(&env);
+        let g1 = Address::generate(&env);
+        let g2 = Address::generate(&env);
+
+        let with_owner = vec![&env, h.owner.clone(), g1.clone()];
+        assert_eq!(
+            h.set_guardians(&with_owner, 1),
+            Err(ContractError::InvalidGuardians)
+        );
+
+        // Adjacent duplicate.
+        let adjacent = vec![&env, g1.clone(), g1.clone()];
+        assert_eq!(
+            h.set_guardians(&adjacent, 1),
+            Err(ContractError::InvalidGuardians)
+        );
+
+        // Non-adjacent duplicate: the slice check must look past the next
+        // entry (kills `slice(i + 1..len)` -> empty/shorter ranges).
+        let non_adjacent = vec![&env, g1.clone(), g2.clone(), g1.clone()];
+        assert_eq!(
+            h.set_guardians(&non_adjacent, 2),
+            Err(ContractError::InvalidGuardians)
+        );
+
+        // Distinct guardians must be accepted (kills `slice(i..len)` which
+        // always finds the element itself).
+        let distinct = vec![&env, g1, g2];
+        assert_eq!(h.set_guardians(&distinct, 2), Ok(()));
+    }
+
+    #[test]
+    fn test_mutants_recovery_set_guardians_requires_folder_and_no_active_recovery() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract = env.register(crate::FolderContract, ());
+        let owner = Address::generate(&env);
+        let gs = guardians(&env, 1);
+        let missing = env.as_contract(&contract, || set_guardians(&env, &owner, &gs, 1));
+        assert_eq!(missing, Err(ContractError::FolderNotFound));
+
+        let h = setup(&env);
+        h.guardians(&gs, 1);
+        let new_owner = Address::generate(&env);
+        h.initiate(&gs.get(0).unwrap(), &new_owner).unwrap();
+        assert_eq!(
+            h.set_guardians(&gs, 1),
+            Err(ContractError::RecoveryInProgress)
+        );
+    }
+
+    #[test]
+    fn test_mutants_recovery_only_guardians_can_initiate_or_approve() {
+        let env = Env::default();
+        let h = setup(&env);
+        let gs = guardians(&env, 2);
+        h.guardians(&gs, 1);
+        let stranger = Address::generate(&env);
+        let new_owner = Address::generate(&env);
+
+        assert_eq!(
+            h.initiate(&stranger, &new_owner),
+            Err(ContractError::NotGuardian)
+        );
+        assert_eq!(h.initiate(&gs.get(0).unwrap(), &new_owner), Ok(()));
+        assert_eq!(h.approve(&stranger), Err(ContractError::NotGuardian));
+    }
+
+    #[test]
+    fn test_mutants_recovery_guardian_config_missing_is_not_guardian() {
+        let env = Env::default();
+        let h = setup(&env);
+        let g = Address::generate(&env);
+        let new_owner = Address::generate(&env);
+        assert_eq!(h.initiate(&g, &new_owner), Err(ContractError::NotGuardian));
+    }
+
+    #[test]
+    fn test_mutants_recovery_initiate_rejects_bad_state_and_blocks() {
+        let env = Env::default();
+        let h = setup(&env);
+        let gs = guardians(&env, 2);
+        h.guardians(&gs, 1);
+        let g = gs.get(0).unwrap();
+        let new_owner = Address::generate(&env);
+
+        // new_owner must differ from the current owner.
+        assert_eq!(
+            h.initiate(&g, &h.owner),
+            Err(ContractError::FolderAlreadyClaimed)
+        );
+
+        // new_owner must not already own a folder.
+        let other_owner = Address::generate(&env);
+        let other_folder = String::from_str(&env, "bob.folder");
+        h.set_folder(&other_folder, &new_owner);
+        assert_eq!(
+            h.initiate(&g, &new_owner),
+            Err(ContractError::FolderAlreadyClaimed)
+        );
+        h.set_folder(&other_folder, &other_owner);
+
+        // new_owner must not already have a portfolio.
+        let with_portfolio = Address::generate(&env);
+        h.save_portfolio(&with_portfolio);
+        assert_eq!(
+            h.initiate(&g, &with_portfolio),
+            Err(ContractError::FolderAlreadyClaimed)
+        );
+
+        // Blocked guardian or target is rejected.
+        let blocked_guardian = gs.get(1).unwrap();
+        h.block(&blocked_guardian);
+        assert_eq!(
+            h.initiate(&blocked_guardian, &new_owner),
+            Err(ContractError::AddressBlocked)
+        );
+
+        let blocked_target = Address::generate(&env);
+        h.block(&blocked_target);
+        assert_eq!(
+            h.initiate(&g, &blocked_target),
+            Err(ContractError::AddressBlocked)
+        );
+    }
+
+    #[test]
+    fn test_mutants_recovery_initiate_requires_owner_folder() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract = env.register(crate::FolderContract, ());
+        let owner = Address::generate(&env);
+        let gs = guardians(&env, 1);
+        env.as_contract(&contract, || {
+            storage::set_guardians(
+                &env,
+                &owner,
+                &GuardianConfig {
+                    guardians: gs.clone(),
+                    threshold: 1,
+                },
+            );
+        });
+        let new_owner = Address::generate(&env);
+        let result = env.as_contract(&contract, || {
+            initiate_recovery(&env, &gs.get(0).unwrap(), &owner, &new_owner)
+        });
+        assert_eq!(result, Err(ContractError::FolderNotFound));
+    }
+
+    #[test]
+    fn test_mutants_recovery_initiate_records_first_approval_and_rejects_second() {
+        let env = Env::default();
+        let h = setup(&env);
+        env.ledger().set_sequence_number(77);
+        env.ledger().set_timestamp(1234);
+        let gs = guardians(&env, 2);
+        h.guardians(&gs, 2);
+        let g = gs.get(0).unwrap();
+        let new_owner = Address::generate(&env);
+        assert_eq!(h.initiate(&g, &new_owner), Ok(()));
+
+        let rec = h.recovery().unwrap();
+        assert_eq!(rec.new_owner, new_owner);
+        assert_eq!(rec.approvals.len(), 1);
+        assert_eq!(rec.approvals.get(0), Some(g.clone()));
+        assert_eq!(rec.initiated_ledger, 77);
+        assert_eq!(rec.initiated_at, Some(Seconds(1234)));
+
+        assert_eq!(
+            h.initiate(&g, &new_owner),
+            Err(ContractError::RecoveryInProgress)
+        );
+    }
+
+    #[test]
+    fn test_mutants_recovery_approve_rejects_duplicate_and_blocked() {
+        let env = Env::default();
+        let h = setup(&env);
+        let gs = guardians(&env, 3);
+        h.guardians(&gs, 2);
+        let new_owner = Address::generate(&env);
+        assert_eq!(
+            h.approve(&gs.get(0).unwrap()),
+            Err(ContractError::RecoveryNotFound)
+        );
+        h.initiate(&gs.get(0).unwrap(), &new_owner).unwrap();
+        assert_eq!(
+            h.approve(&gs.get(0).unwrap()),
+            Err(ContractError::AlreadyApproved)
+        );
+
+        let blocked = gs.get(1).unwrap();
+        h.block(&blocked);
+        assert_eq!(h.approve(&blocked), Err(ContractError::AddressBlocked));
+
+        assert_eq!(h.approve(&gs.get(2).unwrap()), Ok(()));
+        let rec = h.recovery().unwrap();
+        assert_eq!(rec.approvals.len(), 2);
+        // The new approval must be appended, not replace the initiator.
+        assert_eq!(rec.approvals.get(0), Some(gs.get(0).unwrap()));
+        assert_eq!(rec.approvals.get(1), Some(gs.get(2).unwrap()));
+    }
+
+    #[test]
+    fn test_mutants_recovery_execute_requires_threshold_and_exact_ready_time() {
+        let env = Env::default();
+        let h = setup(&env);
+        let gs = guardians(&env, 3);
+        h.guardians(&gs, 2);
+        let new_owner = Address::generate(&env);
+        env.ledger().set_timestamp(1_000);
+        h.initiate(&gs.get(0).unwrap(), &new_owner).unwrap();
+
+        let ready = 1_000u64 + RECOVERY_DELAY_SECONDS.0;
+
+        // One approval is below the threshold, even after the delay.
+        env.ledger().set_timestamp(ready);
+        assert_eq!(h.execute(), Err(ContractError::RecoveryNotReady));
+
+        // Two approvals are enough, but not one second early.
+        h.approve(&gs.get(1).unwrap()).unwrap();
+        env.ledger().set_timestamp(ready - 1);
+        assert_eq!(h.execute(), Err(ContractError::RecoveryNotReady));
+
+        // Exactly at ready_at is allowed (kills `<` -> `<=`).
+        env.ledger().set_timestamp(ready);
+        assert_eq!(h.execute(), Ok(new_owner.clone()));
+        assert_eq!(
+            env.as_contract(&h.contract, || storage::get_folder_owner(&env, &h.folder)),
+            Some(new_owner.clone())
+        );
+        assert_eq!(
+            env.as_contract(&h.contract, || storage::get_owner_folder(&env, &new_owner)),
+            Some(h.folder.clone())
+        );
+    }
+
+    #[test]
+    fn test_mutants_recovery_execute_missing_recovery_or_guardians() {
+        let env = Env::default();
+        let h = setup(&env);
+        assert_eq!(h.execute(), Err(ContractError::RecoveryNotFound));
+        assert_eq!(h.cancel(), Err(ContractError::RecoveryNotFound));
+
+        let gs = guardians(&env, 2);
+        h.guardians(&gs, 1);
+        let new_owner = Address::generate(&env);
+        h.initiate(&gs.get(0).unwrap(), &new_owner).unwrap();
+        env.as_contract(&h.contract, || {
+            storage::remove_guardians(&env, &h.owner);
+        });
+        assert_eq!(h.execute(), Err(ContractError::RecoveryNotFound));
+    }
+
+    #[test]
+    fn test_mutants_recovery_execute_rechecks_folder_target_and_blocklist() {
+        let env = Env::default();
+        let h = setup(&env);
+        let gs = guardians(&env, 2);
+        h.guardians(&gs, 1);
+        let g = gs.get(0).unwrap();
+        let new_owner = Address::generate(&env);
+        env.ledger().set_timestamp(10_000);
+        let ready = 10_000u64 + RECOVERY_DELAY_SECONDS.0;
+
+        // Folder transferred to someone else while recovery is pending.
+        h.initiate(&g, &new_owner).unwrap();
+        let usurper = Address::generate(&env);
+        h.set_folder(&h.folder, &usurper);
+        env.ledger().set_timestamp(ready);
+        assert_eq!(h.execute(), Err(ContractError::FolderNotFound));
+        h.set_folder(&h.folder, &h.owner);
+        h.cancel().unwrap();
+
+        // new_owner claimed a folder after the recovery was initiated.
+        h.initiate(&g, &new_owner).unwrap();
+        let claimed = String::from_str(&env, "claimed.folder");
+        h.set_folder(&claimed, &new_owner);
+        assert_eq!(h.execute(), Err(ContractError::FolderAlreadyClaimed));
+        env.as_contract(&h.contract, || {
+            storage::set_folder_owner(&env, &claimed, &usurper);
+        });
+        h.cancel().unwrap();
+
+        // new_owner was blocked after the recovery was initiated.
+        h.initiate(&g, &new_owner).unwrap();
+        h.block(&new_owner);
+        assert_eq!(h.execute(), Err(ContractError::AddressBlocked));
+    }
+
+    #[test]
+    fn test_mutants_recovery_cancel_escalation_boundaries() {
+        let env = Env::default();
+        let h = setup(&env);
+        let gs = guardians(&env, 4);
+        h.guardians(&gs, 2);
+        let new_owner = Address::generate(&env);
+
+        // 4 guardians, threshold 2 => override threshold is 3.
+        assert_eq!(override_threshold(2, 4), 3);
+        assert_eq!(override_threshold(2, 3), 2);
+        assert_eq!(override_threshold(4, 5), 4);
+
+        // Two approvals: still cancellable by the owner.
+        h.initiate(&gs.get(0).unwrap(), &new_owner).unwrap();
+        h.approve(&gs.get(1).unwrap()).unwrap();
+        assert_eq!(h.recovery().unwrap().approvals.len(), 2);
+        assert_eq!(h.cancel(), Ok(()));
+        assert!(h.recovery().is_none());
+
+        // Three approvals: supermajority, owner can no longer cancel.
+        h.initiate(&gs.get(0).unwrap(), &new_owner).unwrap();
+        h.approve(&gs.get(1).unwrap()).unwrap();
+        h.approve(&gs.get(2).unwrap()).unwrap();
+        assert_eq!(h.recovery().unwrap().approvals.len(), 3);
+        assert_eq!(h.cancel(), Err(ContractError::RecoveryUncancellable));
+    }
+
+    #[test]
+    fn test_mutants_recovery_cancel_without_guardian_config_is_allowed() {
+        let env = Env::default();
+        let h = setup(&env);
+        let gs = guardians(&env, 2);
+        h.guardians(&gs, 1);
+        let new_owner = Address::generate(&env);
+        h.initiate(&gs.get(0).unwrap(), &new_owner).unwrap();
+        env.as_contract(&h.contract, || {
+            storage::remove_guardians(&env, &h.owner);
+        });
+        assert_eq!(h.cancel(), Ok(()));
+        assert!(h.recovery().is_none());
+    }
+
+    #[test]
+    fn test_mutants_recovery_ready_at_uses_delay_and_saturates() {
+        let env = Env::default();
+        let base = Recovery {
+            new_owner: Address::generate(&env),
+            approvals: Vec::new(&env),
+            initiated_ledger: 10,
+            initiated_at: Some(Seconds(100)),
+        };
+        assert_eq!(
+            recovery_ready_at(&env, &base),
+            Seconds(100).saturating_add(RECOVERY_DELAY_SECONDS)
+        );
+
+        let saturated = Recovery {
+            initiated_at: Some(Seconds(u64::MAX)),
+            ..base.clone()
+        };
+        assert_eq!(recovery_ready_at(&env, &saturated), Seconds(u64::MAX));
+
+        let zero_ledger = Recovery {
+            initiated_ledger: 0,
+            initiated_at: None,
+            ..base.clone()
+        };
+        assert_eq!(
+            recovery_ready_at(&env, &zero_ledger),
+            RECOVERY_DELAY_SECONDS
+        );
+
+        // A legacy ledger-based recovery still includes its converted delay.
+        let legacy = Recovery {
+            initiated_ledger: 100,
+            initiated_at: None,
+            ..base
+        };
+        assert!(recovery_ready_at(&env, &legacy) > RECOVERY_DELAY_SECONDS);
     }
 }

@@ -194,7 +194,9 @@ mod tests {
     use soroban_sdk::{vec, Env};
 
     fn setup_token(env: &Env, admin: &Address) -> Address {
-        let token_id = env.register_stellar_asset_contract_v2(admin.clone()).address();
+        let token_id = env
+            .register_stellar_asset_contract_v2(admin.clone())
+            .address();
         token_id
     }
 
@@ -333,5 +335,414 @@ mod tests {
         assert_eq!(charged, 150);
         assert_eq!(balance(&env, &token_id, &payer), 850);
         assert_eq!(balance(&env, &token_id, &contract), 150);
+    }
+}
+
+#[cfg(test)]
+mod mutation_tests {
+    use super::*;
+    use crate::constants::{FOLDER_SUFFIX, MAX_PRICE_TIERS, MIN_FOLDER_LABEL_LEN};
+    use crate::types::ClaimFee;
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::token::{StellarAssetClient, TokenClient};
+    use soroban_sdk::Vec;
+
+    fn tiers(env: &Env, entries: &[(u32, i128)]) -> PriceTiers {
+        let mut by_len = Vec::new(env);
+        for (max_len, amount) in entries {
+            by_len.push_back((*max_len, *amount));
+        }
+        PriceTiers { by_len }
+    }
+
+    fn folder(env: &Env, label: &str) -> String {
+        let mut s = String::from_str(env, label);
+        s.append(&String::from_str(env, FOLDER_SUFFIX));
+        s
+    }
+
+    fn configure_fee(env: &Env, token: &Address, treasury: &Address, amount: i128) {
+        storage::set_claim_fee(
+            env,
+            &ClaimFee {
+                token: token.clone(),
+                treasury: treasury.clone(),
+                amount,
+            },
+        );
+    }
+
+    fn setup_token(env: &Env, admin: &Address) -> Address {
+        env.register_stellar_asset_contract_v2(admin.clone())
+            .address()
+    }
+
+    fn mint(env: &Env, token: &Address, to: &Address, amount: i128) {
+        StellarAssetClient::new(env, token).mint(to, &amount);
+    }
+
+    fn balance(env: &Env, token: &Address, who: &Address) -> i128 {
+        TokenClient::new(env, token).balance(who)
+    }
+
+    fn setup_admins(env: &Env, contract: &Address, admin: &Address) {
+        env.as_contract(contract, || {
+            storage::save_admins(env, &soroban_sdk::vec![env, admin.clone()]);
+        });
+    }
+
+    #[test]
+    fn test_mutants_pricing_validate_tiers_empty_and_size_boundaries() {
+        let env = Env::default();
+        assert_eq!(validate_tiers(&tiers(&env, &[])), Ok(()));
+
+        let mut max_entries = Vec::new(&env);
+        for i in 0..MAX_PRICE_TIERS {
+            max_entries.push_back((MIN_FOLDER_LABEL_LEN + i, 0));
+        }
+        assert_eq!(
+            validate_tiers(&PriceTiers {
+                by_len: max_entries
+            }),
+            Ok(())
+        );
+
+        let mut too_many = Vec::new(&env);
+        for i in 0..=MAX_PRICE_TIERS {
+            too_many.push_back((MIN_FOLDER_LABEL_LEN + i, 0));
+        }
+        assert_eq!(
+            validate_tiers(&PriceTiers { by_len: too_many }),
+            Err(ContractError::InvalidPriceTiers)
+        );
+    }
+
+    #[test]
+    fn test_mutants_pricing_validate_tiers_entry_boundaries() {
+        let env = Env::default();
+        assert_eq!(
+            validate_tiers(&tiers(&env, &[(MIN_FOLDER_LABEL_LEN, 0)])),
+            Ok(())
+        );
+        assert_eq!(
+            validate_tiers(&tiers(&env, &[(MIN_FOLDER_LABEL_LEN - 1, 0)])),
+            Err(ContractError::InvalidPriceTiers)
+        );
+        assert_eq!(
+            validate_tiers(&tiers(&env, &[(MIN_FOLDER_LABEL_LEN, -1)])),
+            Err(ContractError::InvalidPriceTiers)
+        );
+        assert_eq!(
+            validate_tiers(&tiers(&env, &[(MIN_FOLDER_LABEL_LEN, 1)])),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn test_mutants_pricing_validate_tiers_requires_strictly_ascending() {
+        let env = Env::default();
+        assert_eq!(
+            validate_tiers(&tiers(&env, &[(5, 10), (6, 20), (10, 0)])),
+            Ok(())
+        );
+        // Equal consecutive values are rejected.
+        assert_eq!(
+            validate_tiers(&tiers(&env, &[(5, 10), (5, 20)])),
+            Err(ContractError::InvalidPriceTiers)
+        );
+        // Descending values are rejected.
+        assert_eq!(
+            validate_tiers(&tiers(&env, &[(10, 10), (5, 20)])),
+            Err(ContractError::InvalidPriceTiers)
+        );
+        // Non-adjacent decrease is rejected.
+        assert_eq!(
+            validate_tiers(&tiers(&env, &[(5, 10), (10, 20), (7, 30)])),
+            Err(ContractError::InvalidPriceTiers)
+        );
+    }
+
+    #[test]
+    fn test_mutants_pricing_fee_for_label_len_boundaries() {
+        let env = Env::default();
+        let table = tiers(&env, &[(5, 300), (10, 500)]);
+        assert_eq!(fee_for_label_len(&empty_tiers(&env), 100, 1), 100);
+        assert_eq!(fee_for_label_len(&table, 100, 0), 300);
+        assert_eq!(fee_for_label_len(&table, 100, 5), 300);
+        assert_eq!(fee_for_label_len(&table, 100, 6), 500);
+        assert_eq!(fee_for_label_len(&table, 100, 10), 500);
+        assert_eq!(fee_for_label_len(&table, 100, 11), 100);
+    }
+
+    fn empty_tiers(env: &Env) -> PriceTiers {
+        tiers(env, &[])
+    }
+
+    #[test]
+    fn test_mutants_pricing_fee_mode_truth_table() {
+        let env = Env::default();
+        env.mock_all_auths();
+        assert_eq!(fee_mode(&env), FeeMode::Disabled);
+        assert_eq!(get_fee_mode(&env), FeeMode::Disabled);
+
+        let token = Address::generate(&env);
+        let treasury = Address::generate(&env);
+
+        configure_fee(&env, &token, &treasury, 0);
+        assert_eq!(fee_mode(&env), FeeMode::Disabled);
+
+        configure_fee(&env, &token, &treasury, -5);
+        assert_eq!(fee_mode(&env), FeeMode::Disabled);
+
+        // Disabled even when tiers exist.
+        storage::set_price_tiers(&env, &tiers(&env, &[(5, 999)]));
+        assert_eq!(fee_mode(&env), FeeMode::Disabled);
+
+        configure_fee(&env, &token, &treasury, 1);
+        assert_eq!(fee_mode(&env), FeeMode::Tiered);
+        assert_eq!(get_fee_mode(&env), FeeMode::Tiered);
+
+        storage::set_price_tiers(&env, &tiers(&env, &[]));
+        assert_eq!(fee_mode(&env), FeeMode::Flat);
+
+        configure_fee(&env, &token, &treasury, 0);
+        assert_eq!(fee_mode(&env), FeeMode::Disabled);
+    }
+
+    #[test]
+    fn test_mutants_pricing_quote_claim_no_config_and_disabled_quotes() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract = env.current_contract_address();
+        let name = folder(&env, "alice");
+
+        let quote = quote_claim(&env, &name).unwrap();
+        assert_eq!(
+            quote,
+            FeeQuote {
+                token: contract.clone(),
+                treasury: contract,
+                amount: 0,
+            }
+        );
+
+        let token = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        storage::set_price_tiers(&env, &tiers(&env, &[(5, 999)]));
+
+        configure_fee(&env, &token, &treasury, 0);
+        let quote = quote_claim(&env, &name).unwrap();
+        assert_eq!(
+            quote,
+            FeeQuote {
+                token: token.clone(),
+                treasury: treasury.clone(),
+                amount: 0,
+            }
+        );
+
+        configure_fee(&env, &token, &treasury, -1);
+        let quote = quote_claim(&env, &name).unwrap();
+        assert_eq!(quote.token, token);
+        assert_eq!(quote.treasury, treasury);
+        assert_eq!(quote.amount, 0);
+    }
+
+    #[test]
+    fn test_mutants_pricing_quote_claim_invalid_name_and_flat_quote() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let token = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        configure_fee(&env, &token, &treasury, 250);
+
+        assert!(quote_claim(&env, &String::from_str(&env, "bad")).is_err());
+
+        let quote = quote_claim(&env, &folder(&env, "alice")).unwrap();
+        assert_eq!(quote.amount, 250);
+        assert_eq!(quote.token, token);
+        assert_eq!(quote.treasury, treasury);
+    }
+
+    #[test]
+    fn test_mutants_pricing_quote_claim_tier_boundaries_use_label_length() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let token = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        configure_fee(&env, &token, &treasury, 50);
+        storage::set_price_tiers(&env, &tiers(&env, &[(4, 100), (6, 200)]));
+
+        // Label lengths exclude the `.folder` suffix.
+        assert_eq!(quote_claim(&env, &folder(&env, "abc")).unwrap().amount, 100);
+        assert_eq!(
+            quote_claim(&env, &folder(&env, "abcd")).unwrap().amount,
+            100
+        );
+        assert_eq!(
+            quote_claim(&env, &folder(&env, "abcde")).unwrap().amount,
+            200
+        );
+        assert_eq!(
+            quote_claim(&env, &folder(&env, "abcdef")).unwrap().amount,
+            200
+        );
+        assert_eq!(
+            quote_claim(&env, &folder(&env, "abcdefg")).unwrap().amount,
+            50
+        );
+    }
+
+    #[test]
+    fn test_mutants_pricing_collect_fee_zero_and_negative_do_not_transfer() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let payer = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let token = setup_token(&env, &admin);
+        mint(&env, &token, &payer, 1_000);
+
+        for amount in [0i128, -1, i128::MIN] {
+            let quote = FeeQuote {
+                token: token.clone(),
+                treasury: treasury.clone(),
+                amount,
+            };
+            assert_eq!(collect_fee(&env, &payer, &quote), 0);
+        }
+        assert_eq!(balance(&env, &token, &payer), 1_000);
+        assert_eq!(balance(&env, &token, &treasury), 0);
+    }
+
+    #[test]
+    fn test_mutants_pricing_collect_fee_transfers_exact_positive_amount() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let payer = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let token = setup_token(&env, &admin);
+        mint(&env, &token, &payer, 1_000);
+
+        let quote = FeeQuote {
+            token: token.clone(),
+            treasury: treasury.clone(),
+            amount: 77,
+        };
+        assert_eq!(collect_fee(&env, &payer, &quote), 77);
+        assert_eq!(balance(&env, &token, &payer), 923);
+        assert_eq!(balance(&env, &token, &treasury), 77);
+    }
+
+    #[test]
+    fn test_mutants_pricing_set_price_tiers_validates_and_requires_admin() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract = env.register(crate::FolderContract, ());
+        let admin = Address::generate(&env);
+        let stranger = Address::generate(&env);
+        setup_admins(&env, &contract, &admin);
+
+        let valid = tiers(&env, &[(5, 100), (7, 200)]);
+        let invalid = tiers(&env, &[(5, 100), (5, 200)]);
+
+        let unauthorized = env.as_contract(&contract, || set_price_tiers(&env, &stranger, &valid));
+        assert_eq!(unauthorized, Err(ContractError::Unauthorized));
+
+        env.as_contract(&contract, || set_price_tiers(&env, &admin, &valid))
+            .unwrap();
+        let rejected = env.as_contract(&contract, || set_price_tiers(&env, &admin, &invalid));
+        assert_eq!(rejected, Err(ContractError::InvalidPriceTiers));
+        // The rejected update must not overwrite the stored tiers.
+        let stored = env.as_contract(&contract, || storage::get_price_tiers(&env));
+        assert_eq!(stored, valid);
+    }
+
+    #[test]
+    fn test_mutants_pricing_set_treasury_requires_admin() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract = env.register(crate::FolderContract, ());
+        let admin = Address::generate(&env);
+        let stranger = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        setup_admins(&env, &contract, &admin);
+
+        assert_eq!(
+            env.as_contract(&contract, || set_treasury(&env, &stranger, &treasury)),
+            Err(ContractError::Unauthorized)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || set_treasury(&env, &admin, &treasury)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn test_mutants_pricing_template_price_bounds_and_removal() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract = env.register(crate::FolderContract, ());
+        let admin = Address::generate(&env);
+        let stranger = Address::generate(&env);
+        setup_admins(&env, &contract, &admin);
+
+        assert_eq!(
+            env.as_contract(&contract, || set_template_price(
+                &env,
+                &stranger,
+                MIN_FOLDER_LABEL_LEN,
+                1
+            )),
+            Err(ContractError::Unauthorized)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || set_template_price(
+                &env,
+                &admin,
+                MIN_FOLDER_LABEL_LEN - 1,
+                1
+            )),
+            Err(ContractError::InvalidPriceTiers)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || set_template_price(
+                &env,
+                &admin,
+                MIN_FOLDER_LABEL_LEN,
+                -1
+            )),
+            Err(ContractError::InvalidPriceTiers)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || set_template_price(
+                &env,
+                &admin,
+                MIN_FOLDER_LABEL_LEN,
+                0
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            env.as_contract(&contract, || get_template_price(&env, MIN_FOLDER_LABEL_LEN)),
+            Some(0)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || set_template_price(&env, &admin, 9, 123)),
+            Ok(())
+        );
+        assert_eq!(
+            env.as_contract(&contract, || get_template_price(&env, 9)),
+            Some(123)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || remove_template_price(&env, &admin, 9)),
+            Ok(())
+        );
+        assert_eq!(
+            env.as_contract(&contract, || get_template_price(&env, 9)),
+            None
+        );
     }
 }
