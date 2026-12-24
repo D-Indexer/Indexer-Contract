@@ -84,6 +84,15 @@ pub struct FolderLease {
 
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplatePrice {
+    pub designer: Address,
+    pub token: Address,
+    pub amount: i128,
+    pub designer_bps: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateSubmission {
     pub designer: Address,
     pub metadata_uri: String,

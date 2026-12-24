@@ -29,6 +29,9 @@ mod validation;
 mod validation_core;
 
 #[cfg(test)]
+mod invariants;
+
+#[cfg(test)]
 mod test;
 
 use soroban_sdk::{
