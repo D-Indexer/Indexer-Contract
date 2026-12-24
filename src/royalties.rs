@@ -41,14 +41,7 @@ pub fn claim_royalties(
 /// `amount * bps / 10_000` rounded down; the rounding remainder goes to the
 /// treasury, so the two shares always sum to `amount`.
 pub fn split(amount: i128, designer_bps: u32) -> Option<(i128, i128)> {
-    if designer_bps > MAX_BPS || amount < 0 {
-        return None;
-    }
-    let designer = amount
-        .checked_mul(designer_bps as i128)?
-        .checked_div(MAX_BPS as i128)?;
-    let treasury = amount.checked_sub(designer)?;
-    Some((designer, treasury))
+    crate::money_core::split(amount, designer_bps)
 }
 
 pub fn set_treasury(env: &Env, admin: &Address, treasury: &Address) -> Result<(), ContractError> {
@@ -164,7 +157,7 @@ pub fn charge_quote(env: &Env, owner: &Address, quote: &RoyaltyQuote) {
     client.transfer(owner, &env.current_contract_address(), &quote.amount);
     if quote.designer_share > 0 && require_not_blocked(env, &[designer]).is_ok() {
         let accrued = storage::get_royalty_balance(env, designer, token);
-        if let Some(new_balance) = accrued.checked_add(quote.designer_share) {
+        if let Some(new_balance) = crate::money_core::accrue(accrued, quote.designer_share) {
             storage::set_royalty_balance(env, designer, token, new_balance);
             let _ = storage::increment_liabilities(env, token, quote.designer_share);
         }

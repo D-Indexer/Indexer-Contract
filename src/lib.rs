@@ -17,6 +17,7 @@ mod economics;
 mod errors;
 mod events;
 mod identity_map;
+mod money_core;
 mod nft_mint;
 mod pricing;
 mod recovery;

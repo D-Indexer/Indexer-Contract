@@ -12,28 +12,21 @@ use crate::validation;
 /// ascending `max_label_len` values of at least `MIN_FOLDER_LABEL_LEN`, and
 /// non-negative amounts.
 pub fn validate_tiers(tiers: &PriceTiers) -> Result<(), ContractError> {
-    if tiers.by_len.len() > MAX_PRICE_TIERS {
-        return Err(ContractError::InvalidPriceTiers);
+    if crate::money_core::validate_tiers(
+        tiers.by_len.iter(),
+        MAX_PRICE_TIERS as usize,
+        MIN_FOLDER_LABEL_LEN,
+    ) {
+        Ok(())
+    } else {
+        Err(ContractError::InvalidPriceTiers)
     }
-    let mut prev: Option<u32> = None;
-    for (max_len, amount) in tiers.by_len.iter() {
-        if max_len < MIN_FOLDER_LABEL_LEN || amount < 0 || prev.is_some_and(|p| max_len <= p) {
-            return Err(ContractError::InvalidPriceTiers);
-        }
-        prev = Some(max_len);
-    }
-    Ok(())
 }
 
 /// Pure fee calculation: the first tier whose `max_label_len` covers
 /// `label_len`, otherwise `base_fee`. Assumes `tiers` passed `validate_tiers`.
 pub fn fee_for_label_len(tiers: &PriceTiers, base_fee: i128, label_len: u32) -> i128 {
-    for (max_len, amount) in tiers.by_len.iter() {
-        if label_len <= max_len {
-            return amount;
-        }
-    }
-    base_fee
+    crate::money_core::fee_for_label_len(tiers.by_len.iter(), base_fee, label_len)
 }
 
 /// Effective fee mode derived from the stored configuration:

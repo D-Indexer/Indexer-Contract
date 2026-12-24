@@ -355,12 +355,10 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
         return Err(ContractError::FolderNotFound);
     }
 
-    let extra = Seconds(lease.period_secs)
-        .checked_mul(periods as u64)
-        .ok_or(ContractError::InvalidRenewal)?;
-    let new_expiry = Seconds(expiry)
-        .checked_add(extra)
-        .ok_or(ContractError::InvalidRenewal)?;
+    let new_expiry = Seconds(
+        crate::money_core::renewal_expiry(expiry, lease.period_secs, periods)
+            .ok_or(ContractError::InvalidRenewal)?,
+    );
     // Cap the renewal horizon so pricing policy stays enforceable: a holder
     // cannot lock in a name for centuries at today's price.
     let now = env.ledger().timestamp();

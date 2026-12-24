@@ -44,11 +44,7 @@ pub fn liabilities(env: &Env, token: &Address) -> i128 {
 pub fn withdrawable_balance(env: &Env, token: &Address) -> i128 {
     let balance = treasury_balance(env, token);
     let owed = liabilities(env, token);
-    if balance > owed {
-        balance - owed
-    } else {
-        0
-    }
+    crate::money_core::withdrawable(balance, owed)
 }
 
 pub fn treasury_reconciliation(env: &Env, token: &Address) -> (i128, i128) {
@@ -72,7 +68,8 @@ fn check_withdrawable(
     }
     let day = day_window(env);
     let used = storage::get_daily_withdrawn(env, token, day);
-    let new_total = used.checked_add(amount).ok_or(ContractError::InvalidAmount)?;
+    let new_total = crate::money_core::daily_withdraw_total(used, amount, MAX_WITHDRAW_PER_DAY)
+        .ok_or(ContractError::DailyWithdrawLimitExceeded)?;
     if new_total > MAX_WITHDRAW_PER_DAY {
         return Err(ContractError::DailyWithdrawLimitExceeded);
     }
@@ -88,7 +85,8 @@ fn perform_withdraw(
     check_withdrawable(env, token, amount)?;
     let day = day_window(env);
     let used = storage::get_daily_withdrawn(env, token, day);
-    let new_total = used.checked_add(amount).ok_or(ContractError::InvalidAmount)?;
+    let new_total = crate::money_core::daily_withdraw_total(used, amount, MAX_WITHDRAW_PER_DAY)
+        .ok_or(ContractError::DailyWithdrawLimitExceeded)?;
     storage::set_daily_withdrawn(env, token, day, new_total);
     token::Client::new(env, token).transfer(&env.current_contract_address(), to, &amount);
     Ok(())
