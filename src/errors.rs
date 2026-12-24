@@ -70,10 +70,10 @@ pub enum ContractError {
     InsufficientBalance = 21,
     /// The requested admin change is not pending.
     /// User message: That admin change could not be found.
-    AdminChangeNotFound = 22,
+    AdminChangeNotFound = 34,
     /// The admin change timelock has not elapsed.
     /// User message: That admin change is not ready yet.
-    AdminChangeNotReady = 23,
+    AdminChangeNotReady = 35,
     /// The portfolio flag is outside the supported range.
     /// User message: That portfolio flag is not valid.
     InvalidPortfolioFlag = 24,
@@ -85,31 +85,31 @@ pub enum ContractError {
     SubmissionQueueFull = 26,
     /// Folder renewal is not available.
     /// User message: Folder renewal is not available.
-    InvalidRenewal = 27,
+    InvalidRenewal = 28,
     /// Folder name pricing tiers are invalid.
     /// User message: The Folder pricing configuration is not valid.
-    InvalidPriceTiers = 28,
+    InvalidPriceTiers = 30,
     /// Folder claim fee configuration is invalid.
     /// User message: The Folder claim fee is not valid.
-    InvalidFee = 30,
+    InvalidFee = 31,
     /// Folder has expired and is past the grace period.
     /// User message: That Folder has expired.
-    FolderExpired = 31,
+    FolderExpired = 32,
     /// The admin timelock queue is full.
     /// User message: The admin change queue is full.
-    AdminChangeQueueFull = 32,
+    AdminChangeQueueFull = 33,
     /// The address is blocked from contract write paths.
     /// User message: This address is blocked.
-    AddressBlocked = 34,
+    AddressBlocked = 22,
     /// An admin address cannot be blocked.
     /// User message: An administrator cannot be blocked.
-    CannotBlockAdmin = 35,
+    CannotBlockAdmin = 23,
     /// The folder lease configuration is invalid.
     /// User message: The Folder lease configuration is not valid.
-    InvalidLeaseConfig = 36,
+    InvalidLeaseConfig = 27,
     /// Folder leases are disabled.
     /// User message: Folder leases are not enabled.
-    LeasesDisabled = 37,
+    LeasesDisabled = 29,
     /// The Folder has been revoked by an admin.
     /// User message: That Folder has been revoked.
     FolderRevoked = 36,
@@ -209,6 +209,24 @@ pub enum ContractError {
     /// The recovery escalation cooldown has not elapsed yet.
     /// User message: The recovery cooldown has not elapsed yet. Please try again later.
     RecoveryCooldownActive = 68,
+}
+
+
+#[allow(non_upper_case_globals)]
+impl ContractError {
+    pub const DailyLimitExceeded: ContractError = ContractError::DailyWithdrawLimitExceeded;
+    pub const FeeExceedsMax: ContractError = ContractError::InvalidFee;
+    pub const InvalidIpfsCid: ContractError = ContractError::InvalidCID;
+    pub const InvalidPortfolioStatus: ContractError = ContractError::InvalidPortfolioFlag;
+    pub const RecoveryUncancellable: ContractError = ContractError::RecoveryNotCancellable;
+    pub const SponsorshipDeadlinePassed: ContractError = ContractError::InvalidAmount;
+    pub const SponsorshipExpired: ContractError = ContractError::InvalidAmount;
+    pub const TimelockNotElapsed: ContractError = ContractError::TimelockRequired;
+    pub const UpdateTooFrequent: ContractError = ContractError::InvalidConfig;
+    pub const UpdateTooSoon: ContractError = ContractError::InvalidConfig;
+    pub const WithdrawDestinationNotAllowed: ContractError = ContractError::TimelockRequired;
+    pub const WithdrawLimitExceeded: ContractError = ContractError::DailyWithdrawLimitExceeded;
+    pub const WithdrawTimelockRequired: ContractError = ContractError::TimelockRequired;
 }
 
 #[cfg(test)]

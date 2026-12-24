@@ -1,13 +1,14 @@
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
 use crate::constants::{
-    ADMIN_TIMELOCK_LEDGERS, MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES, RECOVERY_OVERRIDE_THRESHOLD,
-    UPGRADE_TIMELOCK_LEDGERS,
+    MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES, RECOVERY_OVERRIDE_THRESHOLD,
 };
 use crate::errors::ContractError;
 use crate::events;
 use crate::storage;
-use crate::time::{Ledgers, Seconds};
+use crate::time::{
+    Ledgers, Seconds, ADMIN_TIMELOCK, ADMIN_TIMELOCK_LEDGERS, UPGRADE_TIMELOCK_LEDGERS,
+};
 use crate::types::{AdminChange, AdminOp};
 
 /// Single enforcement point for blocklist semantics (see `docs/SECURITY.md`).
@@ -107,14 +108,14 @@ pub fn queue_admin_change(
         return Err(ContractError::AdminChangeQueueFull);
     }
     let op_id = storage::next_admin_change_id(env);
-    let delay = match op {
-        AdminOp::Upgrade(_) => UPGRADE_TIMELOCK_LEDGERS,
-        _ => ADMIN_TIMELOCK_LEDGERS,
+    let (delay_ledgers, delay_seconds) = match op {
+        AdminOp::Upgrade(_) => (UPGRADE_TIMELOCK_LEDGERS, UPGRADE_TIMELOCK_LEDGERS.to_seconds_default()),
+        _ => (ADMIN_TIMELOCK_LEDGERS, ADMIN_TIMELOCK),
     };
     let now_ledger = Ledgers::now(env);
     let now_ts = Seconds::now(env);
-    let eta_ledger = now_ledger.add(delay).raw();
-    let eta_timestamp = now_ts.add(delay.to_seconds()).raw();
+    let eta_ledger = now_ledger.saturating_add(delay_ledgers).raw();
+    let eta_timestamp = now_ts.saturating_add(delay_seconds).raw();
     pending.push_back((
         op_id,
         AdminChange {
@@ -263,4 +264,48 @@ pub fn resign_admin(env: &Env, admin: &Address) -> Result<(), ContractError> {
         }
         None => Err(ContractError::AdminNotFound),
     }
+}
+
+
+/// Applies or clears the lease configuration. The admin check is performed
+/// here; callers may queue this through the admin timelock.
+pub fn queue_lease_config(
+    env: &Env,
+    admin: &Address,
+    config: &Option<crate::types::LeaseConfig>,
+) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    match config {
+        Some(cfg) => {
+            storage::set_lease_config(env, cfg);
+            events::lease_config_set(env, admin, cfg.period_secs, cfg.grace_secs);
+        }
+        None => {
+            storage::clear_lease_config(env);
+            events::lease_config_set(env, admin, 0, 0);
+        }
+    }
+    Ok(())
+}
+
+/// Migrates queued admin changes created under the old ledger-base ETA to
+/// wall-clock timestamps. Idempotent.
+pub fn migrate_pending_to_seconds(env: &Env) {
+    let pending = storage::get_pending_admin_changes(env);
+    if pending.is_empty() {
+        return;
+    }
+    let mut migrated: Vec<(u32, AdminChange)> = Vec::new(env);
+    for i in 0..pending.len() {
+        if let Some((id, mut change)) = pending.get(i) {
+            if change.eta_timestamp == 0 {
+                change.eta_timestamp = Ledgers::new(change.eta_ledger)
+                    .to_seconds_default()
+                    .raw();
+                change.eta_ledger = 0;
+            }
+            migrated.push_back((id, change));
+        }
+    }
+    storage::save_pending_admin_changes(env, &migrated);
 }

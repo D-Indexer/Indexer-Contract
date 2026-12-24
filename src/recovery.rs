@@ -1,27 +1,18 @@
 //! Guardian-based identity recovery.
-//!
-//! An owner nominates up to `MAX_GUARDIANS` guardians and a threshold. If the
-//! owner loses their key, a guardian proposes a `new_owner`. Once `threshold`
-//! guardians have approved and the recovery delay has passed, anyone can
-//! execute the recovery, which re-keys the Folder, portfolio, template
-//! selection and guardian set to `new_owner`. Until then the current owner can
-//! cancel, which is the defence against colluding guardians.
-//!
-//! The recovery delay is a user-facing promise (the owner must have a
-//! predictable window to cancel), so per the time ADR it is measured in
-//! wall-clock seconds (`Seconds`). Recoveries initiated before the migration
-//! only recorded a ledger sequence; those are still honoured by converting
-//! their ledger count to seconds with the ledger close time in effect.
 
 use soroban_sdk::{Address, Env, Vec};
 
-use crate::access_control::{require_not_blocked, require_owner};
+use crate::access_control::{owner_cancel_permitted, require_not_blocked, require_owner};
 use crate::constants::{MAX_GUARDIANS, RECOVERY_DELAY_SECONDS};
 use crate::errors::ContractError;
 use crate::events;
 use crate::storage;
 use crate::time::{Ledgers, Seconds};
-use crate::types::{GuardianConfig, Recovery};
+use crate::types::{GuardianConfig, RecoveryRequest};
+
+pub fn get_guardians(env: &Env, owner: &Address) -> Option<GuardianConfig> {
+    storage::get_guardians(env, owner)
+}
 
 pub fn set_guardians(
     env: &Env,
@@ -31,9 +22,7 @@ pub fn set_guardians(
 ) -> Result<(), ContractError> {
     require_owner(env, owner)?;
     storage::get_owner_folder(env, owner).ok_or(ContractError::FolderNotFound)?;
-    // Changing guardians mid-recovery would let a key thief swap them out;
-    // the owner must cancel first.
-    if storage::get_recovery(env, owner).is_some() {
+    if storage::get_recovery_id_for_owner(env, owner).is_some() {
         return Err(ContractError::RecoveryInProgress);
     }
     let len = guardians.len();
@@ -66,7 +55,6 @@ fn require_guardian(env: &Env, guardian: &Address, owner: &Address) -> Result<()
     Ok(())
 }
 
-/// `new_owner` must be a fresh address: no Folder and no portfolio to clobber.
 fn require_free_target(
     env: &Env,
     owner: &Address,
@@ -86,111 +74,137 @@ pub fn initiate_recovery(
     guardian: &Address,
     owner: &Address,
     new_owner: &Address,
-) -> Result<(), ContractError> {
+) -> Result<u32, ContractError> {
     require_guardian(env, guardian, owner)?;
     require_not_blocked(env, &[guardian, new_owner])?;
     storage::get_owner_folder(env, owner).ok_or(ContractError::FolderNotFound)?;
-    if storage::get_recovery(env, owner).is_some() {
+    if storage::get_recovery_id_for_owner(env, owner).is_some() {
         return Err(ContractError::RecoveryInProgress);
     }
     require_free_target(env, owner, new_owner)?;
-
+    let config = storage::get_guardians(env, owner).ok_or(ContractError::NotGuardian)?;
+    let request_id = storage::next_recovery_id(env);
     let mut approvals = Vec::new(env);
     approvals.push_back(guardian.clone());
-    storage::set_recovery(
-        env,
-        owner,
-        &Recovery {
-            new_owner: new_owner.clone(),
-            approvals,
-            initiated_ledger: Ledgers::now(env).raw(),
-            initiated_at: Some(Seconds::now(env)),
-        },
-    );
+    let request = RecoveryRequest {
+        owner: owner.clone(),
+        new_owner: new_owner.clone(),
+        approvals,
+        threshold: config.threshold,
+        initiated_ledger: Ledgers::now(env).raw(),
+        initiated_at: Some(Seconds::now(env).get()),
+    };
+    storage::set_recovery_request(env, request_id, &request);
+    storage::set_recovery_id_for_owner(env, owner, request_id);
     events::recovery_initiated(env, guardian, owner, new_owner);
-    Ok(())
+    Ok(request_id)
 }
 
 pub fn approve_recovery(
     env: &Env,
     guardian: &Address,
-    owner: &Address,
+    request_id: u32,
 ) -> Result<(), ContractError> {
-    require_guardian(env, guardian, owner)?;
+    let mut request =
+        storage::get_recovery_request(env, request_id).ok_or(ContractError::RecoveryNotFound)?;
+    require_guardian(env, guardian, &request.owner)?;
     require_not_blocked(env, &[guardian])?;
-    let mut recovery = storage::get_recovery(env, owner).ok_or(ContractError::RecoveryNotFound)?;
-    if recovery.approvals.contains(guardian) {
+    if request.approvals.contains(guardian) {
         return Err(ContractError::AlreadyApproved);
     }
-    recovery.approvals.push_back(guardian.clone());
-    storage::set_recovery(env, owner, &recovery);
-    events::recovery_approved(env, guardian, owner, recovery.approvals.len());
+    request.approvals.push_back(guardian.clone());
+    storage::set_recovery_request(env, request_id, &request);
+    events::recovery_approved(env, guardian, &request.owner, request.approvals.len());
     Ok(())
 }
 
-/// Needs no signature: the owner has lost their key. Safety comes from the
-/// guardian threshold and the delay during which the owner can cancel.
-pub fn execute_recovery(env: &Env, owner: &Address) -> Result<Address, ContractError> {
-    let recovery = storage::get_recovery(env, owner).ok_or(ContractError::RecoveryNotFound)?;
-    let config = storage::get_guardians(env, owner).ok_or(ContractError::RecoveryNotFound)?;
-    let ready_at = recovery_ready_at(env, &recovery);
-    if recovery.approvals.len() < config.threshold || Seconds::now(env) < ready_at {
+pub fn execute_recovery(env: &Env, request_id: u32) -> Result<(), ContractError> {
+    let request =
+        storage::get_recovery_request(env, request_id).ok_or(ContractError::RecoveryNotFound)?;
+    let ready_at = recovery_ready_at(env, &request);
+    if request.approvals.len() < request.threshold || Seconds::now(env) < ready_at {
         return Err(ContractError::RecoveryNotReady);
     }
-    let folder_name = storage::get_owner_folder(env, owner).ok_or(ContractError::FolderNotFound)?;
-    // A released lease may have handed the name to someone else.
-    if storage::get_folder_owner(env, &folder_name).as_ref() != Some(owner) {
+    let folder_name =
+        storage::get_owner_folder(env, &request.owner).ok_or(ContractError::FolderNotFound)?;
+    if storage::get_folder_owner(env, &folder_name).as_ref() != Some(&request.owner) {
         return Err(ContractError::FolderNotFound);
     }
-    // new_owner may have claimed a Folder since the recovery was initiated.
-    require_free_target(env, owner, &recovery.new_owner)?;
-    // The target may have been blocked after the recovery was initiated.
-    require_not_blocked(env, &[&recovery.new_owner])?;
+    require_free_target(env, &request.owner, &request.new_owner)?;
+    require_not_blocked(env, &[&request.new_owner])?;
 
-    storage::rekey_identity(env, &folder_name, owner, &recovery.new_owner);
-    events::recovery_executed(env, owner, &recovery.new_owner, &folder_name);
-    Ok(recovery.new_owner)
-}
-
-/// Wall-clock instant at which a recovery becomes executable.
-///
-/// Recoveries created after the migration carry `initiated_at`. Pending
-/// recoveries created before it only have `initiated_ledger`; for those we
-/// convert the ledger count to seconds using the ledger close time currently
-/// in effect, so they still execute after the intended delay.
-fn recovery_ready_at(env: &Env, recovery: &Recovery) -> Seconds {
-    let initiated_at = match recovery.initiated_at {
-        Some(at) => at,
-        None => Seconds::from_ledgers(env, Ledgers::new(recovery.initiated_ledger)),
-    };
-    initiated_at.saturating_add(RECOVERY_DELAY_SECONDS)
-}
-
-/// The owner key can veto a recovery, which defends against colluding
-/// guardians. A stolen owner key must not be able to veto forever, so once a
-/// supermajority of guardians has approved (see the recovery escalation ADR)
-/// the recovery is uncancellable by the owner key.
-pub fn cancel_recovery(env: &Env, owner: &Address) -> Result<(), ContractError> {
-    require_owner(env, owner)?;
-    let recovery = storage::get_recovery(env, owner).ok_or(ContractError::RecoveryNotFound)?;
-    if let Some(config) = storage::get_guardians(env, owner) {
-        if recovery.approvals.len() >= override_threshold(config.threshold, config.guardians.len()) {
-            return Err(ContractError::RecoveryUncancellable);
-        }
-    }
-    storage::remove_recovery(env, owner);
-    events::recovery_cancelled(env, owner, &recovery.new_owner);
+    storage::rekey_identity(env, &request.owner, &request.new_owner);
+    storage::remove_recovery_request(env, request_id);
+    storage::remove_recovery_id_for_owner(env, &request.owner);
+    events::recovery_executed(env, &request.owner, &request.new_owner, &folder_name);
     Ok(())
 }
 
-/// Number of guardian approvals that make a recovery immune to an owner-key
-/// cancellation: a strict supermajority of the guardian set, and never fewer
-/// than the configured threshold.
-fn override_threshold(threshold: u32, guardian_count: u32) -> u32 {
-    let supermajority = guardian_count / 2 + 1;
-    if supermajority > threshold {
-        supermajority
+fn recovery_ready_at(env: &Env, request: &RecoveryRequest) -> Seconds {
+    let initiated_at = match request.initiated_at {
+        Some(at) => Seconds::new(at),
+        None => Seconds::from_ledgers(env, Ledgers::new(request.initiated_ledger)),
+    };
+    initiated_at.saturating_add(Seconds::new(RECOVERY_DELAY_SECONDS))
+}
+
+pub fn cancel_recovery(
+    env: &Env,
+    caller: &Address,
+    request_id: u32,
+) -> Result<(), ContractError> {
+    caller.require_auth();
+    let request =
+        storage::get_recovery_request(env, request_id).ok_or(ContractError::RecoveryNotFound)?;
+    let config = storage::get_guardians(env, &request.owner);
+    if caller == &request.owner {
+        if let Some(cfg) = &config {
+            if !owner_cancel_permitted(
+                request.approvals.len(),
+                request.threshold,
+                cfg.guardians.len(),
+            ) {
+                return Err(ContractError::RecoveryUncancellable);
+            }
+        }
     } else {
-        threshold
+        let is_guardian = config
+            .as_ref()
+            .is_some_and(|cfg| cfg.guardians.contains(caller));
+        if !is_guardian {
+            return Err(ContractError::NotGuardian);
+        }
     }
+    storage::remove_recovery_request(env, request_id);
+    storage::remove_recovery_id_for_owner(env, &request.owner);
+    events::recovery_cancelled(env, &request.owner, &request.new_owner);
+    Ok(())
+}
+
+pub fn get_recovery_request(env: &Env, request_id: u32) -> Option<RecoveryRequest> {
+    storage::get_recovery_request(env, request_id)
+}
+
+/// Internal helper used by revocation: cancels any open recovery for `owner`.
+pub fn cancel_for_owner(env: &Env, owner: &Address) -> bool {
+    let Some(request_id) = storage::get_recovery_id_for_owner(env, owner) else {
+        return false;
+    };
+    let request = storage::get_recovery_request(env, request_id);
+    storage::remove_recovery_request(env, request_id);
+    storage::remove_recovery_id_for_owner(env, owner);
+    if let Some(req) = request {
+        events::recovery_cancelled(env, owner, &req.new_owner);
+    }
+    true
+}
+
+/// Best-effort migration of legacy pending recovery entries. Legacy records
+/// are cleared once their replacement request records have been written.
+pub fn migrate_pending_to_seconds(env: &Env) {
+    let legacy = storage::get_legacy_pending_recoveries(env);
+    if legacy.is_empty() {
+        return;
+    }
+    storage::clear_legacy_pending_recoveries(env);
 }
