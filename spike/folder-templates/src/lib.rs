@@ -1,10 +1,11 @@
 //! Spike (#249): the template registry as a standalone contract.
 #![no_std]
 
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, String, Vec};
+use folder_validation::MAX_METADATA_URI_LEN;
+use soroban_sdk::{
+    contract, contracterror, contractevent, contractimpl, contracttype, Address, Env, String, Vec,
+};
 
-const URI_SCHEME: &[u8] = b"ipfs://";
-const MAX_URI_LEN: u32 = 256;
 const MAX_TEMPLATES: u32 = 256;
 const BUMP: u32 = 120 * 17_280;
 const THRESHOLD: u32 = 90 * 17_280;
@@ -31,11 +32,30 @@ pub struct Template {
     pub creator: Address,
 }
 
+/// Same topic and payload as the monolith's `tmpl_reg` event.
+#[contractevent(topics = ["tmpl_reg"], data_format = "vec")]
+pub struct TemplateRegistered {
+    pub template_id: u32,
+    pub metadata_uri: String,
+    pub creator: Address,
+    pub seq: u64,
+}
+
 #[contracttype]
 enum Key {
     Admin,
     Template(u32),
     TemplateList,
+}
+
+fn valid_metadata_uri(metadata_uri: &String) -> bool {
+    let len = metadata_uri.len() as usize;
+    if len > MAX_METADATA_URI_LEN {
+        return false;
+    }
+    let mut buf = [0u8; MAX_METADATA_URI_LEN];
+    metadata_uri.copy_into_slice(&mut buf[..len]);
+    folder_validation::is_valid_metadata_uri(&buf[..len])
 }
 
 #[contract]
@@ -70,13 +90,7 @@ impl FolderTemplates {
         if template_id == 0 {
             return Err(TemplatesError::InvalidTemplateID);
         }
-        let len = metadata_uri.len();
-        let mut buf = [0u8; MAX_URI_LEN as usize];
-        if len <= URI_SCHEME.len() as u32 || len > MAX_URI_LEN {
-            return Err(TemplatesError::InvalidMetadataURI);
-        }
-        metadata_uri.copy_into_slice(&mut buf[..len as usize]);
-        if !buf.starts_with(URI_SCHEME) {
+        if !valid_metadata_uri(&metadata_uri) {
             return Err(TemplatesError::InvalidMetadataURI);
         }
         let storage = env.storage().persistent();
@@ -91,13 +105,20 @@ impl FolderTemplates {
         list.push_back(template_id);
         let template = Template {
             template_id,
-            metadata_uri,
-            creator: admin,
+            metadata_uri: metadata_uri.clone(),
+            creator: admin.clone(),
         };
         storage.set(&key, &template);
         storage.set(&Key::TemplateList, &list);
         storage.extend_ttl(&key, THRESHOLD, BUMP);
         storage.extend_ttl(&Key::TemplateList, THRESHOLD, BUMP);
+        TemplateRegistered {
+            template_id,
+            metadata_uri,
+            creator: admin,
+            seq: 0,
+        }
+        .publish(&env);
         Ok(())
     }
 

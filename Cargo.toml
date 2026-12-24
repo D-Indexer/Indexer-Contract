@@ -8,6 +8,7 @@ members = [
     "spike/folder-registry",
     "spike/folder-templates",
     "spike/folder-portfolio",
+    "spike/differential",
     "tools/replay",
     "examples/folder-pay",
     "fuzz",
