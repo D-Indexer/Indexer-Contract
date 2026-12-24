@@ -426,10 +426,10 @@ impl FolderContract {
         env: Env,
         admin: Address,
         template_id: u32,
-        price: i128,
+        price: TemplatePrice,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        royalties::set_template_price(&env, &admin, template_id, price)
+        royalties::set_template_price(&env, &admin, template_id, &price)
     }
 
     /// Removes the royalty price for `template_id`. Admin only.

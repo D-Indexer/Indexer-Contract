@@ -24,6 +24,44 @@ const friendbotUrl =
 
 export const server = new rpc.Server(deployment.rpc_url, { allowHttp: true });
 
+/** Admin keypair for admin-gated e2e flows. CI passes this after deployment. */
+export function adminKeypair(): Keypair {
+  const secret = process.env.E2E_ADMIN_SECRET;
+  if (!secret) {
+    throw new Error(
+      "E2E_ADMIN_SECRET is required for admin-gated flows (export the deployment admin secret)",
+    );
+  }
+  const pair = Keypair.fromSecret(secret);
+  if (pair.publicKey() !== deployment.admin) {
+    throw new Error(
+      `E2E_ADMIN_SECRET does not match deployment.admin (${deployment.admin})`,
+    );
+  }
+  return pair;
+}
+
+export function adminClient(): Client {
+  return clientFor(adminKeypair());
+}
+
+/** Token contract ID used by the royalty flow (created by CI). */
+export function testTokenId(): string {
+  const tokenId = process.env.E2E_TOKEN_ID;
+  if (!tokenId) {
+    throw new Error("E2E_TOKEN_ID is required for the royalty e2e flow");
+  }
+  return tokenId;
+}
+
+/** Classic asset backing the test SAC token; CI deploys `E2E:<admin>`. */
+export function testTokenAsset(): { code: string; issuer: string } {
+  return {
+    code: process.env.E2E_TOKEN_CODE ?? "E2E",
+    issuer: process.env.E2E_TOKEN_ISSUER ?? deployment.admin,
+  };
+}
+
 export function clientFor(keypair: Keypair): Client {
   return new Client({
     contractId: deployment.contract_id,
@@ -48,4 +86,13 @@ export async function waitForLedger(sequence: number): Promise<void> {
   while ((await server.getLatestLedger()).sequence < sequence) {
     await new Promise((r) => setTimeout(r, 500));
   }
+}
+
+export async function currentLedger(): Promise<number> {
+  return (await server.getLatestLedger()).sequence;
+}
+
+export async function waitForLedgers(delta: number): Promise<void> {
+  const target = (await currentLedger()) + delta;
+  await waitForLedger(target);
 }

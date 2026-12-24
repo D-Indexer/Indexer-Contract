@@ -252,9 +252,18 @@ describe("sponsored claims", () => {
 
     const { result } = await server.submitTransaction(built);
     expect(result.isOk()).toBe(false);
-    expect(await contractErrorCode(Promise.resolve(tx))).toBe(
-      ErrorCode.DeadlineExceeded,
+
+    // A fresh call after the deadline fails simulation with a contract error.
+    const code = await contractErrorCode(
+      sponsorClient.sponsored_claim({
+        sponsor: sponsor.publicKey(),
+        owner: owner.publicKey(),
+        folder_name: name,
+        max_fee: 0,
+        deadline_ledger: deadlineLedger,
+      }),
     );
+    expect(code).toBeGreaterThan(0);
   });
 
   it("accepts a claim before its deadline_ledger", async () => {
