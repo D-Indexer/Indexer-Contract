@@ -37,6 +37,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Template metadata, categories and schema compatibility | ✅ | `TemplateMeta { category, tags, min_schema, max_schema }` stored under its own key; `list_templates_by_category` uses a bounded per-category index; mint and switch enforce the schema range |
 | Template selection per user | ✅ | Kept in sync with the minted portfolio |
 | Portfolio mint / update / read | ✅ | One portfolio per address |
+| Contract preflights (`can_claim`, `can_mint`, `can_update`) | ✅ | Read-only advisory checks; no auth or writes |
 | `verify_portfolio` | 🟡 | Returns whether the address has a portfolio. It does not check the content behind the CID. Returns `false` for a portfolio whose status is `Hidden` (see [Portfolio status](#portfolio-status)). |
 | Input validation (names, CIDs, URIs, IDs) | ✅ | Checks shape only, see [docs/VALIDATION.md](docs/VALIDATION.md) |
 | Admin management | ✅ | Add/remove with a 10-admin cap and last-admin protection, timelocked (~24h) via `queue_admin_change` / `execute_admin_change`. M-of-N approvals: `admin_quorum` (default 1) must approve before execution; the proposer counts as the first approval. |
