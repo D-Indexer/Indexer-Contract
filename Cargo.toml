@@ -1,6 +1,9 @@
 [workspace]
 # Single workspace table. The spike crates (#249) are kept as members so they
 # stay buildable in CI; they inherit the same soroban-sdk pin as the contract.
+# Per the ADR for #355 the three-contract split is the plan of record, so the
+# spike crates remain workspace members and are kept in line with the current
+# SDK pin and merged features (leases, recovery, royalties).
 members = [
     ".",
     "crates/folder-validation",
