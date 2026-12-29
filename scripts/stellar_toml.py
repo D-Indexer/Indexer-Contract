@@ -14,6 +14,7 @@ Usage:
 import argparse
 import json
 import pathlib
+import re
 import sys
 import tomllib
 import urllib.request
@@ -89,6 +90,74 @@ def fetch(url):
         return response.read().decode()
 
 
+# --- Linked domains (#357) -------------------------------------------------
+# A Folder may publish a reserved `link.domain` record claiming a domain. The
+# domain proves the link back by publishing FOLDER_NAME and FOLDER_OWNER in its
+# /.well-known/stellar.toml or in a DNS TXT record. See docs/LINKED_DOMAINS.md.
+
+LINK_PROOF_FIELDS = ("FOLDER_NAME", "FOLDER_OWNER")
+# Canonical domain: lowercase ASCII labels, at least one dot, no scheme/path/port.
+_DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_TXT_FIELD = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]*)"')
+
+
+def is_canonical_domain(domain):
+    """True when `domain` is a canonical, lowercase, IDNA-normalised hostname."""
+    if not isinstance(domain, str) or not domain or domain != domain.lower():
+        return False
+    if len(domain) > 253 or "/" in domain or ":" in domain or " " in domain:
+        return False
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    return all(_DOMAIN_LABEL.match(label) for label in labels)
+
+
+def parse_link_proof(document):
+    """Extract FOLDER_NAME / FOLDER_OWNER from a stellar.toml or DNS TXT string.
+
+    Returns a dict with the fields that were present (missing ones are absent).
+    Accepts either a full TOML document or a raw DNS TXT record string such as
+    `FOLDER_NAME="alice.folder" FOLDER_OWNER="G..."`.
+    """
+    if not isinstance(document, str):
+        return {}
+    try:
+        parsed = tomllib.loads(document)
+    except tomllib.TOMLDecodeError:
+        parsed = None
+    if isinstance(parsed, dict):
+        return {f: parsed[f] for f in LINK_PROOF_FIELDS if isinstance(parsed.get(f), str)}
+    return {m.group(1): m.group(2) for m in _TXT_FIELD.finditer(document) if m.group(1) in LINK_PROOF_FIELDS}
+
+
+def verify_link(document, folder_name, owner, expected_domain=None, onchain_domain=None):
+    """Verify a domain's proof against the on-chain link record.
+
+    `folder_name` and `owner` are the expected Folder name and Stellar address.
+    `expected_domain` (optional) is the domain being verified; `onchain_domain`
+    (optional) is the value of the Folder's `link.domain` record. Returns a list
+    of structured mismatch reasons (empty when the proof is valid).
+    """
+    reasons = []
+    if expected_domain is not None and not is_canonical_domain(expected_domain):
+        reasons.append("non_canonical_domain")
+    if onchain_domain is not None:
+        if not is_canonical_domain(onchain_domain):
+            reasons.append("non_canonical_onchain_domain")
+        elif expected_domain is not None and onchain_domain != expected_domain:
+            reasons.append("stale_proof")
+    proof = parse_link_proof(document)
+    for field in LINK_PROOF_FIELDS:
+        if field not in proof:
+            reasons.append(f"missing_{field.lower()}")
+    if "FOLDER_NAME" in proof and proof["FOLDER_NAME"] != folder_name:
+        reasons.append("folder_name_mismatch")
+    if "FOLDER_OWNER" in proof and proof["FOLDER_OWNER"] != owner:
+        reasons.append("owner_mismatch")
+    return reasons
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -96,6 +165,12 @@ def main(argv=None):
     gen.add_argument("--check", action="store_true", help="fail if the fragment is stale")
     ver = sub.add_parser("verify")
     ver.add_argument("--url", help="override https://<home_domain>/.well-known/stellar.toml")
+    link = sub.add_parser("verify-link", help="verify a domain's FOLDER_NAME/FOLDER_OWNER proof")
+    link.add_argument("--url", help="override https://<domain>/.well-known/stellar.toml")
+    link.add_argument("--domain", help="domain being verified (defaults to --url host)")
+    link.add_argument("--folder", required=True, help="expected Folder name, e.g. alice.folder")
+    link.add_argument("--owner", required=True, help="expected Stellar address (G...)")
+    link.add_argument("--onchain-domain", help="value of the Folder's link.domain record")
     args = parser.parse_args(argv)
 
     config, deployments = load_config(), load_deployments()
@@ -110,6 +185,25 @@ def main(argv=None):
         FRAGMENT.write_text(text)
         print(f"wrote {FRAGMENT.name}")
         return 0
+
+    if args.command == "verify-link":
+        domain = args.domain
+        url = args.url
+        if not url:
+            if not domain:
+                print("pass --url or --domain")
+                return 2
+            url = f"https://{domain}/.well-known/stellar.toml"
+        if not domain:
+            domain = urllib.request.urlparse(url).hostname if hasattr(urllib.request, "urlparse") else None
+        reasons = verify_link(
+            fetch(url), args.folder, args.owner, expected_domain=domain, onchain_domain=args.onchain_domain
+        )
+        for reason in reasons:
+            print(f"MISMATCH {reason}")
+        if not reasons:
+            print(f"ok: {url} proves {args.folder} is owned by {args.owner}")
+        return 1 if reasons else 0
 
     url = args.url
     if not url:

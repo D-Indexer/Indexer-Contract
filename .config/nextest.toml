@@ -1,0 +1,8 @@
+[profile.ci]
+retries = 0
+fail-fast = false
+status-level = "fail"
+
+[profile.nightly]
+retries = 2
+fail-fast = false
