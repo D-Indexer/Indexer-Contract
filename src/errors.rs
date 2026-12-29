@@ -269,6 +269,31 @@ pub enum ContractError {
     /// The wrapped key exceeds the maximum allowed size.
     /// User message: That wrapped key is too large.
     WrappedKeyTooLong = 87,
+
+    /// The linked domain is not in canonical form (lowercase, IDNA-normalised, no path).
+    /// User message: That domain is not valid. Use a lowercase domain name with no path.
+    InvalidDomain = 69,
+    /// The moderation batch exceeds the maximum supported size.
+    /// User message: That batch is too large. Please split it into smaller batches.
+    BatchTooLarge = 70,
+    /// A moderation batch item is invalid or refers to a missing target.
+    /// User message: One of the items in that batch is not valid.
+    BatchItemInvalid = 71,
+    /// The owner has reached the maximum number of connections.
+    /// User message: You have reached the connection limit.
+    ConnectionLimitReached = 72,
+    /// No pending connection request exists for the given pair.
+    /// User message: We could not find that connection request.
+    ConnectionRequestNotFound = 73,
+    /// The pending connection request has expired.
+    /// User message: That connection request has expired.
+    ConnectionRequestExpired = 74,
+    /// The two Folders are not connected.
+    /// User message: Those Folders are not connected.
+    NotConnected = 75,
+    /// The requested feature is paused by an administrator.
+    /// User message: That feature is temporarily paused. Please try again later.
+    FeaturePaused = 76,
 }
 
 #[cfg(test)]
@@ -366,6 +391,15 @@ mod tests {
         ("GrantLimitReached", 85),
         ("GrantExpired", 86),
         ("WrappedKeyTooLong", 87),
+
+        ("InvalidDomain", 69),
+        ("BatchTooLarge", 70),
+        ("BatchItemInvalid", 71),
+        ("ConnectionLimitReached", 72),
+        ("ConnectionRequestNotFound", 73),
+        ("ConnectionRequestExpired", 74),
+        ("NotConnected", 75),
+        ("FeaturePaused", 76),
     ];
 
     #[test]
@@ -460,6 +494,15 @@ mod tests {
                 "GrantLimitReached" => ContractError::GrantLimitReached,
                 "GrantExpired" => ContractError::GrantExpired,
                 "WrappedKeyTooLong" => ContractError::WrappedKeyTooLong,
+
+                "InvalidDomain" => ContractError::InvalidDomain,
+                "BatchTooLarge" => ContractError::BatchTooLarge,
+                "BatchItemInvalid" => ContractError::BatchItemInvalid,
+                "ConnectionLimitReached" => ContractError::ConnectionLimitReached,
+                "ConnectionRequestNotFound" => ContractError::ConnectionRequestNotFound,
+                "ConnectionRequestExpired" => ContractError::ConnectionRequestExpired,
+                "NotConnected" => ContractError::NotConnected,
+                "FeaturePaused" => ContractError::FeaturePaused,
                 other => panic!("unknown variant in table: {other}"),
             };
             assert_eq!(variant as u32, *code, "code mismatch for {name}");

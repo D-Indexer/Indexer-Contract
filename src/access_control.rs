@@ -10,6 +10,114 @@ use crate::storage;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{AdminChange, AdminOp};
 
+/// Per-feature circuit breaker flags (issue #360).
+///
+/// Each bit identifies a feature that operators can pause independently so a
+/// bug in one area (e.g. royalty transfers) does not require a global stop.
+/// Breakers are stored as a bitmask in instance storage.
+///
+/// Pausing is immediate for any admin; unpausing is queued through the admin
+/// timelock (see `set_paused`).
+///
+/// Exit paths are **never** pausable and must not consult the breaker:
+/// reads, `cancel_recovery`, `claim_royalties`, and `extend_*_ttl`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum Feature {
+    /// Portfolio minting (`mint_portfolio`).
+    Mints = 1 << 0,
+    /// Template switching / template updates.
+    Updates = 1 << 1,
+    /// Economics: royalty transfers, fee configuration, payouts.
+    Economics = 1 << 2,
+    /// Claims (non-exit claim flows; `claim_royalties` is never pausable).
+    Claims = 1 << 3,
+}
+
+impl Feature {
+    /// Returns the bitflag for this feature.
+    pub const fn bit(self) -> u32 {
+        self as u32
+    }
+
+    /// Returns the bitflag for this feature (alias for `bit`).
+    pub const fn mask(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Bitmask of every pausable feature.
+pub const ALL_FEATURES: u32 =
+    Feature::Mints.bit() | Feature::Updates.bit() | Feature::Economics.bit() | Feature::Claims.bit();
+
+/// Returns `true` when `feature` is currently paused.
+pub fn is_feature_paused(env: &Env, feature: Feature) -> bool {
+    (storage::get_paused_features(env) & feature.bit()) != 0
+}
+
+/// Returns `true` when any of the supplied feature bits are paused.
+pub fn is_any_feature_paused(env: &Env, features: u32) -> bool {
+    (storage::get_paused_features(env) & features) != 0
+}
+
+/// Enforcement helper for pausable entry points.
+///
+/// Returns `ContractError::FeaturePaused(feature)` when the feature's breaker
+/// is open. Never call this from a never-pausable exit path (reads,
+/// `cancel_recovery`, `claim_royalties`, `extend_*_ttl`).
+pub fn require_feature_enabled(env: &Env, feature: Feature) -> Result<(), ContractError> {
+    if is_feature_paused(env, feature) {
+        return Err(ContractError::FeaturePaused(feature as u32));
+    }
+    Ok(())
+}
+
+/// Sets or clears the breaker bits in `features`.
+///
+/// Asymmetric safety design:
+/// - **Pausing** (`paused == true`) is immediate and may be performed by any
+///   admin, so operators can react to an incident without waiting.
+/// - **Unpausing** (`paused == false`) is queued through the admin timelock
+///   (`AdminOp::UnpauseFeatures`) and only takes effect once the timelock has
+///   elapsed and the change is executed.
+///
+/// Returns the queued op ID when an unpause was queued, or `None` when the
+/// pause took effect immediately.
+pub fn set_paused(
+    env: &Env,
+    caller: &Address,
+    features: u32,
+    paused: bool,
+) -> Result<Option<u32>, ContractError> {
+    require_admin(env, caller)?;
+    if features == 0 || (features & !ALL_FEATURES) != 0 {
+        return Err(ContractError::InvalidFeatureMask);
+    }
+    if paused {
+        let current = storage::get_paused_features(env);
+        let updated = current | features;
+        storage::set_paused_features(env, updated);
+        events::features_paused(env, caller, features, updated);
+        Ok(None)
+    } else {
+        let op_id = queue_admin_change(env, caller, AdminOp::UnpauseFeatures(features), caller)?;
+        Ok(Some(op_id))
+    }
+}
+
+/// Applies a queued unpause. Must only be called from `execute_admin_change`.
+pub fn apply_unpause_features(
+    env: &Env,
+    caller: &Address,
+    features: u32,
+) -> Result<(), ContractError> {
+    let current = storage::get_paused_features(env);
+    let updated = current & !features;
+    storage::set_paused_features(env, updated);
+    events::features_unpaused(env, caller, features, updated);
+    Ok(())
+}
+
 /// Single enforcement point for blocklist semantics (see `docs/SECURITY.md`).
 ///
 /// Returns `ContractError::AddressBlocked` if any of the supplied addresses is
@@ -129,6 +237,9 @@ pub fn queue_admin_change(
         AdminOp::Upgrade(wasm_hash) => {
             events::admin_change_queued_upgrade(env, caller, op_id, &wasm_hash, eta_ledger);
         }
+        AdminOp::UnpauseFeatures(features) => {
+            events::admin_change_queued_unpause(env, caller, op_id, features, eta_ledger);
+        }
         _ => {
             events::admin_change_queued(env, caller, op_id, target, eta_ledger);
         }
@@ -160,6 +271,7 @@ pub fn execute_admin_change(env: &Env, caller: &Address, op_id: u32) -> Result<(
         AdminOp::Add => apply_add_admin(env, caller, &change.target)?,
         AdminOp::Remove => apply_remove_admin(env, caller, &change.target)?,
         AdminOp::Upgrade(wasm_hash) => apply_upgrade(env, caller, &wasm_hash)?,
+        AdminOp::UnpauseFeatures(features) => apply_unpause_features(env, caller, features)?,
     }
     events::admin_change_executed(env, caller, op_id, &change.target);
     Ok(())

@@ -152,3 +152,66 @@ mod tests {
         }
     }
 }
+
+
+/// Validates the canonical value of the reserved `link.domain` record key.
+///
+/// The value must be a lowercase ASCII domain name: at least two labels
+/// separated by `.`, each label 1-63 bytes of `[a-z0-9-]` that neither starts
+/// nor ends with `-`, and at most 253 bytes in total. Schemes, paths, ports,
+/// queries, fragments, whitespace, uppercase letters, trailing dots and empty
+/// labels are rejected, as are IDNA A-labels (`xn--...`), which must be
+/// supplied in their Unicode form by the off-chain verifier.
+pub fn require_valid_domain(domain: &String) -> Result<(), ContractError> {
+    let bytes = domain.to_bytes();
+    let mut buf = [0u8; crate::constants::MAX_DOMAIN_LEN as usize];
+    if bytes.len() as usize > buf.len() { return Err(ContractError::InvalidDomain); }
+    bytes.copy_into_slice(&mut buf[..bytes.len() as usize]);
+    if is_valid_domain(&buf[..bytes.len() as usize]) {
+        Ok(())
+    } else {
+        Err(ContractError::InvalidDomain)
+    }
+}
+fn is_valid_domain_label(label: &[u8]) -> bool {
+    let len = label.len();
+    if len == 0 || len > 63 {
+        return false;
+    }
+    if label.starts_with(b"xn--") {
+        return false;
+    }
+    label.iter().all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == 45)
+        && label.first() != Some(&b'-')
+        && label.last() != Some(&b'-')
+}
+
+/// Canonical domain name: lowercase ASCII labels separated by `.`, at least
+/// two labels, no scheme, path, port, query, fragment or trailing dot, no
+/// `xn--` (punycode) labels, and at most `crate::constants::MAX_DOMAIN_LEN` bytes in total.
+/// Callers are expected to pass IDNA-normalised (punycode-free) input.
+pub fn is_valid_domain(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > crate::constants::MAX_DOMAIN_LEN as usize {
+        return false;
+    }
+    let mut labels = 0usize;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'.' {
+            if !is_valid_domain_label(&bytes[start..i]) {
+                return false;
+            }
+            labels += 1;
+            start = i + 1;
+        }
+        i += 1;
+    }
+    // A trailing dot leaves an empty final label, which is rejected here.
+    if !is_valid_domain_label(&bytes[start..]) {
+        return false;
+    }
+    labels += 1;
+    labels >= 2
+}
+

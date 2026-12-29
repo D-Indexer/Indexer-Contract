@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Bytes, BytesN, String, Vec};
+use soroban_sdk::{contracttype, Address, Bytes, BytesN, String, Symbol, Vec};
 
 /// Visibility of an owner's portfolio.
 ///
@@ -290,6 +290,52 @@ pub struct Limits {
     pub admin_log_size: u32,
 }
 
+/// A confirmed, mutual connection between two Folder owners.
+///
+/// Stored under `DataKey::Connection(hash(min,max))`, so the edge is
+/// symmetric: either side can read it and either side can remove it.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connection {
+    /// Free-form relationship label agreed by both sides, e.g. "worked_with".
+    pub kind: Symbol,
+    /// Ledger timestamp at which the connection was accepted.
+    pub since: u64,
+}
+
+/// A pending connection request awaiting the target's acceptance.
+///
+/// Stored under `DataKey::ConnectionRequest(hash(from), hash(to))` in
+/// temporary storage and expires automatically if not accepted in time.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionRequest {
+    pub from: Address,
+    pub to: Address,
+    pub kind: Symbol,
+    /// Ledger timestamp after which the request can no longer be accepted.
+    pub expires_at: u64,
+}
+
+/// Per-feature circuit breaker flags (issue #360).
+///
+/// Stored as a bitmask in instance storage under `DataKey::PausedFeatures`.
+/// A set bit means the corresponding feature is paused. Exit paths (reads,
+/// `cancel_recovery`, `claim_royalties`, `extend_*_ttl`) are never gated by
+/// this mask.
+#[contracttype]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    /// `claim_folder` and related claim entry points.
+    Claims,
+    /// `mint_portfolio` and portfolio minting.
+    Mints,
+    /// Template switching / template registry updates.
+    Updates,
+    /// Economics: fees, royalties, withdrawals.
+    Economics,
+}
+
 #[contracttype]
 pub enum DataKey {
     AdminList,
@@ -411,6 +457,15 @@ pub enum DataKey {
     PaymentToken(Address),
     // economics: pricing unit for claim fees
     PricingUnit,
+
+    // social graph (#359): hash(min,max) -> Connection
+    Connection(BytesN<32>),
+    // social graph (#359): hash(from), hash(to) -> pending ConnectionRequest (temporary)
+    ConnectionRequest(BytesN<32>, BytesN<32>),
+    // social graph (#359): owner -> number of confirmed connections
+    ConnectionCount(Address),
+    // circuit breakers (#360): bitmask of paused Feature values (instance)
+    PausedFeatures,
 }
 
 /// Classification of a [`DataKey`] for the per-owner / per-name key registries.
@@ -447,7 +502,7 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::PaymentAddress(_)
         | DataKey::Record(_)
         | DataKey::RecordKeys(_)
-        | DataKey::ExtraSlots(_)
+        | DataKey::ConnectionCount(_) | DataKey::ExtraSlots(_)
         | DataKey::PortfolioRoot(_)
         | DataKey::ReferralAccrual(_) => KeyScope::Owner,
 
@@ -494,7 +549,7 @@ pub fn key_scope(key: &DataKey) -> KeyScope {
         | DataKey::TemplateHash(_)
         | DataKey::AdminLog(_)
         | DataKey::AdminLogHead
-        | DataKey::StorageVersion
+        | DataKey::Connection(_) | DataKey::ConnectionRequest(_, _) | DataKey::PausedFeatures | DataKey::StorageVersion
         | DataKey::AccessGrant(_, _)
         | DataKey::ReferralConfig
         | DataKey::PaymentToken(_)
@@ -525,6 +580,8 @@ pub const OWNER_KEYS: &[fn(&Address) -> DataKey] = &[
     |a| DataKey::ExtraSlots(a.clone()),
     |a| DataKey::PortfolioRoot(a.clone()),
     |a| DataKey::ReferralAccrual(a.clone()),
+
+    |a| DataKey::ConnectionCount(a.clone()),
 ];
 
 /// Registry of every per-name `DataKey` constructor, used when revoking a folder.
