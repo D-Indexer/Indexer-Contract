@@ -218,29 +218,51 @@ pub const DAY_IN_SECONDS: Seconds = Seconds(86_400);
 
 /// Admin timelock: wall-clock delay before a queued admin change can be
 /// applied.
+#[cfg(not(feature = "testing-short-delays"))]
 pub const ADMIN_TIMELOCK: Seconds = Seconds(3 * 86_400);
+/// Short e2e admin timelock (20 seconds, ~4 ledgers).
+#[cfg(feature = "testing-short-delays")]
+pub const ADMIN_TIMELOCK: Seconds = Seconds(20);
+/// Alias matching the unit-suffixed name used by callers/tests.
+pub const ADMIN_TIMELOCK_SECONDS: Seconds = ADMIN_TIMELOCK;
 
 /// Admin timelock expressed in ledgers at the assumed close time.
 ///
 /// Retained for compatibility with pending admin changes created before the
 /// migration to wall-clock time.
+#[cfg(not(feature = "testing-short-delays"))]
 pub const ADMIN_TIMELOCK_LEDGERS: Ledgers = Ledgers(3 * 17_280);
+#[cfg(feature = "testing-short-delays")]
+pub const ADMIN_TIMELOCK_LEDGERS: Ledgers = Ledgers(4);
 
 /// Recovery delay: wall-clock delay between initiating a recovery and being
 /// able to execute it.
+#[cfg(not(feature = "testing-short-delays"))]
 pub const RECOVERY_DELAY: Seconds = Seconds(3 * 86_400);
+/// Short e2e recovery delay (20 seconds, ~4 ledgers).
+#[cfg(feature = "testing-short-delays")]
+pub const RECOVERY_DELAY: Seconds = Seconds(20);
+/// Alias matching the unit-suffixed name used by callers/tests.
+pub const RECOVERY_DELAY_SECONDS: Seconds = RECOVERY_DELAY;
 
 /// Recovery delay expressed in ledgers at the assumed close time.
 ///
 /// Retained for compatibility with pending recoveries created before the
 /// migration to wall-clock time.
+#[cfg(not(feature = "testing-short-delays"))]
 pub const RECOVERY_DELAY_LEDGERS: Ledgers = Ledgers(3 * 17_280);
+#[cfg(feature = "testing-short-delays")]
+pub const RECOVERY_DELAY_LEDGERS: Ledgers = Ledgers(4);
 
 /// Minimum delay between a commit and its reveal, in ledgers.
 ///
 /// This is an anti-front-running delay: it cares about ordering, not about
 /// elapsed wall-clock time.
+#[cfg(not(feature = "testing-short-delays"))]
 pub const MIN_REVEAL_DELAY: Ledgers = Ledgers(1);
+/// Short e2e value matching `constants::MIN_REVEAL_DELAY`.
+#[cfg(feature = "testing-short-delays")]
+pub const MIN_REVEAL_DELAY: Ledgers = Ledgers(5);
 
 /// Window during which a commit may be revealed, in ledgers.
 pub const REVEAL_WINDOW: Ledgers = Ledgers(DAY_IN_LEDGERS.0);

@@ -1,6 +1,10 @@
 // Contract error helpers. Self-contained so the frontend and backend can copy
 // this file as is: it has no imports and accepts any generated client's
 // `AssembledTransaction`, whichever @stellar/stellar-sdk copy built it.
+//
+// `ERROR_NAMES` is kept in lockstep with the committed `errors.json` (which is
+// generated from `src/errors.rs`). `test/errors.test.ts` asserts exact parity,
+// and `scripts/errors_json.py --check` fails CI if the numeric map drifts.
 
 /** The part of an `AssembledTransaction` these helpers read. */
 export interface SimulatedTx {
@@ -221,6 +225,16 @@ export const ErrorCode = {
   InvalidSignedBatch: 106,
   ClaimLimitExceeded: 107,
 } as const;
+
+/** ContractError variant name for a numeric code, if known. */
+export function errorName(code: number): ErrorName | undefined {
+  return (ERROR_NAMES as Record<number, ErrorName | undefined>)[code];
+}
+
+/** Human-readable `errors.json` user message for a numeric code, if known. */
+export function errorMessage(code: number, errorsJson: ReadonlyArray<{ code: number; user_message: string }>): string | undefined {
+  return errorsJson.find((e) => e.code === code)?.user_message;
+}
 
 const CONTRACT_ERROR = /Error\(Contract, #(\d+)\)/;
 

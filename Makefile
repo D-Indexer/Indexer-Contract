@@ -83,6 +83,13 @@ build-optimized:
 	stellar contract build --locked --optimize --meta source_repo=github:D-Indexer/Indexer-Contract --out-dir $(WASM_OUT_DIR)
 	@sha256sum $(OPTIMIZED_WASM)
 
+# E2E-only build: shrinks commit-reveal, recovery and admin-timelock delays so
+# the TypeScript suite does not have to wait days. NEVER release this wasm;
+# release.yml and a compile_error guard reject the feature in release builds.
+build-e2e:
+	@command -v stellar >/dev/null || { echo "stellar CLI not found (expected $(STELLAR_CLI_VERSION))" >&2; exit 1; }
+	stellar contract build --locked --features testing-short-delays --meta source_repo=github:D-Indexer/Indexer-Contract --out-dir $(WASM_OUT_DIR)
+
 # Dedicated build path for the JS binding crate (wasm32-unknown-unknown).
 build-js:
 	cargo build -p folder-validation-js --target wasm32-unknown-unknown --locked
