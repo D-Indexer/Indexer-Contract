@@ -689,6 +689,9 @@ dependencies = [
 [[package]]
 name = "folder-validation"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "folder-validation-js"
@@ -979,6 +982,17 @@ dependencies = [
 name = "indexer-contract"
 version = "0.1.0"
 dependencies = [
+ "folder-validation",
+ "serde_json",
+ "soroban-sdk",
+]
+
+[[package]]
+name = "indexer-contract-fuzz"
+version = "0.0.0"
+dependencies = [
+ "indexer-contract",
+ "libfuzzer-sys",
  "soroban-sdk",
 ]
 

@@ -1,0 +1,392 @@
+functions:
+  # ── Initialization ────────────────────────────────────────────────────────
+  initialize:
+    kind: write
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  # ── Admin / configuration ─────────────────────────────────────────────────
+  set_admin:
+    kind: write
+    signers: [admin]
+    signer: admin
+    event: null
+    errors: [Unauthorized]
+
+  get_admin:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  set_paused:
+    kind: write
+    signers: [admin]
+    signer: admin
+    event: PausedChanged
+    errors: [Unauthorized]
+
+  is_paused:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  set_fee:
+    kind: write
+    signers: [admin]
+    signer: admin
+    event: FeeChanged
+    errors: [Unauthorized, InvalidFee]
+
+  get_fee:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  set_treasury:
+    kind: write
+    signers: [admin]
+    signer: admin
+    event: TreasuryChanged
+    errors: [Unauthorized]
+
+  get_treasury:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  # ── Accounts ──────────────────────────────────────────────────────────────
+  register_account:
+    kind: write
+    signers: [owner]
+    signer: owner
+    event: AccountRegistered
+    errors: [AlreadyRegistered, InvalidHandle]
+
+  update_account:
+    kind: write
+    signers: [owner]
+    signer: owner
+    event: AccountUpdated
+    errors: [NotFound, Unauthorized]
+
+  get_account:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: [NotFound]
+
+  list_accounts:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  deactivate_account:
+    kind: write
+    signers: [owner]
+    signer: owner
+    event: AccountDeactivated
+    errors: [NotFound, Unauthorized]
+
+  # ── Content ───────────────────────────────────────────────────────────────
+  publish_content:
+    kind: write
+    signers: [author]
+    signer: author
+    event: ContentPublished
+    errors: [NotFound, Unauthorized, Paused]
+
+  update_content:
+    kind: write
+    signers: [author]
+    signer: author
+    event: ContentUpdated
+    errors: [NotFound, Unauthorized]
+
+  get_content:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: [NotFound]
+
+  list_content:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  delete_content:
+    kind: write
+    signers: [author]
+    signer: author
+    event: ContentDeleted
+    errors: [NotFound, Unauthorized]
+
+  # ── Moderation ────────────────────────────────────────────────────────────
+  report_content:
+    kind: write
+    signers: [reporter]
+    signer: reporter
+    event: ContentReported
+    errors: [NotFound, AlreadyReported]
+
+  resolve_report:
+    kind: write
+    signers: [moderator]
+    signer: moderator
+    event: ReportResolved
+    errors: [NotFound, Unauthorized]
+
+  get_report:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: [NotFound]
+
+  list_reports:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  set_moderator:
+    kind: write
+    signers: [admin]
+    signer: admin
+    event: ModeratorChanged
+    errors: [Unauthorized]
+
+  is_moderator:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  # ── Recovery ──────────────────────────────────────────────────────────────
+  initiate_recovery:
+    kind: write
+    signers: [owner]
+    signer: owner
+    event: RecoveryInitiated
+    errors: [NotFound, Unauthorized, RecoveryInProgress]
+
+  approve_recovery:
+    kind: write
+    signers: [guardian]
+    signer: guardian
+    event: RecoveryApproved
+    errors: [NotFound, Unauthorized, RecoveryNotInitiated]
+
+  execute_recovery:
+    kind: write
+    signers: [guardian]
+    signer: guardian
+    event: RecoveryExecuted
+    errors: [NotFound, Unauthorized, RecoveryNotApproved]
+
+  cancel_recovery:
+    kind: write
+    signers: [owner]
+    signer: owner
+    event: RecoveryCancelled
+    errors: [NotFound, Unauthorized, RecoveryNotInitiated]
+
+  get_recovery:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: [NotFound]
+
+  set_guardian:
+    kind: write
+    signers: [owner]
+    signer: owner
+    event: GuardianChanged
+    errors: [NotFound, Unauthorized]
+
+  # ── Royalties ─────────────────────────────────────────────────────────────
+  set_royalty:
+    kind: write
+    signers: [author]
+    signer: author
+    event: RoyaltySet
+    errors: [NotFound, Unauthorized, InvalidRoyalty]
+
+  get_royalty:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: [NotFound]
+
+  claim_royalty:
+    kind: write
+    signers: [author]
+    signer: author
+    event: RoyaltyClaimed
+    errors: [NotFound, Unauthorized, NothingToClaim]
+
+  distribute_royalty:
+    kind: write
+    signers: [admin]
+    signer: admin
+    event: RoyaltyDistributed
+    errors: [NotFound, Unauthorized]
+
+  get_royalty_balance:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: [NotFound]
+
+  # ── Sponsorship ───────────────────────────────────────────────────────────
+  create_sponsorship:
+    kind: write
+    signers: [sponsor]
+    signer: sponsor
+    event: SponsorshipCreated
+    errors: [NotFound, Unauthorized, InvalidAmount]
+
+  update_sponsorship:
+    kind: write
+    signers: [sponsor]
+    signer: sponsor
+    event: SponsorshipUpdated
+    errors: [NotFound, Unauthorized]
+
+  cancel_sponsorship:
+    kind: write
+    signers: [sponsor]
+    signer: sponsor
+    event: SponsorshipCancelled
+    errors: [NotFound, Unauthorized]
+
+  get_sponsorship:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: [NotFound]
+
+  list_sponsorships:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  claim_sponsorship:
+    kind: write
+    signers: [recipient]
+    signer: recipient
+    event: SponsorshipClaimed
+    errors: [NotFound, Unauthorized, AlreadyClaimed]
+
+  # ── Payments / balances ───────────────────────────────────────────────────
+  deposit:
+    kind: write
+    signers: [from]
+    signer: from
+    event: Deposited
+    errors: [Unauthorized, InvalidAmount]
+
+  withdraw:
+    kind: write
+    signers: [owner]
+    signer: owner
+    event: Withdrawn
+    errors: [NotFound, Unauthorized, InsufficientBalance]
+
+  get_balance:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: [NotFound]
+
+  transfer:
+    kind: write
+    signers: [from]
+    signer: from
+    event: Transferred
+    errors: [NotFound, Unauthorized, InsufficientBalance]
+
+  # ── Governance ────────────────────────────────────────────────────────────
+  propose:
+    kind: write
+    signers: [proposer]
+    signer: proposer
+    event: ProposalCreated
+    errors: [Unauthorized, InvalidProposal]
+
+  vote:
+    kind: write
+    signers: [voter]
+    signer: voter
+    event: Voted
+    errors: [NotFound, Unauthorized, AlreadyVoted]
+
+  execute_proposal:
+    kind: write
+    signers: [admin]
+    signer: admin
+    event: ProposalExecuted
+    errors: [NotFound, Unauthorized, ProposalNotPassed]
+
+  get_proposal:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: [NotFound]
+
+  list_proposals:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  # ── Misc / views ──────────────────────────────────────────────────────────
+  version:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  health:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+
+  stats:
+    kind: read
+    signers: none
+    signer: none
+    event: null
+    errors: []
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>

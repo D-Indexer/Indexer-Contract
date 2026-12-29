@@ -1,8 +1,11 @@
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import ttl_keeper as k  # noqa: E402
 import ttl_monitor as m  # noqa: E402
 
 CID = "CDDQK74SMH4RB4HYLHM6BYZPTAMDMRISHW5Q274KADVZVFD57K43O6KV"
@@ -82,6 +85,89 @@ class ThresholdLogic(unittest.TestCase):
     def test_missing_entry_fails_without_extending_it(self):
         rc, calls = self.run_main(threshold=10, live_days=20, missing=("TemplateList",))
         self.assertEqual((rc, calls), (1, []))
+
+
+OWNER_A = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
+OWNER_B = "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBXQ"
+OWNER_C = "GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC4J"
+
+
+class KeeperDiscovery(unittest.TestCase):
+    """Owner discovery, batching, dry-run and cost reporting with mocked RPC."""
+
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w") as f:
+            json.dump(DEPLOYMENT, f)
+        self.latest = 5000
+        self.owners = [
+            {"owner": OWNER_A, "live_until": self.latest + 5 * k.LEDGERS_PER_DAY},
+            {"owner": OWNER_B, "live_until": self.latest + 40 * k.LEDGERS_PER_DAY},
+            {"owner": OWNER_C, "live_until": self.latest + 3 * k.LEDGERS_PER_DAY},
+        ]
+        self.rpc_calls = []
+        self.invocations = []
+
+    def tearDown(self):
+        os.unlink(self.path)
+
+    def rpc(self, url, keys):
+        self.rpc_calls.append(keys)
+        return {"latestLedger": self.latest, "entries": []}
+
+    def run_keeper(self, *extra):
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        return k.main(
+            [
+                "--deployment",
+                self.path,
+                "--threshold-days",
+                "10",
+                "--extend-days",
+                "90",
+                "--source",
+                "ops",
+                "--owners-json",
+                self.path + ".owners",
+                *extra,
+            ],
+            rpc=self.rpc,
+            run=lambda cmd, check: self.invocations.append(cmd),
+            fetch_owners=lambda: self.owners,
+        )
+
+    def test_discovers_only_owners_below_threshold(self):
+        found = k.select_due_owners(self.owners, self.latest, threshold_days=10)
+        self.assertEqual([o["owner"] for o in found], [OWNER_A, OWNER_C])
+
+    def test_batches_owners_and_reports_count(self):
+        rc = self.run_keeper("--batch-size", "1")
+        self.assertEqual(rc, 0)
+        # One invocation per due owner, each extending a single address.
+        self.assertEqual(len(self.invocations), 2)
+        for cmd in self.invocations:
+            self.assertIn("extend_owners_ttl", cmd)
+            self.assertIn(str(90 * k.LEDGERS_PER_DAY), cmd)
+
+    def test_dry_run_does_not_invoke_contract(self):
+        rc = self.run_keeper("--dry-run")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.invocations, [])
+
+    def test_cost_report_lists_owners_and_total(self):
+        report = k.build_report(
+            [o for o in self.owners if o["owner"] in (OWNER_A, OWNER_C)],
+            extend_days=90,
+            fee_per_extension=100,
+        )
+        self.assertEqual(report["count"], 2)
+        self.assertEqual(report["total_fee"], 200)
+        self.assertEqual({r["owner"] for r in report["owners"]}, {OWNER_A, OWNER_C})
+
+    def test_budget_cap_blocks_extension(self):
+        rc = self.run_keeper("--max-fee", "50")
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.invocations, [])
 
 
 if __name__ == "__main__":

@@ -5,10 +5,23 @@
 #                       writes it to target/docker/, then prints its sha256.
 #   .devcontainer/      opens the `dev` stage (toolchain only).
 #
+# The `artifact` stage exposes the wasm and its sha256 for the
+# reproducibility matrix in .github/workflows/release.yml.
+#
 # Always linux/amd64 (Apple Silicon runs it under emulation), so every host
 # uses the same Rust and Stellar CLI binaries and produces the same wasm.
 # Bump each pin as one named change: digest, rustup version + sha256, Stellar
 # CLI version + sha256 (keep the CLI pin in sync with contract-ci.yml).
+#
+# Reproducibility constraints (see docs/DEPLOYMENT.md, "Reproducible builds"):
+#   - The image is pinned to linux/amd64; arm64 hosts run it under emulation
+#     so the toolchain binaries (and therefore wasm-opt) are identical.
+#   - The source is always copied to /workspace and remapped to /build, so the
+#     host checkout path never reaches the wasm.
+#   - SOURCE_DATE_EPOCH is fixed (default 0) so no build timestamp leaks in.
+#   - The optimized wasm is expected to be byte-identical to the native
+#     x86_64 and arm64 builds produced by the release matrix; a mismatch
+#     fails CI and uploads both wasms plus a diff.
 FROM --platform=linux/amd64 debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS dev
 
 ARG RUSTUP_VERSION=1.29.3
@@ -42,11 +55,22 @@ COPY --chown=builder rust-toolchain.toml ./
 RUN rustup toolchain install && rustc --version
 
 FROM dev AS build
-COPY --chown=builder . .
 # Fixed source paths so any path that reaches the wasm is host-independent.
-ENV RUSTFLAGS="--remap-path-prefix=/home/builder/.cargo=/cargo --remap-path-prefix=/workspace=/build"
+# The checkout is copied into /workspace (never the host path), and every
+# path that can leak into debug info, panic messages or SEP-0055 metadata is
+# remapped to a stable prefix. Keep these in sync with the RUSTFLAGS used by
+# `make build-optimized` and the reproducibility matrix in release.yml.
+ENV RUSTFLAGS="--remap-path-prefix=/home/builder/.cargo=/cargo --remap-path-prefix=/workspace=/build --remap-path-prefix=/usr/local/cargo=/cargo"
+# SOURCE_DATE_EPOCH pins any timestamp a build script or proc-macro might read.
+ARG SOURCE_DATE_EPOCH=0
+ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
+COPY --chown=builder . .
 RUN stellar contract build --locked --optimize --out-dir target/stellar \
- && sha256sum target/stellar/indexer_contract.wasm
+ && sha256sum target/stellar/indexer_contract.wasm \
+      | tee target/stellar/indexer_contract.wasm.sha256
 
 FROM scratch AS artifact
 COPY --from=build /workspace/target/stellar/indexer_contract.wasm /
+# Emit the hash next to the artifact so the release matrix can compare it
+# without re-running the build.
+COPY --from=build /workspace/target/stellar/indexer_contract.wasm.sha256 /
