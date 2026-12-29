@@ -49,6 +49,9 @@ clippy:
 test:
 	cargo test --workspace --locked
 
+nextest:
+	@if command -v cargo-nextest >/dev/null 2>&1; then cargo nextest run --workspace --profile ci; else cargo test --workspace --locked; fi
+
 # soroban-sdk >= 26 only builds wasm through the Stellar CLI.
 # The JS binding crate targets wasm32-unknown-unknown and is excluded from the
 # workspace, so it is never compiled into the contract wasm.
@@ -153,7 +156,7 @@ clean:
 	cargo clean
 
 dev:
-	./scripts/dev.sh up
+	SCENARIO="$${SCENARIO:-all}" ./scripts/dev.sh up
 
 dev-verify:
 	./scripts/dev.sh verify
