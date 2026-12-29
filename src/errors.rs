@@ -112,10 +112,10 @@ pub enum ContractError {
     LeasesDisabled = 37,
     /// The Folder has been revoked by an admin.
     /// User message: That Folder has been revoked.
-    FolderRevoked = 36,
+    FolderRevoked = 29,
     /// The configured admin quorum is below the minimum allowed.
     /// User message: The admin quorum setting is too low.
-    AdminQuorumTooLow = 37,
+    AdminQuorumTooLow = 33,
     /// The caller has already approved this request.
     /// User message: You have already approved this request.
     AlreadyApproved = 38,
@@ -214,121 +214,121 @@ pub enum ContractError {
     InvalidTtl = 69,
     /// No SEP-40 price oracle is configured for the pricing unit.
     /// User message: Price oracle pricing is not enabled.
-    OracleNotConfigured = 69,
+    OracleNotConfigured = 70,
     /// The oracle price is older than the configured maximum staleness.
     /// User message: The oracle price is too old to use. Please try again later.
-    OraclePriceStale = 70,
+    OraclePriceStale = 71,
     /// The oracle price deviates from the reference price by more than the configured bound.
     /// User message: The oracle price is too far from the expected price.
-    OraclePriceDeviation = 71,
+    OraclePriceDeviation = 72,
     /// The oracle returned a zero, negative or otherwise unusable price.
     /// User message: The oracle returned an invalid price.
-    OraclePriceInvalid = 72,
+    OraclePriceInvalid = 73,
     /// The payment token is not on the allowlist.
     /// User message: That payment token is not accepted.
-    TokenNotAllowed = 73,
+    TokenNotAllowed = 74,
     /// The quoted amount exceeds the caller's maximum amount.
     /// User message: The quoted amount is higher than the maximum you allowed.
-    SlippageExceeded = 74,
+    SlippageExceeded = 75,
     /// Referral rebates are disabled.
     /// User message: Referral rewards are not enabled.
-    ReferralDisabled = 75,
+    ReferralDisabled = 76,
     /// The referrer resolves to the claimant themselves.
     /// User message: You cannot refer yourself.
-    SelfReferral = 76,
+    SelfReferral = 77,
     /// The referrer does not hold an active Folder.
     /// User message: That referrer does not have an active Folder.
-    ReferrerInactive = 77,
+    ReferrerInactive = 78,
     /// The referrer has reached the reward cap for the current period.
     /// User message: This referrer has reached the reward cap for this period.
-    ReferralCapExceeded = 78,
+    ReferralCapExceeded = 79,
     /// The referral configuration is invalid.
     /// User message: The referral configuration is not valid.
-    InvalidReferralConfig = 79,
+    InvalidReferralConfig = 80,
     /// The Merkle inclusion proof does not match the stored root.
     /// User message: That section proof is not valid.
-    InvalidMerkleProof = 80,
+    InvalidMerkleProof = 81,
     /// The Merkle inclusion proof has more nodes than allowed.
     /// User message: That section proof is too long.
-    MerkleProofTooLong = 81,
+    MerkleProofTooLong = 82,
     /// No portfolio Merkle root has been stored for this owner.
     /// User message: No portfolio root has been published for this Folder yet.
-    PortfolioRootNotSet = 82,
+    PortfolioRootNotSet = 83,
     /// The portfolio visibility value is not recognized.
     /// User message: That portfolio visibility is not valid.
-    InvalidVisibility = 83,
+    InvalidVisibility = 84,
     /// No access grant exists for the given owner and viewer.
     /// User message: We could not find that access grant.
-    GrantNotFound = 84,
+    GrantNotFound = 85,
     /// The owner has reached the maximum number of access grants.
     /// User message: You have reached the access grant limit.
-    GrantLimitReached = 85,
+    GrantLimitReached = 86,
     /// The access grant has expired.
     /// User message: That access grant has expired.
-    GrantExpired = 86,
+    GrantExpired = 87,
     /// The wrapped key exceeds the maximum allowed size.
     /// User message: That wrapped key is too large.
-    WrappedKeyTooLong = 87,
+    WrappedKeyTooLong = 88,
 
     /// The linked domain is not in canonical form (lowercase, IDNA-normalised, no path).
     /// User message: That domain is not valid. Use a lowercase domain name with no path.
-    InvalidDomain = 69,
+    InvalidDomain = 89,
     /// The moderation batch exceeds the maximum supported size.
     /// User message: That batch is too large. Please split it into smaller batches.
-    BatchTooLarge = 70,
+    BatchTooLarge = 90,
     /// A moderation batch item is invalid or refers to a missing target.
     /// User message: One of the items in that batch is not valid.
-    BatchItemInvalid = 71,
+    BatchItemInvalid = 91,
     /// The owner has reached the maximum number of connections.
     /// User message: You have reached the connection limit.
-    ConnectionLimitReached = 72,
+    ConnectionLimitReached = 92,
     /// No pending connection request exists for the given pair.
     /// User message: We could not find that connection request.
-    ConnectionRequestNotFound = 73,
+    ConnectionRequestNotFound = 93,
     /// The pending connection request has expired.
     /// User message: That connection request has expired.
-    ConnectionRequestExpired = 74,
+    ConnectionRequestExpired = 94,
     /// The two Folders are not connected.
     /// User message: Those Folders are not connected.
-    NotConnected = 75,
+    NotConnected = 95,
     /// The requested feature is paused by an administrator.
     /// User message: That feature is temporarily paused. Please try again later.
-    FeaturePaused = 76,
+    FeaturePaused = 96,
 
     /// The portfolio schema version is outside the template's supported range.
     /// User message: That template does not support this portfolio schema version.
-    SchemaVersionMismatch = 69,
+    SchemaVersionMismatch = 97,
     /// The template metadata attributes are invalid (too many tags or an inverted schema range).
     /// User message: The template metadata is not valid.
-    InvalidTemplateMeta = 70,
+    InvalidTemplateMeta = 98,
     /// The admin change does not yet have enough approvals to execute.
     /// User message: That admin change does not have enough approvals yet.
-    AdminQuorumNotReached = 71,
+    AdminQuorumNotReached = 99,
     /// The contract is not in the importing phase.
     /// User message: Importing is not active on this contract.
-    ImportNotActive = 72,
+    ImportNotActive = 100,
     /// The importing phase has already been finished.
     /// User message: Importing has already been finished.
-    ImportAlreadyFinished = 73,
+    ImportAlreadyFinished = 101,
     /// The imported snapshot root does not match the recorded root.
     /// User message: The import snapshot root does not match.
-    ImportRootMismatch = 74,
+    ImportRootMismatch = 102,
 
     /// The off-chain signature does not verify against the owner's public key.
     /// User message: The portfolio update signature is not valid.
-    InvalidSignature = 69,
+    InvalidSignature = 103,
     /// The signed update's deadline ledger has already passed.
     /// User message: This signed portfolio update has expired.
-    SignatureExpired = 70,
+    SignatureExpired = 104,
     /// The signed update's nonce has already been used by this owner.
     /// User message: This signed portfolio update has already been used.
-    NonceAlreadyUsed = 71,
+    NonceAlreadyUsed = 105,
     /// The signed update batch is empty or exceeds the maximum batch size.
     /// User message: That batch of signed updates is not valid.
-    InvalidSignedBatch = 72,
+    InvalidSignedBatch = 106,
     /// The claim throughput limit for the current ledger window has been reached.
     /// User message: Too many claims have been made recently. Please try again later.
-    ClaimLimitExceeded = 73,
+    ClaimLimitExceeded = 107,
 }
 
 #[cfg(test)]
@@ -373,8 +373,8 @@ mod tests {
         ("AdminChangeQueueFull", 33),
         ("AdminChangeNotFound", 34),
         ("AdminChangeNotReady", 35),
-        ("FolderRevoked", 36),
-        ("AdminQuorumTooLow", 37),
+        ("FolderRevoked", 29),
+        ("AdminQuorumTooLow", 33),
         ("AlreadyApproved", 38),
         ("CidBadPrefix", 39),
         ("CommitmentMismatch", 40),
@@ -407,47 +407,47 @@ mod tests {
         ("RecoveryNotCancellable", 67),
         ("RecoveryCooldownActive", 68),
         ("InvalidTtl", 69),
-        ("OracleNotConfigured", 69),
-        ("OraclePriceStale", 70),
-        ("OraclePriceDeviation", 71),
-        ("OraclePriceInvalid", 72),
-        ("TokenNotAllowed", 73),
-        ("SlippageExceeded", 74),
-        ("ReferralDisabled", 75),
-        ("SelfReferral", 76),
-        ("ReferrerInactive", 77),
-        ("ReferralCapExceeded", 78),
-        ("InvalidReferralConfig", 79),
-        ("InvalidMerkleProof", 80),
-        ("MerkleProofTooLong", 81),
-        ("PortfolioRootNotSet", 82),
-        ("InvalidVisibility", 83),
-        ("GrantNotFound", 84),
-        ("GrantLimitReached", 85),
-        ("GrantExpired", 86),
-        ("WrappedKeyTooLong", 87),
+        ("OracleNotConfigured", 70),
+        ("OraclePriceStale", 71),
+        ("OraclePriceDeviation", 72),
+        ("OraclePriceInvalid", 73),
+        ("TokenNotAllowed", 74),
+        ("SlippageExceeded", 75),
+        ("ReferralDisabled", 76),
+        ("SelfReferral", 77),
+        ("ReferrerInactive", 78),
+        ("ReferralCapExceeded", 79),
+        ("InvalidReferralConfig", 80),
+        ("InvalidMerkleProof", 81),
+        ("MerkleProofTooLong", 82),
+        ("PortfolioRootNotSet", 83),
+        ("InvalidVisibility", 84),
+        ("GrantNotFound", 85),
+        ("GrantLimitReached", 86),
+        ("GrantExpired", 87),
+        ("WrappedKeyTooLong", 88),
 
-        ("InvalidDomain", 69),
-        ("BatchTooLarge", 70),
-        ("BatchItemInvalid", 71),
-        ("ConnectionLimitReached", 72),
-        ("ConnectionRequestNotFound", 73),
-        ("ConnectionRequestExpired", 74),
-        ("NotConnected", 75),
-        ("FeaturePaused", 76),
+        ("InvalidDomain", 89),
+        ("BatchTooLarge", 90),
+        ("BatchItemInvalid", 91),
+        ("ConnectionLimitReached", 92),
+        ("ConnectionRequestNotFound", 93),
+        ("ConnectionRequestExpired", 94),
+        ("NotConnected", 95),
+        ("FeaturePaused", 96),
 
-        ("SchemaVersionMismatch", 69),
-        ("InvalidTemplateMeta", 70),
-        ("AdminQuorumNotReached", 71),
-        ("ImportNotActive", 72),
-        ("ImportAlreadyFinished", 73),
-        ("ImportRootMismatch", 74),
+        ("SchemaVersionMismatch", 97),
+        ("InvalidTemplateMeta", 98),
+        ("AdminQuorumNotReached", 99),
+        ("ImportNotActive", 100),
+        ("ImportAlreadyFinished", 101),
+        ("ImportRootMismatch", 102),
 
-        ("InvalidSignature", 69),
-        ("SignatureExpired", 70),
-        ("NonceAlreadyUsed", 71),
-        ("InvalidSignedBatch", 72),
-        ("ClaimLimitExceeded", 73),
+        ("InvalidSignature", 103),
+        ("SignatureExpired", 104),
+        ("NonceAlreadyUsed", 105),
+        ("InvalidSignedBatch", 106),
+        ("ClaimLimitExceeded", 107),
     ];
 
     #[test]

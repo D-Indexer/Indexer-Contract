@@ -214,4 +214,3 @@ pub fn is_valid_domain(bytes: &[u8]) -> bool {
     labels += 1;
     labels >= 2
 }
-

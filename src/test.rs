@@ -561,7 +561,8 @@ fn authorize_owner(
             }),
             sub_invocations: Default::default(),
         },
-    }]);
+    };
+    t.env.set_auths(&[entry]);
     t.env.ledger().set(soroban_sdk::testutils::LedgerInfo {
         timestamp: t.env.ledger().timestamp(),
         protocol_version: t.env.ledger().protocol_version(),
