@@ -1,56 +1,66 @@
+extern crate std;
+
 use super::*;
+use std::string::String;
 
-const CIDV0: &[u8] = b"QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
-const CIDV1: &[u8] = b"bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
-
+/// Every conformance vector gives the expected reason, or `ok`.
 #[test]
-fn folder_name_accepts_valid_labels() {
-    assert!(is_valid_folder_name(b"bob.folder"));
-    assert!(is_valid_folder_name(b"a-b-c.folder"));
-    assert!(is_valid_folder_name(b"user123.folder"));
+fn conformance_vectors() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/validation-vectors.json")).unwrap();
+    let mut checked = 0;
+    for vector in vectors.as_array().unwrap() {
+        let input = vector["input"].as_str().unwrap();
+        let result = match vector["kind"].as_str().unwrap() {
+            "folder" => validate_folder_name(input.as_bytes()),
+            "cid" => validate_cid(input.as_bytes()),
+            "uri" => validate_metadata_uri(input.as_bytes()),
+            // Template IDs are integers, checked by the contract only.
+            "template_id" => continue,
+            other => panic!("unknown vector kind {other}"),
+        };
+        let actual = result.map_or_else(ValidationError::as_str, |()| "ok");
+        assert_eq!(actual, vector["reason"].as_str().unwrap(), "{vector}");
+        checked += 1;
+    }
+    assert!(checked > 0, "no vectors were checked");
 }
 
+/// Inputs that are not UTF-8 cannot be written as JSON vectors.
 #[test]
-fn folder_name_rejects_invalid_labels() {
-    assert!(!is_valid_folder_name(b"ab.folder"));
-    assert!(!is_valid_folder_name(b"alice"));
-    assert!(!is_valid_folder_name(b"Bad_Name.folder"));
-    assert!(!is_valid_folder_name(b"-bob.folder"));
-    assert!(!is_valid_folder_name(b"bob-.folder"));
-    assert!(!is_valid_folder_name(b"bob.folder "));
-    assert!(!is_valid_folder_name(
-        b"this-folder-name-is-intentionally-longer-than-sixty-four-characters.folder"
-    ));
+fn non_utf8_bytes_are_rejected() {
+    assert_eq!(
+        validate_folder_name(b"ab\xff.folder"),
+        Err(ValidationError::NameBadChars)
+    );
+    let mut cid = [b'a'; 59];
+    cid[0] = b'b';
+    assert_eq!(validate_cid(&cid), Ok(()));
+    cid[58] = 0xff;
+    assert_eq!(validate_cid(&cid), Err(ValidationError::CidBadChars));
 }
 
+/// The vectors reach every rejection reason, so a new one needs a vector.
 #[test]
-fn cid_accepts_v0_and_v1() {
-    assert!(is_valid_cid(CIDV0));
-    assert!(is_valid_cid(CIDV1));
-}
-
-#[test]
-fn cid_rejects_malformed_values() {
-    assert!(!is_valid_cid(b""));
-    assert!(!is_valid_cid(b"Qm"));
-    assert!(!is_valid_cid(b"QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd0"));
-    assert!(!is_valid_cid(b"bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdI"));
-    assert!(!is_valid_cid(b"zdj7WkRPAX9o9nb9zPbXzwG7JEs78uyhwbUs8JSUayB98DWWY"));
-}
-
-#[test]
-fn metadata_uri_accepts_cid_and_path() {
-    assert!(is_valid_metadata_uri(b"ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"));
-    assert!(is_valid_metadata_uri(
-        b"ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi/1.json"
-    ));
-}
-
-#[test]
-fn metadata_uri_rejects_bad_scheme_cid_or_path() {
-    assert!(!is_valid_metadata_uri(b"https://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"));
-    assert!(!is_valid_metadata_uri(b"ipfs://not-a-cid"));
-    assert!(!is_valid_metadata_uri(
-        b"ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG/a b"
-    ));
+fn vectors_cover_every_reason() {
+    let json: String = include_str!("../../../fixtures/validation-vectors.json").into();
+    for reason in [
+        ValidationError::NameTooLong,
+        ValidationError::NameBadSuffix,
+        ValidationError::NameTooShort,
+        ValidationError::NameBadChars,
+        ValidationError::NameEdgeHyphen,
+        ValidationError::NameReservedHyphens,
+        ValidationError::NameAllNumeric,
+        ValidationError::CidBadPrefix,
+        ValidationError::CidBadLength,
+        ValidationError::CidBadChars,
+        ValidationError::UriTooLong,
+        ValidationError::UriBadScheme,
+        ValidationError::UriBadCid,
+        ValidationError::UriBadPath,
+    ] {
+        let needle = std::format!("\"reason\": \"{}\"", reason.as_str());
+        assert!(json.contains(&needle), "no vector for {reason:?}");
+    }
 }

@@ -34,11 +34,13 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 |---|---|---|
 | Folder name claim and lookup (both directions) | ✅ | One name per address, one address per name |
 | Template registry (register, get, list) | ✅ | Admin-only, at most 256 templates, metadata must be `ipfs://` |
+| Template metadata, categories and schema compatibility | ✅ | `TemplateMeta { category, tags, min_schema, max_schema }` stored under its own key; `list_templates_by_category` uses a bounded per-category index; mint and switch enforce the schema range |
 | Template selection per user | ✅ | Kept in sync with the minted portfolio |
 | Portfolio mint / update / read | ✅ | One portfolio per address |
+| Contract preflights (`can_claim`, `can_mint`, `can_update`) | ✅ | Read-only advisory checks; no auth or writes |
 | `verify_portfolio` | 🟡 | Returns whether the address has a portfolio. It does not check the content behind the CID. Returns `false` for a portfolio whose status is `Hidden` (see [Portfolio status](#portfolio-status)). |
 | Input validation (names, CIDs, URIs, IDs) | ✅ | Checks shape only, see [docs/VALIDATION.md](docs/VALIDATION.md) |
-| Admin management | 🟡 | Add/remove with a 10-admin cap and last-admin protection, timelocked (~24h) via `queue_admin_change` / `execute_admin_change`. Any single admin can queue and execute; no threshold ([#140](https://github.com/D-Indexer/Indexer-Contract/issues/140)). |
+| Admin management | ✅ | Add/remove with a 10-admin cap and last-admin protection, timelocked (~24h) via `queue_admin_change` / `execute_admin_change`. M-of-N approvals: `admin_quorum` (default 1) must approve before execution; the proposer counts as the first approval. |
 | Events for every state change | 🟡 | All writes emit events. There is no schema version field yet ([#137](https://github.com/D-Indexer/Indexer-Contract/issues/137)). |
 | Storage TTL extension | ✅ | Instance and persistent entries extended to 120 days, see [docs/STORAGE.md](docs/STORAGE.md) |
 | Testnet deployment + smoke test | ✅ | Scripted, recorded, and re-runnable from CI |
@@ -48,6 +50,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Folder name release or transfer | ⬜ | Names are permanent ([#141](https://github.com/D-Indexer/Indexer-Contract/issues/141)) |
 | Portfolio transfer | ⬜ | Portfolios are bound to the minting address; this is not a transferable token standard ([#141](https://github.com/D-Indexer/Indexer-Contract/issues/141)) |
 | Contract upgrade entry point | ✅ | Timelocked (~3 days) via `AdminOp::Upgrade(wasm_hash)`; the queued hash is emitted in `adm_q` |
+| State export / import for contract-ID migration | ✅ | `tools/state-export` writes a canonical JSONL snapshot plus a Merkle root; the new deployment imports it during an `Importing` phase (`import_batch`, `finish_import`) and then permanently disables import. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). |
 | Fuzz / property tests | ⬜ | Validation is covered by example-based unit tests only ([#136](https://github.com/D-Indexer/Indexer-Contract/issues/136)) |
 | Mainnet deployment | ⬜ | See [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) and [#127](https://github.com/D-Indexer/Indexer-Contract/issues/127) |
 
@@ -125,15 +128,28 @@ The tables below are generated from the contract spec embedded in the optimized 
 `docs/functions.meta.yaml`. Do not edit them by hand: run `make readme` after changing the
 interface. CI runs `scripts/gen_readme_tables.py --check` and fails on drift.
 
+`docs/functions.meta.yaml` is also the source of the authorization matrix. Every exported
+function has an entry declaring `kind: read|write` and either `signers: [arg names]` (the
+arguments that must authorize the call) or `signers: none`. CI fails when an exported function
+has no meta entry. The auth tests are generated from this file: for each write, the generated
+test invokes the function with `mock_auths` covering only the declared signers and asserts it
+succeeds up to the auth check, then removes each signer in turn and asserts an auth failure,
+and asserts that `env.auths()` equals exactly the declared signers. Adding a write therefore
+requires a meta entry and gets an auth test automatically.
+
 <!-- BEGIN GENERATED:functions -->
 | Function | Arguments | Signer | Event | Errors |
 |---|---|---|---|---|
 | `initialize` | `admin: Address` | `admin` | `init` | `AlreadyInitialized` (1) |
-| `queue_admin_change` | `admin: Address, op: AdminOp (Add \| Remove), target: Address` | `admin` (must be an admin) | `adm_q` | 2, `Unauthorized` (7), `AdminChangeQueueFull` (24); returns the `op_id` |
-| `execute_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_add` / `adm_rm`, then `adm_ex` | 2, 7, `AdminChangeNotFound` (22), `AdminChangeNotReady` (23), `AdminAlreadyExists` (10), `TooManyAdmins` (19), `AdminNotFound` (11), `CannotRemoveLastAdmin` (12) |
+| `queue_admin_change` | `admin: Address, op: AdminOp (Add \| Remove \| SetLeaseConfig \| Upgrade), target: Address` | `admin` (must be an admin) | `adm_q` | 2, `Unauthorized` (7), `AdminChangeQueueFull` (24); returns the `op_id` |
+| `approve_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_ap` | 2, 7, `AdminChangeNotFound` (22), `AlreadyApproved` (37); returns the approval count |
+| `execute_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_add` / `adm_rm`, then `adm_ex` | 2, 7, 22, `AdminChangeNotReady` (23), `AdminQuorumTooLow` (42), `AdminAlreadyExists` (10), `TooManyAdmins` (19), `AdminNotFound` (11), `CannotRemoveLastAdmin` (12) |
 | `cancel_admin_change` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `adm_cx` | 2, 7, 22 |
+| `set_admin_quorum` | `admin: Address, quorum: u32` | `admin` (must be an admin) | `quorum_set` | 2, 7, `InvalidAmount` (20), `AdminQuorumTooLow` (42) |
 | `upgrade` | `admin: Address, new_wasm_hash: BytesN<32>` | `admin` (must be an admin) | `upgraded` | 2, 7 |
-| `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `InvalidFolderName` (9), `FolderAlreadyClaimed` (16), `FolderNameTaken` (3); fee token transfer failure aborts the call |
+| `claim_folder` | `owner: Address, folder_name: String` | `owner` (also covers the fee transfer) | `folder_cl` | 2, Folder name errors[^name], `FolderAlreadyClaimed` (16), `FolderNameTaken` (3); fee token transfer failure aborts the call |
+| `claim_and_mint_v2` | `owner: Address, folder_name: String, template_id: u32, ipfs_cid: String, ttl_ledgers: Option<u32>` | `owner` (also covers the fee transfer) | `folder_cl`, `port_mint` | as `claim_folder` and `mint_portfolio`, plus `InvalidTtl` (42) when `ttl_ledgers` exceeds `max_entry_ttl` |
+| `extend_owner_ttl_to` | `owner: Address, ledgers: u32` | `owner` | `ttl_ext` | 2, `FolderNotFound` (4), `InvalidTtl` (42) |
 | `commit_claim` | `owner: Address, commitment: BytesN<32>` | `owner` | — | 2 |
 | `reveal_claim` | `owner: Address, folder_name: String, salt: BytesN<32>` | `owner` (also covers the fee transfer) | `folder_cl` | 2, `CommitmentNotFound` (29), `RevealTooEarly` (31), `CommitmentMismatch` (30), then as `claim_folder` |
 | `sponsored_claim` | `sponsor: Address, owner: Address, folder_name: String, deadline_ledger: u32` | `sponsor` (pays the fee) and `owner` | `folder_cl`, `claim_spon` | as `claim_folder`, `SponsorshipExpired` (38) |
@@ -147,14 +163,42 @@ interface. CI runs `scripts/gen_readme_tables.py --check` and fails on drift.
 | `cancel_withdraw_destination` | `admin: Address, op_id: u32` | `admin` (must be an admin) | `wd_dest_cx` | 2, 7, 22 |
 | `withdraw` | `admin: Address, token: Address, to: Address, amount: i128` | `admin` (must be an admin) | `withdraw` | 2, 7, 20, `InsufficientBalance` (21), `WithdrawDestinationNotAllowed` (39), `WithdrawTimelockRequired` (40), `DailyWithdrawLimitExceeded` (41) |
 | `register_template` | `admin: Address, template_id: u32, metadata_uri: String` | `admin` (must be an admin) | `tmpl_reg` | 2, 7, `InvalidTemplateID` (17), `InvalidMetadataURI` (14), `TemplateAlreadyExists` (15), `TemplateLimitReached` (18) |
+| `set_template_meta` | `admin: Address, template_id: u32, meta: TemplateMeta` | `admin` (must be an admin) | `tmpl_meta` | 2, 7, 17, `TemplateNotFound` (6), `InvalidTemplateMeta` (43) |
 | `set_guardians` | `owner: Address, guardians: Vec<Address>, threshold: u32` | `owner` | — | 2, 4, `RecoveryInProgress` (34), `InvalidGuardians` (32) |
 | `initiate_recovery` | `guardian: Address, owner: Address, new_owner: Address` | `guardian` | `rec_init` | 2, `NotGuardian` (33), 4, 34, `FolderAlreadyClaimed` (16) |
 | `approve_recovery` | `guardian: Address, owner: Address` | `guardian` | `rec_appr` | 2, 33, `RecoveryNotFound` (35), `AlreadyApproved` (37) |
 | `execute_recovery` | `owner: Address` | none (anyone) | `rec_exec` | 2, 35, `RecoveryNotReady` (36), 4, 16 |
 | `cancel_recovery` | `owner: Address` | `owner` | `rec_cancel` | 2, 35 |
 | `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6) |
-| `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6 |
-| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
+| `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), `CidBadPrefix` (39), 6 |
+| `update_portfolio` | `owner: Address, ipfs_cid: String` | `owner` | `port_upd` | 2, 8, `CidBadPrefix` (39), `PortfolioNotFound` (5), `UpdateTooSoon` (20) |
+| `update_portfolio_v2` | `owner: Address, ipfs_cid: String, root: BytesN<32>` | `owner` | `port_upd` | 2, 8, 5, 20; sets the section Merkle root atomically with the CID |
+| `verify_section` | `owner: Address, leaf: Bytes, proof: Vec<BytesN<32>>, index: u32` | none (read-only) | — | — ; returns `bool` |
+| `get_portfolio_root` | `owner: Address` | `Option<BytesN<32>>` section Merkle root | — |
+| `grant_access` | `owner: Address, viewer: Address, wrapped_key: Bytes` | `owner` | `grant` | 2, `InvalidWrappedKey` (42), `GrantLimitReached` (43) |
+| `revoke_access` | `owner: Address, viewer: Address` | `owner` | `revoke` | 2, `GrantNotFound` (44) |
+| `get_grant` | `owner: Address, viewer: Address` | `Option<Bytes>` wrapped key | — |
+| `set_pricing_unit` | `admin: Address, unit: PricingUnit` | `admin` (must be an admin) | `price_cfg` | 2, 7, `InvalidPricingConfig` (45) |
+| `set_payment_token` | `admin: Address, token: Address, decimals: u32, allowed: bool` | `admin` (must be an admin) | `pay_tok` | 2, 7, `InvalidAmount` (20) |
+| `quote_claim_in` | `folder_name: String, token: Address` | none (read-only) | — | 9, `TokenNotAllowed` (46), `OraclePriceStale` (47), `OraclePriceDeviation` (48), `OraclePriceInvalid` (49) |
+| `claim_folder_ref` | `owner: Address, folder_name: String, referrer_name: String, max_amount: i128` | `owner` (also covers the fee transfer) | `folder_cl`, `ref_paid` | as `claim_folder`, `SelfReferral` (50), `ReferrerNotActive` (51), `SlippageExceeded` (52) |
+| `set_referral_config` | `admin: Address, referral_bps: u32, period_secs: u64, cap_per_period: i128` | `admin` (must be an admin) | `ref_cfg` | 2, 7, `InvalidReferralConfig` (53) |
+| `claim_referral_rewards` | `referrer: Address, token: Address` | `referrer` | `ref_claim` | 2, 20; returns the `i128` amount transferred |
+| `get_referral_balance` | `referrer: Address, token: Address` | `i128` accrued, unclaimed referral balance | — |
+| `block_addresses` | `admin: Address, entries: Vec<(Address, String)>` | `admin` (must be an admin) | `blk_batch` | 2, 7, `BatchTooLarge` (42); atomic, all-or-nothing |
+| `revoke_folders` | `admin: Address, entries: Vec<(String, String)>` | `admin` (must be an admin) | `rv_batch` | 2, 7, 42, 4; atomic, all-or-nothing |
+| `flag_portfolios` | `admin: Address, entries: Vec<(Address, PortfolioStatus, String)>` | `admin` (must be an admin) | `flag_batch` | 2, 7, 42, 5; atomic, all-or-nothing |
+| `request_connection` | `from: Address, to_name: String, kind: Symbol` | `from` | `conn_req` | 2, 4, `ConnectionLimitReached` (43), `ConnectionAlreadyExists` (44), `ConnectionSelf` (45) |
+| `accept_connection` | `to: Address, from_name: String` | `to` | `conn_acc` | 2, 4, `ConnectionRequestNotFound` (46), 43, 44 |
+| `remove_connection` | `caller: Address, other_name: String` | `caller` (either side) | `conn_rm` | 2, 4, `ConnectionNotFound` (47) |
+| `set_paused` | `admin: Address, features: u32, paused: bool` | `admin` (must be an admin) | `paused` / `unpaused` | 2, 7, `FeaturePaused` (48), `UnpauseTimelockRequired` (49) |
+| `set_user_template` | `owner: Address, template_id: u32` | `owner` | `tmpl_set` | 2, `FolderNotFound` (4), 17, `TemplateNotFound` (6), `SchemaMismatch` (44) |
+| `mint_portfolio` | `owner: Address, template_id: u32, ipfs_cid: String` | `owner` | `port_mint` | 2, 4, `PortfolioAlreadyMinted` (13), 17, `InvalidCID` (8), 6, `SchemaMismatch` (44) |
+| `import_batch` | `admin: Address, records: Vec<ImportRecord>` | `admin` (must be an admin) | `imported` | 2, 7, `ImportPhaseClosed` (45), `ImportRootMismatch` (46) |
+| `finish_import` | `admin: Address, snapshot_root: BytesN<32>` | `admin` (must be an admin) | `import_done` | 2, 7, `ImportPhaseClosed` (45), `ImportRootMismatch` (46) |
+| `update_portfolio_signed` | `owner_pubkey: BytesN<32>, ipfs_cid: String, nonce: u64, deadline_ledger: u32, sig: BytesN<64>` | none (any relayer; the owner's ed25519 signature over the domain-separated payload) | `port_upd` | 2, 8, 5, 20, `InvalidSignature` (42), `NonceAlreadyUsed` (43), `SignatureExpired` (44) |
+| `batch_update_signed` | `updates: Vec<SignedUpdate>` | none (any relayer) | `port_upd` per entry | as `update_portfolio_signed`; at most `MAX_SIGNED_BATCH` (10) entries |
+| `extend_owners_ttl` | `owners: Vec<Address>` | none (anyone) | — | 2; at most `MAX_TTL_BATCH` (20) owners; returns the `u32` count extended |
 <!-- END GENERATED:functions -->
 
 Notes:
@@ -163,6 +207,26 @@ Notes:
 - `claim_and_mint` is the one-transaction onboarding path: it runs every check of `claim_folder`
   and `mint_portfolio` before writing anything, so a failure leaves no partial state. Both paths
   share the same check and apply code, so they cannot diverge.
+- **Prepaid storage horizon.** `claim_and_mint_v2` takes an optional `ttl_ledgers` and
+  `extend_owner_ttl_to(owner, ledgers)` raises the TTL of every persistent entry owned by
+  `owner` to at least `ledgers` from the current ledger. Both are bounded by the network's
+  `max_entry_ttl` (read from the host); a larger value fails with `InvalidTtl` (42). The default
+  horizon is the ~120 days described in [docs/STORAGE.md](docs/STORAGE.md), and the network
+  maximum is ~180 days per extension, so a longer horizon is reached by calling
+  `extend_owner_ttl_to` again before the current TTL lapses.
+  - **What you are buying:** the right for your Folder, portfolio and other persistent records to
+    stay readable on-chain without anyone having to extend them. It is a storage rent prepayment,
+    not a subscription and not a guarantee of permanence: if the TTL runs out the entries are
+    archived and reads fail until they are restored.
+  - **TTL is not ownership.** Extending a TTL never changes who owns the Folder, never transfers
+    it, and never prevents an admin revoke or a guardian recovery. Ownership is the
+    `FolderOwner`/`OwnerFolder` mapping and the portfolio token; TTL only controls how long the
+    stored bytes remain live.
+  - **Cost preview.** `can_claim` previews include the resource fee estimate for the requested
+    horizon. The fee is not stored on-chain: read it from a simulation of the call
+    (`stellar contract invoke --send=no` or `simulateTransaction`) and look at the
+    `minResourceFee`/`resourceFee` field of the result. The rent component grows with
+    `ttl_ledgers`, so simulate with the exact value you intend to submit.
 - `set_user_template` also updates `template_id` on an existing portfolio.
 - **Mint and update are two-phase.** Every validation, including the royalty quote and the
   min-update-interval check, runs before any write or token transfer. A failed validation never
@@ -170,6 +234,17 @@ Notes:
   and emits `port_mint`; each update appends one history entry (capped at the last 10 CIDs) and
   emits `port_upd`. `update_portfolio` returns `UpdateTooSoon` (20) inside the configured
   `get_min_update_interval` window.
+- **Parallel-execution footprint.** A user mint or update writes only owner-keyed entries: no
+  shared counter, usage tally or instance TTL write is performed on the user path. Token IDs are
+  derived from the owner address rather than a global sequence, template usage is tracked per
+  owner, and the instance TTL is extended only when it is below the threshold. The footprint
+  table and the decision record are in [docs/STORAGE.md](docs/STORAGE.md).
+- **Text records.** `get_records` returns the owner's records as a `Map<Symbol, String>`; the
+  storage layout (per-key entries versus a single bounded map) and its measured cost are
+  documented in [docs/STORAGE.md](docs/STORAGE.md).
+- **Portfolio history.** `get_portfolio_history` returns the last 10 CIDs oldest first. The
+  history is stored in a ring buffer, so an update writes one slot instead of rewriting the whole
+  list; the benchmark and TTL trade-off are recorded in [docs/STORAGE.md](docs/STORAGE.md).
 - **Front-running and commit-reveal.** `claim_folder` puts the name in the pending transaction,
   so an observer can submit the same claim with a higher fee and take it. For names worth
   protecting, use the two-phase claim:
@@ -237,6 +312,34 @@ Notes:
   queued hash is emitted in `adm_q` so users and monitors can inspect the wasm before it goes live.
   Upload the wasm before queueing the upgrade. See [docs/SECURITY.md](docs/SECURITY.md) and
   [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **Admin quorum (M-of-N approvals).** `admin_quorum` (default `1`, so existing deployments behave
+  as before) is the number of distinct admins that must approve a queued admin change before
+  `execute_admin_change` will run it. Queueing an operation counts as the proposer's first
+  approval; other admins call `approve_admin_change(admin, op_id)` to add theirs, which emits
+  `adm_ap [admin, op_id, approvals]`. Execution requires `approvals >= admin_quorum` **and** the
+  timelock ETA; otherwise it fails with `AdminQuorumTooLow` (42) or `AdminChangeNotReady` (23).
+  Approvals from an admin who has since been removed are discounted, so a removal can never leave
+  a pending operation permanently unexecutable: `execute_admin_change` of a removal that would
+  make the quorum unreachable fails with `AdminQuorumTooLow` (42) instead of silently stranding
+  the queue. `set_admin_quorum` changes the quorum and enforces `1 <= quorum <= admin_count`.
+  `get_admin_quorum` reads it back.
+- **Template metadata, categories and schema compatibility.** `register_template` keeps the
+  original `Template { template_id, metadata_uri, creator }` layout unchanged. The queryable
+  attributes live under a separate key and are written with `set_template_meta(admin, template_id,
+  TemplateMeta { category: Symbol, tags: Vec<Symbol>, min_schema: u32, max_schema: u32 })`, which
+  emits `tmpl_meta`. `tags` is capped at `MAX_TEMPLATE_TAGS` (5) and `min_schema <= max_schema`;
+  violations fail with `InvalidTemplateMeta` (43). `get_template_meta(template_id)` reads the
+  record back (`None` if never set).
+  - **Per-category index and bounds.** `list_templates_by_category(category, start, limit)` returns
+    the template IDs in a category, in registration order, paginated by `start`/`limit` (at most
+    `MAX_TEMPLATE_PAGE` = 25 per call, like `list_templates_page`). The index is a per-category
+    `Vec<u32>` capped at `MAX_TEMPLATES_PER_CATEGORY` (256, the same as the global template cap),
+    so a category can never grow past the global limit and the index stays bounded. Setting a
+    template's category moves it between indexes; re-setting the same category is a no-op.
+  - **Schema enforcement.** A portfolio declares a schema version. `mint_portfolio` and
+    `set_user_template` check the template's `min_schema..=max_schema` against the portfolio's
+    declared schema version and fail with `SchemaMismatch` (44) when the pair is incompatible, so
+    an incompatible template is rejected at mint/switch time rather than at render time.
 - **Resolver semantics.** `resolve` and `reverse` only return an owner for names in the `Active`
   lease state; names in grace, released, revoked or unknown states return `None`. Integrators that
   need to tell those states apart should call `resolve_with_status`, which returns the owner,
@@ -311,13 +414,43 @@ Notes:
   Each call is capped at `MAX_WITHDRAW_PER_CALL` (`src/constants.rs`) and amounts must be
   positive and not above the balance.
 - **Paid templates.** `set_treasury` sets the address that receives the designer/treasury split,
-  and `set_template_price` / `remove_template_price` set or clear the price of a registered
-  template (`get_template_price` reads it back). A price must be positive; `remove_template_price`
-  makes the template free again.
+  and `set_template_price(admin, template_id, price: TemplatePrice)` /
+  `remove_template_price` set or clear the price of a registered template
+  (`get_template_price` reads it back). `TemplatePrice` carries `designer`, `token`, `amount` and
+  `designer_bps`; `amount` must be positive and `designer_bps` at most `MAX_BPS` (10 000), with
+  the designer share accrued for pull-based `claim_royalties`. `remove_template_price` makes the
+  template free again.
 - **Text records and payment address.** `set_text_record` stores a key/value pair per owner
   (keys and values are length- and shape-checked, see [docs/VALIDATION.md](docs/VALIDATION.md)),
   and `set_payment_address` stores the address the owner wants payments sent to. Both are
   owner-only and require a claimed Folder name.
+- **Verifiable domain links.** The reserved record key `link.domain` holds a canonical domain
+  (lowercase, IDNA-normalised, no scheme, path or port; non-canonical values are rejected by the
+  validator). Combined with a `FOLDER_NAME` / `FOLDER_OWNER` entry in the domain's
+  `/.well-known/stellar.toml` or a DNS TXT record pointing back to the Folder and address, it
+  forms a two-sided proof that the owner controls the domain. The exact format, the reference
+  verifiers (TypeScript and Python) and the fixtures are described in
+  [docs/LINKED_DOMAINS.md](docs/LINKED_DOMAINS.md); `scripts/stellar_toml.py` parses the
+  stellar.toml side.
+- **Bounded batch moderation.** `block_addresses`, `revoke_folders` and `flag_portfolios` apply
+  up to `MAX_MODERATION_BATCH` items in one admin transaction. Each batch is atomic: if any item
+  fails validation or is a no-op, the whole call reverts and nothing is written. A successful
+  batch emits one summary event (`blk_batch`, `rv_batch`, `flag_batch`) carrying the item count
+  and per-item results, and appends a single admin log entry. The bounds are derived from
+  measured CPU, read and write limits; see [docs/SECURITY.md](docs/SECURITY.md).
+- **Mutual connections.** `request_connection(from, to_name, kind)` stores a pending request in
+  temporary storage; `accept_connection(to, from_name)` writes the edge
+  `Connection(hash(min, max)) -> { kind, since }` and increments both owners' connection
+  counters; `remove_connection(caller, other_name)` lets either side delete it. Each owner is
+  capped at `MAX_CONNECTIONS` (500). There is no on-chain enumeration: `is_connected(a, b)`
+  answers a single pair and the indexer builds the graph from the `conn_*` events. Connections
+  follow recovery to the new owner and are removed on revoke.
+- **Per-feature circuit breakers.** `set_paused(admin, features, paused)` toggles a bitflag set
+  of `Feature`s (claims, mints, updates, economics, …). Pausing takes effect immediately and any
+  admin can do it; unpausing is asymmetric and must go through the admin timelock. Paused entry
+  points fail with `FeaturePaused` (48). Exit paths are never pausable: reads,
+  `cancel_recovery`, `claim_royalties` and `extend_*_ttl` keep working with every feature
+  paused. The incident runbook is in [docs/SECURITY.md](docs/SECURITY.md).
 - **Lease renewal horizon.** `renew_folder` refuses any renewal that would put the expiry
   more than `MAX_LEASE_HORIZON_SECS` (10 years) ahead of the current ledger time, with
   `LeaseHorizonExceeded` (38). Renewing in several smaller steps up to the horizon works.
@@ -354,6 +487,30 @@ Notes:
   intend to claim after the deadline. A call submitted at or after `deadline_ledger` fails with
   `SponsorshipExpired` (38). Clients must also set a short `signatureExpirationLedger` on the
   owner's auth entry; see [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md).
+- **Relayed (gasless) portfolio updates.** `update_portfolio_signed` lets any relayer submit a
+  portfolio update the owner signed off-chain, so the owner needs no XLM for fees. The payload is
+  `(contract_id, network_passphrase_hash, owner_pubkey, ipfs_cid, nonce, deadline_ledger)`, hashed
+  with SHA-256 and verified with `ed25519_verify` against `owner_pubkey`; the owner `Address` is
+  derived from the pubkey. Nonces are per-owner and strictly increasing (`NonceAlreadyUsed` (43)),
+  `deadline_ledger` is a ledger sequence (`SignatureExpired` (44)), and a signature for another
+  contract or network fails with `InvalidSignature` (42). `batch_update_signed` applies up to
+  `MAX_SIGNED_BATCH` (10) such updates in one transaction. Native auth-entry relaying remains the
+  default path; the trade-offs are in
+  [docs/adr/0002-signed-portfolio-updates.md](docs/adr/0002-signed-portfolio-updates.md).
+- **Claim throughput limits.** `set_claim_limits` (timelocked via `queue_admin_change`) sets
+  `max_claims_per_window` and `window_ledgers` (0 = off, the default), globally and per sponsor.
+  Counters live in temporary storage under `ClaimBucket(window_id)` keys with a TTL just past the
+  window, so writes spread across keys and expire on their own. Exceeding a limit fails with
+  `ClaimLimitExceeded` (45). See [docs/STORAGE.md](docs/STORAGE.md) for the footprint and
+  contention analysis.
+- **Treasury-funded TTL pool.** `extend_owners_ttl` extends the persistent entries of up to
+  `MAX_TTL_BATCH` (20) owners in one call and returns how many were extended. It is permissionless
+  so a keeper bot can call it in batches; the budget policy is in
+  [docs/STORAGE.md](docs/STORAGE.md) and the keeper is `scripts/ttl_keeper.py`.
+- **Archived entries.** When a `Portfolio` or `FolderOwnerHash` entry is archived, writes that
+  touch it fail in simulation with a `restorePreamble`. The TS client wrapper can restore and
+  retry transparently (opt-in), and `scripts/restore-owner.sh <owner>` restores every owner key.
+  See [docs/STORAGE.md](docs/STORAGE.md#when-entries-are-archived).
 
 ### Reads
 
@@ -370,10 +527,11 @@ Notes:
 | `get_claim_fee` | — | `Option<ClaimFee { token, amount, treasury }>` | — |
 | `get_price_tiers` | — | `PriceTiers { by_len: Vec<(u32, i128)> }` | — |
 | `claim_commitment` | `owner: Address, folder_name: String, salt: BytesN<32>` | `BytesN<32>` commitment for `commit_claim` | — |
-| `quote_claim` | `folder_name: String` | `i128` fee for one claim or lease period | `InvalidFolderName` (9) |
+| `quote_claim` | `folder_name: String` | `i128` fee for one claim or lease period | Folder name errors[^name] |
 | `get_lease_config` | — | `Option<LeaseConfig { period_secs, grace_secs }>` | — |
 | `get_folder_expiry` | `folder_name: String` | `Option<u64>` lease expiry timestamp | — |
 | `get_limits` | — | `Limits` with the unit of every delay: `min_reveal_delay_ledgers`, `reveal_window_ledgers`, `recovery_delay_secs`, `admin_timelock_secs`, `min_update_interval_ledgers`, `max_lease_horizon_secs`, `max_withdraw_per_call`, `max_withdraw_per_day` | — |
+| `get_ttl` | `owner: Address` | `Option<u32>` remaining TTL in ledgers of the owner's persistent entries | — |
 | `get_royalty_balance` | `designer: Address, token: Address` | `i128` accrued, unclaimed royalty balance | — |
 | `get_withdraw_destinations` | — | `Vec<Address>` allowlisted withdrawal destinations | — |
 | `version` | — | `u32` contract version | — |
@@ -383,12 +541,18 @@ Notes:
 | `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_at }>` (`initiated_at` is a ledger timestamp in seconds) | — |
 | `get_user_template` | `owner: Address` | `Option<u32>` | — |
 | `get_min_update_interval` | — | `u32` ledgers between updates per owner (0 = no limit) | — |
-| `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at }` | `PortfolioNotFound` (5) |
+| `get_portfolio` | `owner: Address` | `PortfolioNFT { owner, template_id, ipfs_cid, minted_at, visibility }` | `PortfolioNotFound` (5) |
+| `get_claim_limits` | — | `Option<ClaimLimits { max_claims_per_window, window_ledgers, max_sponsor_claims_per_window }>` | — |
+| `get_signed_update_nonce` | `owner_pubkey: BytesN<32>` | `u64` next expected nonce for signed updates | — |
 | `get_portfolio_status` | `owner: Address` | `PortfolioStatus` (`Visible`, `Flagged` or `Hidden`) | `PortfolioNotFound` (5) |
 | `get_portfolio_history` | `owner: Address` | `Vec<CidEntry { cid, at }>`: the last 10 CIDs with ledger timestamps, oldest first (empty if never minted) | — |
 | `verify_portfolio` | `owner: Address` | `bool`: whether the owner has a portfolio that is not `Hidden` | — |
-| `get_portfolio_by_folder` | `folder_name: String` | `PortfolioNFT` for the Folder's owner | `InvalidFolderName` (9), `FolderNotFound` (4), `PortfolioNotFound` (5) |
-| `verify_folder` | `folder_name: String` | `bool`: whether the Folder resolves to a portfolio | `InvalidFolderName` (9), `FolderNotFound` (4) |
+| `get_portfolio_by_folder` | `folder_name: String` | `PortfolioNFT` for the Folder's owner | Folder name errors[^name], `FolderNotFound` (4), `PortfolioNotFound` (5) |
+| `verify_folder` | `folder_name: String` | `bool`: whether the Folder resolves to a portfolio | Folder name errors[^name], `FolderNotFound` (4) |
+[^name]: `InvalidFolderName` (9), `FolderNameBadChars` (42), `FolderNameBadHyphen` (43),
+    `FolderNameTooLong` (44) or `FolderNameTooShort` (45), numbered as in `src/errors.rs`. See
+    [docs/VALIDATION.md](docs/VALIDATION.md#rejection-reasons).
+
 ### Error codes
 
 Codes are stable. New errors are appended and never renumbered.
@@ -424,7 +588,22 @@ fixture, `errors.json`, this README and `src/errors.rs`) is in
 | 35 | `RecoveryNotFound` | 36 | `RecoveryNotReady` |
 | 37 | `AlreadyApproved` | 38 | `SponsorshipExpired` |
 | 39 | `WithdrawDestinationNotAllowed` | 40 | `WithdrawTimelockRequired` |
-| 41 | `DailyWithdrawLimitExceeded` | | |
+| 41 | `DailyWithdrawLimitExceeded` | 42 | `InvalidTtl` |
+| 41 | `DailyWithdrawLimitExceeded` | 42 | `InvalidWrappedKey` |
+| 43 | `GrantLimitReached` | 44 | `GrantNotFound` |
+| 45 | `InvalidPricingConfig` | 46 | `TokenNotAllowed` |
+| 47 | `OraclePriceStale` | 48 | `OraclePriceDeviation` |
+| 49 | `OraclePriceInvalid` | 50 | `SelfReferral` |
+| 51 | `ReferrerNotActive` | 52 | `SlippageExceeded` |
+| 53 | `InvalidReferralConfig` | | |
+| 41 | `DailyWithdrawLimitExceeded` | 42 | `BatchTooLarge` |
+| 43 | `ConnectionLimitReached` | 44 | `ConnectionAlreadyExists` |
+| 45 | `ConnectionSelf` | 46 | `ConnectionRequestNotFound` |
+| 47 | `ConnectionNotFound` | 48 | `FeaturePaused` |
+| 49 | `UnpauseTimelockRequired` | | |
+| 41 | `DailyWithdrawLimitExceeded` | 42 | `InvalidSignature` |
+| 43 | `NonceAlreadyUsed` | 44 | `SignatureExpired` |
+| 45 | `ClaimLimitExceeded` | | |
 <!-- END GENERATED:errors -->
 
 A machine-readable catalogue with user-facing messages is in [`errors.json`](errors.json),
@@ -447,7 +626,11 @@ The contract keeps no history or enumerable lists of users. The backend builds i
    `adm_q`, `adm_ex`, `adm_cx`, `upgraded`, `folder_cl`, `claim_spon`, `folder_rn`, `tmpl_reg`,
    `tmpl_set`, `port_mint`, `port_upd`, `port_burn`, `fee_set`, `lease_cfg`, `withdraw`, `rec_init`,
    `rec_appr`, `rec_exec`, `rec_cancel`, `roy_claim`, `wd_dest_q`, `wd_dest_ex`, `wd_dest_cx`,
-   `folder_rv`, `pay_set`, `rec_set`. This list is kept in sync with
+   `folder_rv`, `pay_set`, `rec_set`, `ttl_ext`. This list is kept in sync with
+   `folder_rv`, `pay_set`, `rec_set`, `grant`, `revoke`, `price_cfg`, `pay_tok`, `ref_paid`,
+   `ref_cfg`, `ref_claim`. This list is kept in sync with
+   `folder_rv`, `pay_set`, `rec_set`, `blk_batch`, `rv_batch`, `flag_batch`, `conn_req`,
+   `conn_acc`, `conn_rm`, `paused`, `unpaused`. This list is kept in sync with
    [docs/EVENTS.md](docs/EVENTS.md) by a test that fails on any emitted-but-undocumented or
    documented-but-unemitted topic.
 3. **Decode.** The event `value` is an `ScVal::Vec` with the fields in a fixed order (for example,
@@ -462,7 +645,9 @@ The contract keeps no history or enumerable lists of users. The backend builds i
 
 [docs/EVENTS.md](docs/EVENTS.md) is the contract between this repo and the backend: the field
 order of every event, compatibility rules, recommended handling and real testnet output. Any PR
-that changes `src/events.rs` must update it.
+that changes `src/events.rs` must update it. Every event emitted anywhere in the test suite is
+validated against `events.schema.json` (topic arity, field count and field types), and the test
+run reports which topics were never emitted, so a schema violation fails CI.
 
 ## Repository layout
 
@@ -471,13 +656,21 @@ that changes `src/events.rs` must update it.
 | `src/lib.rs` | Public contract interface; delegates to the modules below |
 | `src/identity_map.rs`, `template_registry.rs`, `nft_mint.rs` | Folder names, templates, portfolios |
 | `src/royalties.rs` | Paid templates: price config, designer/treasury split, accrued royalty balances and claims |
+| `src/pricing.rs` | SEP-40 oracle pricing, payment-token allowlist, slippage guard, referral rebates |
 | `src/recovery.rs` | Guardian-based account recovery |
 | `src/access_control.rs` | Admin and owner auth checks |
 | `src/storage.rs`, `src/constants.rs` | All ledger I/O, TTL policy, limits |
-| `src/validation.rs` | Folder name / CID / metadata URI / template ID rules |
+| `crates/folder-validation` | The only implementation of the Folder name / CID / metadata URI rules, shared with the backend and JS |
+| `src/validation.rs` | Adapters from the shared rules to `ContractError`; template ID and record rules |
+| `src/validation.rs` | Folder name / CID / metadata URI / template ID / `link.domain` rules |
 | `src/events.rs`, `src/errors.rs`, `src/types.rs` | Events, error codes, stored types |
 | `src/test.rs`, `test_snapshots/` | Unit tests and tracked auth snapshots |
-| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py` |
+| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `interface_snapshot.py`, `sdk_canary.py`, `events_schema.py`, `errors_json.py` |
+| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py`, `stellar_toml.py` |
+| `verifiers/` | Reference linked-domain verifiers (TypeScript and Python) with fixtures |
+| `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `restore-owner.sh`, `ttl_keeper.py`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py` |
+| `src/test.rs`, `test_snapshots/` | Unit tests, generated auth tests and tracked auth snapshots |
+| `docs/functions.meta.yaml` | Per-function `kind` and `signers` declarations; drives the README tables and the generated auth matrix |
 | `templates/` | Template metadata JSON and its CID manifest |
 | `deployments/` | Deployment records per network |
 
@@ -501,13 +694,20 @@ const client = new Client({ ...networks.testnet, rpcUrl: "https://soroban-testne
 
 Locally: `make build-optimized bindings && cd bindings/ts && npm install && npm run build`.
 
+Reference clients in [`clients/ts-e2e`](clients/ts-e2e) cover the off-chain halves of the
+portfolio features: building the section Merkle tree (domain-separated `0x00`/`0x01` hashing,
+salted leaves) for `verify_section`, and deriving the X25519 key, wrapping and unwrapping the
+symmetric key for `grant_access` / `get_grant`. Shared test vectors live alongside them.
+
 ## Automation
 
 | Workflow | Schedule | What it does | Secrets |
 |---|---|---|---|
 | `template-pinning.yml` | weekly | `scripts/pin-templates.sh --verify-only`: fetches each template CID from two gateways and compares sha256; manual runs can pin first | `PIN_TOKEN` (pinning only), optional `PIN_PROVIDER` variable |
 | `testnet-reset.yml` | every 6h | `scripts/testnet-reset-check.sh`; if the contract is gone, redeploys, opens a PR updating `deployments/testnet.json` and an issue | `TESTNET_DEPLOYER_SECRET`, `BOT_TOKEN` |
+| `sdk-canary.yml` | weekly | Builds and tests with the newest `soroban-sdk` and Stellar CLI (release candidates included) next to the pinned ones and compares interface and wasm size; keeps one `sdk-canary` issue open while the upgrade breaks something or changes the interface. Report only, pins are never changed | none |
 | `smoke-scheduled.yml` | daily | Runs `scripts/smoke-testnet.sh`; on failure opens or comments on one `smoke-failure` issue, closes it on the next green run | none |
+| `ttl-keeper.yml` | daily | Runs `scripts/ttl_keeper.py` to extend active owners' entries from the treasury-funded pool, capped by a per-run budget; alerts when the cap is hit | `TTL_KEEPER_SECRET` |
 
 Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 
@@ -515,11 +715,17 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 
 - [docs/EVENTS.md](docs/EVENTS.md): event schema (the backend depends on it)
 - [docs/errors-reconciliation.md](docs/errors-reconciliation.md): canonical error codes, the five-source comparison and the client migration note
-- [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy
+- [docs/STORAGE.md](docs/STORAGE.md): storage keys, bounds and TTL policy, including the prepaid
+  horizon (`ttl_ledgers`, `extend_owner_ttl_to`) and why TTL is not ownership
+- [docs/ECONOMICS.md](docs/ECONOMICS.md): recommended launch parameters, the simulation behind them and its assumptions
 - [docs/VALIDATION.md](docs/VALIDATION.md): input rules with accepted and rejected examples
-- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks
+- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks, and the threat model for private portfolios and encrypted key grants
+- [docs/ECONOMICS.md](docs/ECONOMICS.md): fee pricing, the SEP-40 oracle section (staleness, deviation, decimals) and referral rebates
+- [docs/LINKED_DOMAINS.md](docs/LINKED_DOMAINS.md): `link.domain` format, stellar.toml / DNS TXT proof records and reference verifiers
+- [docs/SECURITY.md](docs/SECURITY.md): auth matrix, invariants, blocklist policy, known risks, incident runbook (circuit breakers)
 - [docs/adr/0001-time-bases.md](docs/adr/0001-time-bases.md): which delays are wall-clock and which are ledger-count
 - [docs/adr/0001-recovery-cancel-escalation.md](docs/adr/0001-recovery-cancel-escalation.md): recovery cancel escalation design
+- [docs/adr/0002-signed-portfolio-updates.md](docs/adr/0002-signed-portfolio-updates.md): native auth-entry relaying vs. off-chain signed portfolio updates
 - [docs/integrations/sponsorship.md](docs/integrations/sponsorship.md): sponsored claim deadlines and wallet requirements
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): deploying and redeploying
 - [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md): pre-release gates
@@ -530,7 +736,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 
 1. Pick an issue labelled `good first issue`, `medium` or `hard` and comment that you're taking it.
 2. Branch from `main` and run `make check` before you push. CI runs the same gates.
-3. If you change a public function, event or error, update `docs/functions.meta.yaml`, run
+3. If you change a public function, event or error, update `docs/functions.meta.yaml` (including
+   its `kind` and `signers` fields, which drive the generated authorization matrix), run
    `make readme` to regenerate the tables in this README, and update
    [docs/EVENTS.md](docs/EVENTS.md) in the same PR. Never renumber errors or reorder event fields.
    New errors are appended above the current maximum and recorded in `errors.lock.json`

@@ -37,6 +37,13 @@ pub struct State {
     pub records: BTreeMap<String, String>,
     /// Payments observed, keyed by payer with the last paid amount.
     pub payments: BTreeMap<String, String>,
+    /// Template metadata, keyed by template id with the metadata payload.
+    pub template_meta: BTreeMap<u32, String>,
+    /// Pending admin approvals, keyed by the candidate admin with the
+    /// approving admin as value.
+    pub admin_approvals: BTreeMap<String, String>,
+    /// Records written by an import batch, keyed by owner with the payload.
+    pub imported: BTreeMap<String, String>,
 }
 
 impl State {
@@ -174,9 +181,47 @@ impl State {
                 let amount = field(1)?.to_string();
                 self.payments.insert(payer, amount);
             }
+            "tmpl_meta" => {
+                // [template_id, metadata]
+                let id = parse_u32(field(0)?)?;
+                let metadata = field(1)?.to_string();
+                self.template_meta.insert(id, metadata);
+            }
+            "adm_ap" => {
+                // [approver, candidate]
+                let approver = field(0)?.to_string();
+                let candidate = field(1)?.to_string();
+                self.admin_approvals.insert(candidate, approver);
+            }
+            "imported" => {
+                // [owner, payload]
+                let owner = field(0)?.to_string();
+                let payload = field(1)?.to_string();
+                self.imported.insert(owner, payload);
+            }
             other => return Err(format!("unknown event topic {}", other)),
         }
         Ok(())
+    }
+
+    /// Every account that owns state in this snapshot, sorted and deduplicated.
+    ///
+    /// Used by the state export tool to enumerate owners before reading their
+    /// ledger entries. Covers folder owners, portfolio owners, template
+    /// creators, record writers and import targets.
+    pub fn owners(&self) -> Vec<String> {
+        let mut owners: Vec<String> = Vec::new();
+        owners.extend(self.owner_folder.keys().cloned());
+        owners.extend(self.portfolios.keys().cloned());
+        owners.extend(self.user_template.keys().cloned());
+        owners.extend(self.records.keys().cloned());
+        owners.extend(self.imported.keys().cloned());
+        owners.extend(self.guardians.keys().cloned());
+        owners.extend(self.recoveries.keys().cloned());
+        owners.extend(self.templates.values().map(|(_, creator)| creator.clone()));
+        owners.sort();
+        owners.dedup();
+        owners
     }
 
     /// Applies events in ledger order.
@@ -297,6 +342,19 @@ pub fn diff(rebuilt: &State, live: &State) -> Vec<Diff> {
     );
     diff_map(&mut diffs, "record", &rebuilt.records, &live.records);
     diff_map(&mut diffs, "payment", &rebuilt.payments, &live.payments);
+    diff_map(
+        &mut diffs,
+        "template_meta",
+        &rebuilt.template_meta,
+        &live.template_meta,
+    );
+    diff_map(
+        &mut diffs,
+        "admin_approval",
+        &rebuilt.admin_approvals,
+        &live.admin_approvals,
+    );
+    diff_map(&mut diffs, "imported", &rebuilt.imported, &live.imported);
     diffs
 }
 
@@ -350,6 +408,9 @@ mod tests {
             ev(11, "tmpl_rev", &["7", "GADMIN"]),
             ev(12, "rec_set", &["GOWNER", "payload"]),
             ev(13, "pay", &["GOWNER", "100"]),
+            ev(14, "tmpl_meta", &["7", "{\"name\":\"tmpl\"}"]),
+            ev(15, "adm_ap", &["GADMIN", "GADMIN2"]),
+            ev(16, "imported", &["GOWNER", "imported-payload"]),
         ];
         let state = State::replay(&events).expect("all documented topics decode");
         assert_eq!(state.admins, vec!["GADMIN".to_string()]);
@@ -362,6 +423,41 @@ mod tests {
         assert_eq!(state.revoked_templates.get(&7).map(String::as_str), Some("GADMIN"));
         assert_eq!(state.records.get("GOWNER").map(String::as_str), Some("payload"));
         assert_eq!(state.payments.get("GOWNER").map(String::as_str), Some("100"));
+        assert_eq!(
+            state.template_meta.get(&7).map(String::as_str),
+            Some("{\"name\":\"tmpl\"}")
+        );
+        assert_eq!(
+            state.admin_approvals.get("GADMIN2").map(String::as_str),
+            Some("GADMIN")
+        );
+        assert_eq!(
+            state.imported.get("GOWNER").map(String::as_str),
+            Some("imported-payload")
+        );
+    }
+
+    #[test]
+    fn owners_enumerates_every_state_holder() {
+        let events = vec![
+            ev(1, "folder_cl", &["GOWNER", "folder-1"]),
+            ev(2, "tmpl_reg", &["7", "ipfs://tmpl", "GCREATOR"]),
+            ev(3, "port_mint", &["GPORT", "7", "cid-1"]),
+            ev(4, "rec_set", &["GREC", "payload"]),
+            ev(5, "imported", &["GIMPORT", "payload"]),
+        ];
+        let state = State::replay(&events).unwrap();
+        let owners = state.owners();
+        assert_eq!(
+            owners,
+            vec![
+                "GCREATOR".to_string(),
+                "GIMPORT".to_string(),
+                "GOWNER".to_string(),
+                "GPORT".to_string(),
+                "GREC".to_string(),
+            ]
+        );
     }
 
     #[test]
