@@ -1,7 +1,10 @@
-use soroban_sdk::{Address, BytesN, Env, String, Vec};
+use soroban_sdk::{Address, Bytes, BytesN, Env, String, Vec};
 
 use crate::access_control::{require_admin, require_owner};
-use crate::constants::{MAX_CID_HISTORY, MAX_UPDATE_INTERVAL_LEDGERS};
+use crate::constants::{
+    MAX_SIGNED_UPDATE_BATCH, GRANT_TTL_SECS, MAX_CID_HISTORY, MAX_GRANTS_PER_OWNER, MAX_MERKLE_PROOF_LEN,
+    MAX_UPDATE_INTERVAL_LEDGERS, MAX_WRAPPED_KEY_LEN,
+};
 use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
@@ -11,8 +14,33 @@ use crate::template_registry::{
     require_schema_supported, require_template_allowed, sync_user_template_usage,
 };
 use crate::time::Ledgers;
-use crate::types::{AdminSubject, CidEntry, PortfolioNFT, PortfolioStatus};
+use crate::types::{CidEntry, PortfolioNFT, PortfolioStatus, PortfolioVisibility, SignedUpdate};
 use crate::validation;
+
+/// Domain separator for Merkle leaves: `sha256(0x00 || leaf)`.
+const MERKLE_LEAF_PREFIX: u8 = 0x00;
+/// Domain separator for Merkle internal nodes: `sha256(0x01 || left || right)`.
+const MERKLE_NODE_PREFIX: u8 = 0x01;
+
+/// Hashes a leaf with the `0x00` domain prefix. The prefix makes a leaf hash
+/// distinguishable from an internal node hash, preventing second-preimage
+/// attacks where a crafted leaf is presented as an internal node (or vice
+/// versa).
+fn hash_leaf(env: &Env, leaf: &Bytes) -> BytesN<32> {
+    let mut buf = Bytes::new(env);
+    buf.push_back(MERKLE_LEAF_PREFIX);
+    buf.append(leaf);
+    env.crypto().sha256(&buf).into()
+}
+
+/// Hashes two child nodes with the `0x01` domain prefix.
+fn hash_node(env: &Env, left: &BytesN<32>, right: &BytesN<32>) -> BytesN<32> {
+    let mut buf = Bytes::new(env);
+    buf.push_back(MERKLE_NODE_PREFIX);
+    buf.append(&Bytes::from_array(env, &left.to_array()));
+    buf.append(&Bytes::from_array(env, &right.to_array()));
+    env.crypto().sha256(&buf).into()
+}
 
 /// Validated, side-effect-free description of a portfolio mint.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,14 +58,12 @@ pub fn plan_mint_portfolio(
     template_id: u32,
     ipfs_cid: &String,
 ) -> Result<MintPortfolioPlan, ContractError> {
-    require_owner(env, owner)?;
     if storage::is_blocked(env, owner) {
         return Err(ContractError::AddressBlocked);
     }
 
-    // Must have claimed a Folder name before minting
+    // Must have claimed a Folder name before minting.
     identity_map::get_identity(env, owner)?;
-
     check_mint(env, owner, template_id, ipfs_cid)
 }
 
@@ -105,6 +131,7 @@ fn check_mint(
             template_id,
             ipfs_cid: ipfs_cid.clone(),
             minted_at: env.ledger().timestamp(),
+            visibility: PortfolioVisibility::Public,
         },
         royalty,
     })
@@ -118,12 +145,12 @@ pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
     royalties::charge_quote(env, owner, &plan.royalty);
 
     storage::save_portfolio(env, &plan.nft);
-    storage::assign_token_id(env, owner);
+    storage::assign_token_id_for_owner(env, owner);
     storage::append_portfolio_history(env, owner, &plan.nft.ipfs_cid, MAX_CID_HISTORY);
 
     // Keep the user's template selection and usage counters consistent with
-    // the minted portfolio. Shared with `template_registry` so there is a
-    // single code path for usage accounting.
+    // the minted portfolio. Usage is sharded per owner so parallel mints do
+    // not contend on a shared `TemplateUsage` entry.
     sync_user_template_usage(env, owner, template_id);
     // Mint isn't rate-limited, but it starts the owner's update interval.
     storage::set_last_update(env, owner, env.ledger().timestamp());
@@ -136,6 +163,7 @@ pub fn mint_portfolio(
     template_id: u32,
     ipfs_cid: &String,
 ) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
     let plan = plan_mint_portfolio(env, owner, template_id, ipfs_cid)?;
     apply_mint_portfolio(env, &plan);
     Ok(())
@@ -154,7 +182,6 @@ pub fn plan_update_portfolio(
     owner: &Address,
     ipfs_cid: &String,
 ) -> Result<UpdatePortfolioPlan, ContractError> {
-    require_owner(env, owner)?;
     if storage::is_blocked(env, owner) {
         return Err(ContractError::AddressBlocked);
     }
@@ -181,7 +208,7 @@ pub fn plan_update_portfolio(
 pub fn apply_update_portfolio(env: &Env, plan: &UpdatePortfolioPlan) {
     storage::save_portfolio(env, &plan.nft);
     storage::append_portfolio_history(env, &plan.nft.owner, &plan.nft.ipfs_cid, MAX_CID_HISTORY);
-    storage::set_last_update(env, &plan.nft.owner, env.ledger().timestamp());
+    storage::set_last_update(env, &plan.nft.owner, storage::get_min_update_interval(env));
     events::portfolio_updated(env, &plan.nft.owner, &plan.nft.ipfs_cid, &plan.previous_cid);
 }
 
@@ -190,8 +217,243 @@ pub fn update_portfolio(
     owner: &Address,
     ipfs_cid: &String,
 ) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
     let plan = plan_update_portfolio(env, owner, ipfs_cid)?;
     apply_update_portfolio(env, &plan);
+    Ok(())
+}
+
+/// Atomically updates the portfolio CID and commits a Merkle root over the
+/// canonical portfolio sections. The root is stored under `PortfolioRoot(owner)`
+/// and is used by `verify_section` for selective disclosure.
+///
+/// Validation, rate limiting and events are identical to `update_portfolio`;
+/// the root is written in the same invocation so a verifier can never observe
+/// a CID and a root from different revisions.
+pub fn update_portfolio_v2(
+    env: &Env,
+    owner: &Address,
+    ipfs_cid: &String,
+    root: &BytesN<32>,
+) -> Result<(), ContractError> {
+    let plan = plan_update_portfolio(env, owner, ipfs_cid)?;
+    apply_update_portfolio(env, &plan);
+    storage::set_portfolio_root(env, owner, root);
+    Ok(())
+}
+
+/// Committed Merkle root of the owner's portfolio sections, if any.
+pub fn get_portfolio_root(env: &Env, owner: &Address) -> Option<BytesN<32>> {
+    storage::get_portfolio_root(env, owner)
+}
+
+/// Verifies that `leaf` is included in the owner's committed Merkle root at
+/// position `index`, using `proof` (sibling hashes from the leaf upwards).
+///
+/// Hashing is domain separated: leaves are `sha256(0x00 || leaf)` and internal
+/// nodes are `sha256(0x01 || left || right)`. This prevents second-preimage
+/// attacks where a leaf is presented as an internal node or vice versa.
+///
+/// Returns `false` (never panics) when the owner has no committed root, when
+/// the proof is longer than `MAX_MERKLE_PROOF_LEN`, or when the recomputed
+/// root does not match. `index` selects the left/right ordering at each level.
+pub fn verify_section(
+    env: &Env,
+    owner: &Address,
+    leaf: &Bytes,
+    proof: &Vec<BytesN<32>>,
+    index: u32,
+) -> bool {
+    if proof.len() > MAX_MERKLE_PROOF_LEN {
+        return false;
+    }
+    let Some(root) = storage::get_portfolio_root(env, owner) else {
+        return false;
+    };
+
+    let mut computed = hash_leaf(env, leaf);
+    let mut idx = index;
+    for sibling in proof.iter() {
+        computed = if idx % 2 == 0 {
+            hash_node(env, &computed, &sibling)
+        } else {
+            hash_node(env, &sibling, &computed)
+        };
+        idx /= 2;
+    }
+    computed == root
+}
+
+/// Grants `viewer` access to the owner's private portfolio by storing a
+/// wrapped symmetric key. The contract never sees the plaintext key.
+///
+/// Bounds: `wrapped_key` must be non-empty and at most `MAX_WRAPPED_KEY_LEN`
+/// bytes; each owner may hold at most `MAX_GRANTS_PER_OWNER` live grants. The
+/// grant expires after `GRANT_TTL_SECS`. The emitted event deliberately omits
+/// the wrapped key so it is not leaked to indexers.
+pub fn grant_access(
+    env: &Env,
+    owner: &Address,
+    viewer: &Address,
+    wrapped_key: &Bytes,
+) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    if storage::is_blocked(env, owner) {
+        return Err(ContractError::AddressBlocked);
+    }
+    storage::get_portfolio(env, owner)?;
+
+    let len = wrapped_key.len();
+    if len == 0 || len > MAX_WRAPPED_KEY_LEN {
+        return Err(ContractError::InvalidWrappedKey);
+    }
+
+    // Count live grants; expired entries are pruned lazily by the storage layer.
+    let now = env.ledger().timestamp();
+    let existing = storage::get_grant(env, owner, viewer);
+    let is_new = existing.is_none() || existing.is_some_and(|g| g.expires_at <= now);
+    if is_new && storage::count_grants(env, owner, now) >= MAX_GRANTS_PER_OWNER {
+        return Err(ContractError::GrantLimitReached);
+    }
+
+    storage::set_grant(env, owner, viewer, wrapped_key, now.saturating_add(GRANT_TTL_SECS));
+    events::access_granted(env, owner, viewer);
+    Ok(())
+}
+
+/// Revokes `viewer`'s grant. Revocation does not un-share content already
+/// downloaded; key rotation is the real revocation mechanism.
+pub fn revoke_access(env: &Env, owner: &Address, viewer: &Address) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    storage::remove_grant(env, owner, viewer);
+    events::access_revoked(env, owner, viewer);
+    Ok(())
+}
+
+/// Returns the wrapped key for `viewer`, if a live grant exists.
+pub fn get_grant(
+    env: &Env,
+    owner: &Address,
+    viewer: &Address,
+) -> Result<Bytes, ContractError> {
+    let now = env.ledger().timestamp();
+    match storage::get_grant(env, owner, viewer) {
+        Some(grant) if grant.expires_at > now => Ok(grant.wrapped_key),
+        _ => Err(ContractError::GrantNotFound),
+    }
+}
+
+/// Sets the visibility of the owner's portfolio. Private portfolios require a
+/// grant for `verify_portfolio` to return `true`.
+pub fn set_portfolio_visibility(
+    env: &Env,
+    owner: &Address,
+    visibility: PortfolioVisibility,
+) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    let mut nft = storage::get_portfolio(env, owner)?;
+    nft.visibility = visibility;
+    storage::save_portfolio(env, &nft);
+    Ok(())
+}
+
+
+/// Domain-separated message signed by the owner for an off-chain update.
+///
+/// Layout: `"portfolio_update" || contract_id (32) || network_id (32) ||
+/// owner_pubkey (32) || cid_len (4, big endian) || cid bytes || nonce (8, big
+/// endian) || deadline (4, big endian)`. Binding the contract ID and the
+/// network passphrase hash prevents cross-contract and cross-network replay.
+fn signed_update_payload(
+    env: &Env,
+    owner_pubkey: &BytesN<32>,
+    ipfs_cid: &String,
+    nonce: u64,
+    deadline: u32,
+) -> Bytes {
+    let mut payload = Bytes::new(env);
+    payload.append_slice(b"portfolio_update");
+    payload.extend_from_array(&env.current_contract_address().to_xdr(env));
+    payload.extend_from_array(&env.ledger().network_id().to_array());
+    payload.extend_from_array(&owner_pubkey.to_array());
+    let cid_bytes = ipfs_cid.to_bytes();
+    payload.extend_from_array(&(cid_bytes.len() as u32).to_be_bytes());
+    payload.append(&cid_bytes);
+    payload.extend_from_array(&nonce.to_be_bytes());
+    payload.extend_from_array(&deadline.to_be_bytes());
+    payload
+}
+
+/// Validates a signed update without writing: verifies the signature, the
+/// deadline and the per-owner nonce, then reuses the regular update plan.
+fn plan_update_portfolio_signed(
+    env: &Env,
+    owner_pubkey: &BytesN<32>,
+    ipfs_cid: &String,
+    nonce: u64,
+    deadline: u32,
+    sig: &BytesN<64>,
+) -> Result<(Address, UpdatePortfolioPlan), ContractError> {
+    if env.ledger().sequence() > deadline {
+        return Err(ContractError::SignatureExpired);
+    }
+
+    let payload = signed_update_payload(env, owner_pubkey, ipfs_cid, nonce, deadline);
+    env.crypto()
+        .ed25519_verify(sig, &payload, owner_pubkey);
+
+    let owner = Address::from_pubkey(owner_pubkey);
+    let expected = storage::get_signed_update_nonce(env, &owner).saturating_add(1);
+    if nonce != expected {
+        return Err(ContractError::InvalidNonce);
+    }
+
+    let plan = plan_update_portfolio(env, &owner, ipfs_cid)?;
+    Ok((owner, plan))
+}
+
+/// Applies a signed portfolio update submitted by any relayer.
+///
+/// The owner's `Address` is derived from `owner_pubkey`, so the relayer never
+/// needs the owner's account. Replay protection is a per-owner monotonic
+/// nonce; `deadline` is a ledger sequence number.
+pub fn update_portfolio_signed(
+    env: &Env,
+    owner_pubkey: &BytesN<32>,
+    ipfs_cid: &String,
+    nonce: u64,
+    deadline: u32,
+    sig: &BytesN<64>,
+) -> Result<(), ContractError> {
+    let (owner, plan) =
+        plan_update_portfolio_signed(env, owner_pubkey, ipfs_cid, nonce, deadline, sig)?;
+    storage::set_signed_update_nonce(env, &owner, nonce);
+    apply_update_portfolio(env, &plan);
+    Ok(())
+}
+
+/// Applies up to `MAX_SIGNED_UPDATE_BATCH` signed updates in one invocation.
+///
+/// Each entry is validated and applied in order, so a later entry for the same
+/// owner must use the next nonce. The whole call fails on the first invalid
+/// entry.
+pub fn batch_update_signed(
+    env: &Env,
+    updates: &Vec<SignedUpdate>,
+) -> Result<(), ContractError> {
+    if updates.len() > MAX_SIGNED_UPDATE_BATCH {
+        return Err(ContractError::BatchTooLarge);
+    }
+    for update in updates.iter() {
+        update_portfolio_signed(
+            env,
+            &update.owner_pubkey,
+            &update.ipfs_cid,
+            update.nonce,
+            update.deadline,
+            &update.sig,
+        )?;
+    }
     Ok(())
 }
 
@@ -218,7 +480,7 @@ pub fn backfill_token_id(
     if let Some(token_id) = storage::get_owner_token(env, owner) {
         return Ok(token_id);
     }
-    let token_id = storage::assign_token_id(env, owner);
+    let token_id = storage::assign_token_id_for_owner(env, owner);
     events::token_id_backfilled(env, admin, owner, token_id);
     Ok(token_id)
 }
@@ -252,24 +514,28 @@ mod tests {
     #[test]
     fn mint_assigns_token_id_and_records_history() {
         let env = Env::default();
-        let (contract, owner) = setup(&env);
-        let cid = cid(&env);
+        let (_admin, owner) = setup(&env);
+        let cid = String::from_str(
+            &env,
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        );
         let plan = MintPortfolioPlan {
             nft: PortfolioNFT {
                 owner: owner.clone(),
                 template_id: 1,
                 ipfs_cid: cid.clone(),
                 minted_at: env.ledger().timestamp(),
+                visibility: PortfolioVisibility::Public,
             },
             royalty: royalties::RoyaltyQuote::zero(),
         };
-        env.as_contract(&contract, || {
-            apply_mint_portfolio(&env, &plan);
-            assert_eq!(token_of(&env, &owner).unwrap(), 1);
-            let history = get_portfolio_history(&env, &owner);
-            assert_eq!(history.len(), 1);
-            assert_eq!(history.get(0).unwrap().cid, cid);
-        });
+        apply_mint_portfolio(&env, &plan);
+
+        let token_id = token_of(&env, &owner).unwrap();
+        assert_eq!(owner_of(&env, token_id).unwrap(), owner);
+        let history = get_portfolio_history(&env, &owner);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history.get(0).unwrap().cid, cid);
     }
 
     #[test]
@@ -290,14 +556,18 @@ mod tests {
     #[test]
     fn update_within_interval_returns_too_soon() {
         let env = Env::default();
-        let (contract, owner) = setup(&env);
-        let cid = cid(&env);
+        let (_admin, owner) = setup(&env);
+        let cid = String::from_str(
+            &env,
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        );
         let plan = MintPortfolioPlan {
             nft: PortfolioNFT {
                 owner: owner.clone(),
                 template_id: 1,
                 ipfs_cid: cid.clone(),
                 minted_at: env.ledger().timestamp(),
+                visibility: PortfolioVisibility::Public,
             },
             royalty: royalties::RoyaltyQuote::zero(),
         };
@@ -310,10 +580,8 @@ mod tests {
             &env,
             "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
         );
-        env.as_contract(&contract, || {
-            let err = plan_update_portfolio(&env, &owner, &new_cid).unwrap_err();
-            assert_eq!(err, ContractError::UpdateTooSoon);
-        });
+        let err = plan_update_portfolio(&env, &owner, &new_cid).unwrap_err();
+        assert_eq!(err, ContractError::UpdateTooSoon);
 
         env.ledger().with_mut(|l| {
             l.timestamp += (MAX_UPDATE_INTERVAL_LEDGERS as u64) + 1;
@@ -336,16 +604,16 @@ mod tests {
             storage::set_folder_owner(&env, &folder, &owner);
         });
         let bad_cid = String::from_str(&env, "not-a-cid");
-        let err = env
-            .as_contract(&contract, || plan_mint_portfolio(&env, &owner, 1, &bad_cid))
-            .unwrap_err();
-        assert_eq!(err, ContractError::InvalidCID);
-        let good_cid = cid(&env);
-        let err = env
-            .as_contract(&contract, || {
-                plan_mint_portfolio(&env, &owner, 999, &good_cid)
-            })
-            .unwrap_err();
+        let err = plan_mint_portfolio(&env, &owner, 1, &bad_cid).unwrap_err();
+        assert_eq!(err, ContractError::InvalidIpfsCid);
+        assert_eq!(token.transfers(), 0);
+
+        // Missing template fails before any royalty charge.
+        let good_cid = String::from_str(
+            &env,
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        );
+        let err = plan_mint_portfolio(&env, &owner, 999, &good_cid).unwrap_err();
         assert_eq!(err, ContractError::TemplateNotFound);
     }
 }
@@ -432,7 +700,14 @@ pub fn verify_folder(env: &Env, folder_name: &String) -> Result<bool, ContractEr
 /// do not treat hidden content as valid.
 pub fn verify_portfolio(env: &Env, owner: &Address) -> Result<bool, ContractError> {
     match storage::get_portfolio(env, owner) {
-        Ok(_) => Ok(storage::get_portfolio_status(env, owner) != PortfolioStatus::Hidden),
+        Ok(nft) => {
+            if nft.visibility == PortfolioVisibility::Private {
+                // Private portfolios are not publicly verifiable; a viewer must
+                // present a live grant via `get_grant` / `verify_section`.
+                return Ok(false);
+            }
+            Ok(storage::get_portfolio_status(env, owner) != PortfolioStatus::Hidden)
+        }
         Err(ContractError::PortfolioNotFound) => Ok(false),
         Err(err) => Err(err),
     }

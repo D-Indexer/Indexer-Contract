@@ -1,6 +1,9 @@
 [workspace]
 # Single workspace table. The spike crates (#249) are kept as members so they
 # stay buildable in CI; they inherit the same soroban-sdk pin as the contract.
+# Per the ADR for #355 the three-contract split is the plan of record, so the
+# spike crates remain workspace members and are kept in line with the current
+# SDK pin and merged features (leases, recovery, royalties).
 members = [
     ".",
     "crates/folder-validation",
@@ -12,6 +15,7 @@ members = [
     "examples/folder-pay",
     "fuzz",
     "tools/ledger-keys",
+    "tools/folder-cli",
 ]
 resolver = "2"
 
@@ -20,6 +24,10 @@ resolver = "2"
 # with `soroban-sdk = { workspace = true }` so the contract, the validation
 # crates and the spike crates all build against the same host interface.
 soroban-sdk = { version = "=29.0.1", features = ["alloc"] }
+# Event-schema validation for the test suite (#375). The validator in
+# `src/test.rs` is embedded (no runtime dependency); `jsonschema` is only
+# available to tests that want full draft-2020-12 semantics.
+jsonschema = { version = "0.17", default-features = false }
 
 [package]
 name = "indexer-contract"
@@ -31,19 +39,40 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# Exposes the storage `DataKey` type to off-chain tooling (tools/ledger-keys).
-lib = []
+# Shrinks ledger/wall-clock delays so the TypeScript e2e suite can exercise
+# time-dependent flows on a local network. Never enable this in a release
+# build: a compile-time guard below turns it into a build error when debug
+# assertions are off, and release.yml rejects it explicitly.
+testing-short-delays = []
 
 [dependencies]
+folder-validation = { path = "crates/folder-validation" }
 soroban-sdk = { workspace = true }
 
 [dev-dependencies]
 replay = { path = "tools/replay" }
 soroban-sdk = { workspace = true, features = ["testutils"] }
+serde_json = "1"
+
+[features]
+lib = []
+
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
+# Size-optimised release profile (#384). Wasm size drives the per-invocation
+# instantiation cost every user pays, so every knob here is chosen for binary
+# size rather than runtime throughput:
+#   opt-level = "z"      - optimise for size (not "s"/speed).
+#   lto = true           - full cross-crate LTO so unused generics and
+#                          monomorphised storage helpers are dropped.
+#   codegen-units = 1    - single CGU gives LTO the whole crate to prune.
+#   panic = "abort"      - no unwinding tables / landing pads in the wasm.
+#   strip = "symbols"    - drop the symbol table from the shipped artifact.
+#   debug = 0            - no DWARF sections.
+#   overflow-checks      - kept on for correctness; the cost is small.
+#   debug-assertions     - off, removes assertion strings and branches.
 [profile.release]
 opt-level = "z"
 overflow-checks = true
@@ -53,3 +82,18 @@ debug-assertions = false
 panic = "abort"
 codegen-units = 1
 lto = true
+
+# Size gate baseline (#215, re-baselined in #384). The wasm size budget is
+# enforced by the size-gate check in CI; update `wasm_size_budget_bytes` here
+# whenever a change intentionally moves the baseline, and attach the
+# `twiggy top` / `twiggy dominators` report to the PR.
+[package.metadata.size-gate]
+# Maximum allowed size of the optimized contract wasm, in bytes.
+wasm_size_budget_bytes = 65536
+# Artifact the gate measures.
+wasm_artifact = "target/wasm32-unknown-unknown/release/indexer_contract.wasm"
+# Profiling commands used to produce the PR report.
+profile_commands = [
+    "twiggy top -n 30 target/wasm32-unknown-unknown/release/indexer_contract.wasm",
+    "twiggy dominators -d 3 target/wasm32-unknown-unknown/release/indexer_contract.wasm",
+]

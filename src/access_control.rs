@@ -9,6 +9,153 @@ use crate::time::{
 };
 use crate::types::{AdminChange, AdminOp};
 
+/// Per-feature circuit breaker flags (issue #360).
+///
+/// Each bit identifies a feature that operators can pause independently so a
+/// bug in one area (e.g. royalty transfers) does not require a global stop.
+/// Breakers are stored as a bitmask in instance storage.
+///
+/// Pausing is immediate for any admin; unpausing is queued through the admin
+/// timelock (see `set_paused`).
+///
+/// Exit paths are **never** pausable and must not consult the breaker:
+/// reads, `cancel_recovery`, `claim_royalties`, and `extend_*_ttl`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum Feature {
+    /// Portfolio minting (`mint_portfolio`).
+    Mints = 1 << 0,
+    /// Template switching / template updates.
+    Updates = 1 << 1,
+    /// Economics: royalty transfers, fee configuration, payouts.
+    Economics = 1 << 2,
+    /// Claims (non-exit claim flows; `claim_royalties` is never pausable).
+    Claims = 1 << 3,
+}
+
+impl Feature {
+    /// Returns the bitflag for this feature.
+    pub const fn bit(self) -> u32 {
+        self as u32
+    }
+
+    /// Returns the bitflag for this feature (alias for `bit`).
+    pub const fn mask(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Bitmask of every pausable feature.
+pub const ALL_FEATURES: u32 =
+    Feature::Mints.bit() | Feature::Updates.bit() | Feature::Economics.bit() | Feature::Claims.bit();
+
+/// Returns `true` when `feature` is currently paused.
+pub fn is_feature_paused(env: &Env, feature: Feature) -> bool {
+    (storage::get_paused_features(env) & feature.bit()) != 0
+}
+
+/// Returns `true` when any of the supplied feature bits are paused.
+pub fn is_any_feature_paused(env: &Env, features: u32) -> bool {
+    (storage::get_paused_features(env) & features) != 0
+}
+
+/// Enforcement helper for pausable entry points.
+///
+/// Returns `ContractError::FeaturePaused(feature)` when the feature's breaker
+/// is open. Never call this from a never-pausable exit path (reads,
+/// `cancel_recovery`, `claim_royalties`, `extend_*_ttl`).
+pub fn require_feature_enabled(env: &Env, feature: Feature) -> Result<(), ContractError> {
+    if is_feature_paused(env, feature) {
+        return Err(ContractError::FeaturePaused(feature as u32));
+    }
+    Ok(())
+}
+
+/// Sets or clears the breaker bits in `features`.
+///
+/// Asymmetric safety design:
+/// - **Pausing** (`paused == true`) is immediate and may be performed by any
+///   admin, so operators can react to an incident without waiting.
+/// - **Unpausing** (`paused == false`) is queued through the admin timelock
+///   (`AdminOp::UnpauseFeatures`) and only takes effect once the timelock has
+///   elapsed and the change is executed.
+///
+/// Returns the queued op ID when an unpause was queued, or `None` when the
+/// pause took effect immediately.
+pub fn set_paused(
+    env: &Env,
+    caller: &Address,
+    features: u32,
+    paused: bool,
+) -> Result<Option<u32>, ContractError> {
+    require_admin(env, caller)?;
+    if features == 0 || (features & !ALL_FEATURES) != 0 {
+        return Err(ContractError::InvalidFeatureMask);
+    }
+    if paused {
+        let current = storage::get_paused_features(env);
+        let updated = current | features;
+        storage::set_paused_features(env, updated);
+        events::features_paused(env, caller, features, updated);
+        Ok(None)
+    } else {
+        let op_id = queue_admin_change(env, caller, AdminOp::UnpauseFeatures(features), caller)?;
+        Ok(Some(op_id))
+    }
+}
+
+/// Applies a queued unpause. Must only be called from `execute_admin_change`.
+pub fn apply_unpause_features(
+    env: &Env,
+    caller: &Address,
+    features: u32,
+) -> Result<(), ContractError> {
+    let current = storage::get_paused_features(env);
+    let updated = current & !features;
+    storage::set_paused_features(env, updated);
+    events::features_unpaused(env, caller, features, updated);
+    Ok(())
+}
+
+
+/// Returns the configured admin quorum (M of N). Defaults to 1 so that
+/// deployments created before the quorum feature keep working unchanged.
+pub fn admin_quorum(env: &Env) -> u32 {
+    storage::get_admin_quorum(env).max(1)
+}
+
+/// Counts the approvals on a pending change that still belong to current
+/// admins. Approvals from admins who have since been removed are discounted.
+fn effective_approvals(env: &Env, change: &AdminChange) -> u32 {
+    let mut count = 0u32;
+    for i in 0..change.approvals.len() {
+        if let Some(approver) = change.approvals.get(i) {
+            if storage::is_admin(env, &approver) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Returns `true` when `approver` has already approved `change`.
+fn has_approved(change: &AdminChange, approver: &Address) -> bool {
+    for i in 0..change.approvals.len() {
+        if change.approvals.get(i) == Some(approver.clone()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates that a quorum value is reachable with the current admin set.
+fn validate_quorum(env: &Env, quorum: u32) -> Result<(), ContractError> {
+    if quorum == 0 || quorum > storage::admin_count(env) {
+        return Err(ContractError::AdminQuorumTooLow);
+    }
+    Ok(())
+}
+
 /// Single enforcement point for blocklist semantics (see `docs/SECURITY.md`).
 ///
 /// Returns `ContractError::AddressBlocked` if any of the supplied addresses is
@@ -115,8 +262,11 @@ pub fn queue_admin_change(
     };
     let now_ledger = Ledgers::now(env);
     let now_ts = Seconds::now(env);
-    let eta_ledger = now_ledger.saturating_add(delay_ledgers).raw();
-    let eta_timestamp = now_ts.saturating_add(delay_seconds).raw();
+    let eta_ledger = now_ledger.add(delay).raw();
+    let eta_timestamp = now_ts.add(delay.to_seconds()).raw();
+    // The proposer's queueing counts as the first approval.
+    let mut approvals: Vec<Address> = Vec::new(env);
+    approvals.push_back(caller.clone());
     pending.push_back((
         op_id,
         AdminChange {
@@ -124,6 +274,7 @@ pub fn queue_admin_change(
             target: target.clone(),
             eta_ledger,
             eta_timestamp,
+            approvals,
         },
     ));
     storage::save_pending_admin_changes(env, &pending);
@@ -131,11 +282,44 @@ pub fn queue_admin_change(
         AdminOp::Upgrade(wasm_hash) => {
             events::admin_change_queued_upgrade(env, caller, op_id, &wasm_hash, eta_ledger);
         }
+        AdminOp::UnpauseFeatures(features) => {
+            events::admin_change_queued_unpause(env, caller, op_id, features, eta_ledger);
+        }
         _ => {
             events::admin_change_queued(env, caller, op_id, target, eta_ledger);
         }
     }
     Ok(op_id)
+}
+
+/// Records an admin's approval for a queued admin change.
+///
+/// The proposer's queueing already counts as the first approval, so a proposer
+/// calling this again is rejected as a duplicate. Approvals from admins who
+/// have since been removed are discounted when the quorum is evaluated.
+pub fn approve_admin_change(env: &Env, admin: &Address, op_id: u32) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    let pending = storage::get_pending_admin_changes(env);
+    let mut updated: Vec<(u32, AdminChange)> = Vec::new(env);
+    let mut found: Option<AdminChange> = None;
+    for i in 0..pending.len() {
+        let entry = pending.get(i).unwrap();
+        if entry.0 == op_id {
+            found = Some(entry.1);
+        } else {
+            updated.push_back(entry);
+        }
+    }
+    let mut change = found.ok_or(ContractError::AdminChangeNotFound)?;
+    if has_approved(&change, admin) {
+        return Err(ContractError::AdminAlreadyApproved);
+    }
+    change.approvals.push_back(admin.clone());
+    let approvals = effective_approvals(env, &change);
+    updated.push_back((op_id, change));
+    storage::save_pending_admin_changes(env, &updated);
+    events::admin_change_approved(env, admin, op_id, approvals);
+    Ok(())
 }
 
 /// Executes a queued admin change once its ETA has passed. The entry is
@@ -157,11 +341,17 @@ pub fn execute_admin_change(env: &Env, caller: &Address, op_id: u32) -> Result<(
     if !admin_change_ready(env, &change) {
         return Err(ContractError::AdminChangeNotReady);
     }
+    if effective_approvals(env, &change) < admin_quorum(env) {
+        return Err(ContractError::AdminQuorumTooLow);
+    }
     storage::save_pending_admin_changes(env, &remaining);
     match change.op {
         AdminOp::Add => apply_add_admin(env, caller, &change.target)?,
         AdminOp::Remove => apply_remove_admin(env, caller, &change.target)?,
         AdminOp::Upgrade(wasm_hash) => apply_upgrade(env, caller, &wasm_hash)?,
+        AdminOp::UnpauseFeatures(features) => apply_unpause_features(env, caller, features)?,
+
+        AdminOp::SetQuorum(quorum) => apply_set_quorum(env, caller, quorum)?,
     }
     events::admin_change_executed(env, caller, op_id, &change.target);
     Ok(())
@@ -220,8 +410,45 @@ fn apply_remove_admin(env: &Env, caller: &Address, target: &Address) -> Result<(
     if storage::admin_count(env) == 1 {
         return Err(ContractError::CannotRemoveLastAdmin);
     }
+    // Removing an admin must not make the quorum unreachable.
+    let remaining_admins = storage::admin_count(env) - 1;
+    if admin_quorum(env) > remaining_admins {
+        return Err(ContractError::AdminQuorumTooLow);
+    }
+    // Removing an admin must not leave any pending operation unexecutable:
+    // approvals from the removed admin are discounted, so every pending
+    // change must still be able to reach the quorum with the remaining set.
+    let pending = storage::get_pending_admin_changes(env);
+    let quorum = admin_quorum(env);
+    for i in 0..pending.len() {
+        let (_, change) = pending.get(i).unwrap();
+        let mut effective = 0u32;
+        for j in 0..change.approvals.len() {
+            if let Some(approver) = change.approvals.get(j) {
+                if approver != *target && storage::is_admin(env, &approver) {
+                    effective += 1;
+                }
+            }
+        }
+        if effective > remaining_admins {
+            // Defensive: cannot happen while quorum <= remaining_admins.
+            return Err(ContractError::AdminQuorumTooLow);
+        }
+        if effective < quorum && remaining_admins < quorum {
+            return Err(ContractError::AdminQuorumTooLow);
+        }
+    }
     storage::remove_admin_entry(env, target);
     events::admin_removed(env, caller, target);
+    Ok(())
+}
+
+/// Applies a queued quorum change. The new quorum must be reachable with the
+/// current admin set.
+fn apply_set_quorum(env: &Env, caller: &Address, quorum: u32) -> Result<(), ContractError> {
+    validate_quorum(env, quorum)?;
+    storage::set_admin_quorum(env, quorum);
+    events::admin_quorum_changed(env, caller, quorum);
     Ok(())
 }
 
@@ -252,6 +479,10 @@ pub fn resign_admin(env: &Env, admin: &Address) -> Result<(), ContractError> {
     match found_index {
         Some(i) => {
             if admins.len() <= crate::constants::MIN_ADMINS_AFTER_RESIGN {
+                return Err(ContractError::AdminQuorumTooLow);
+            }
+            let remaining_admins = admins.len() - 1;
+            if admin_quorum(env) > remaining_admins {
                 return Err(ContractError::AdminQuorumTooLow);
             }
             admins.remove(i);

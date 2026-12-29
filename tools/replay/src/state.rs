@@ -35,14 +35,15 @@ pub struct State {
     pub revoked_folders: BTreeMap<String, String>,
     /// Text records, keyed by `folder_name/key`.
     pub records: BTreeMap<String, String>,
-    /// Payout address per folder name.
-    pub payment_addresses: BTreeMap<String, String>,
-    /// Lease expiry per folder name.
-    pub expiries: BTreeMap<String, u64>,
-    /// Non-zero template usage counts, keyed by template id.
-    pub template_usage: BTreeMap<u32, u32>,
-    /// Non-visible portfolio moderation status per owner.
-    pub portfolio_status: BTreeMap<String, String>,
+    /// Payments observed, keyed by payer with the last paid amount.
+    pub payments: BTreeMap<String, String>,
+    /// Template metadata, keyed by template id with the metadata payload.
+    pub template_meta: BTreeMap<u32, String>,
+    /// Pending admin approvals, keyed by the candidate admin with the
+    /// approving admin as value.
+    pub admin_approvals: BTreeMap<String, String>,
+    /// Records written by an import batch, keyed by owner with the payload.
+    pub imported: BTreeMap<String, String>,
 }
 
 impl State {
@@ -274,89 +275,47 @@ impl State {
                 };
                 self.set_portfolio_status(owner, status);
             }
-            "port_stat" => {
-                // [admin, owner, status, reason_code]
-                let owner = field(1)?.to_string();
-                let status = normalize_status(field(2)?)?;
-                self.set_portfolio_status(owner, status);
+            "tmpl_meta" => {
+                // [template_id, metadata]
+                let id = parse_u32(field(0)?)?;
+                let metadata = field(1)?.to_string();
+                self.template_meta.insert(id, metadata);
             }
-            "folder_rv" => {
-                // [admin, folder_name, owner, reason_code, recovery_cancelled,
-                //  template_usage_decremented, token_burned]
-                let admin = field(0)?.to_string();
-                let folder = field(1)?.to_string();
-                let owner = field(2)?.to_string();
-                let reason = field(3)?;
-                let template_decremented = parse_bool(field(5)?)?;
-                self.folder_owner.remove(&folder);
-                self.owner_folder.remove(&owner);
-                self.portfolios.remove(&owner);
-                if let Some(template) = self.user_template.remove(&owner) {
-                    if template_decremented {
-                        self.decrement_usage(template);
-                    }
-                }
-                self.guardians.remove(&owner);
-                self.recoveries.remove(&owner);
-                self.portfolio_status.remove(&owner);
-                self.committed.retain(|o| o != &owner);
-                let prefix = format!("{folder}/");
-                self.records.retain(|k, _| !k.starts_with(&prefix));
-                self.payment_addresses.remove(&folder);
-                self.expiries.remove(&folder);
-                self.revoked_folders
-                    .insert(folder, format!("{}|{}", admin, reason));
+            "adm_ap" => {
+                // [approver, candidate]
+                let approver = field(0)?.to_string();
+                let candidate = field(1)?.to_string();
+                self.admin_approvals.insert(candidate, approver);
             }
-            // Topics that are accepted for stream completeness but do not
-            // change any state the replayer models.
-            "fee_set" | "withdraw" | "tmpl_hash" | "upgraded" | "adm_q" | "adm_ex" | "adm_cx"
-            | "claim_spon" | "blk_add" | "blk_rm" | "tmpl_sub" | "tmpl_appr" | "tmpl_rej"
-            | "roy_claim" | "wd_dest" | "wd_queue" | "wd_exec" | "wd_cancel" | "rec_guard"
-            | "rec_ovr" | "migrated" | "tok_back" | "tmpl_price" | "tmpl_prm" | "treasury" => {}
+            "imported" => {
+                // [owner, payload]
+                let owner = field(0)?.to_string();
+                let payload = field(1)?.to_string();
+                self.imported.insert(owner, payload);
+            }
             other => return Err(format!("unknown event topic {}", other)),
         }
         Ok(())
     }
 
-    fn assign_template(&mut self, owner: String, id: u32) {
-        let previous = self.user_template.get(&owner).copied();
-        if previous != Some(id) {
-            if let Some(old_id) = previous {
-                self.decrement_usage(old_id);
-            }
-            self.increment_usage(id);
-            self.user_template.insert(owner.clone(), id);
-        }
-        if let Some(portfolio) = self.portfolios.get_mut(&owner) {
-            portfolio.0 = id;
-        }
-    }
-
-    fn increment_usage(&mut self, id: u32) {
-        let count = self.template_usage.get(&id).copied().unwrap_or(0);
-        self.template_usage.insert(id, count.saturating_add(1));
-    }
-
-    fn decrement_usage(&mut self, id: u32) {
-        let count = self
-            .template_usage
-            .get(&id)
-            .copied()
-            .unwrap_or(0)
-            .saturating_sub(1);
-        if count == 0 {
-            self.template_usage.remove(&id);
-        } else {
-            self.template_usage.insert(id, count);
-        }
-    }
-
-    fn set_portfolio_status(&mut self, owner: String, status: String) {
-        if status == "Visible" {
-            self.portfolio_status.remove(&owner);
-        } else {
-            self.portfolio_status.insert(owner, status);
-        }
+    /// Every account that owns state in this snapshot, sorted and deduplicated.
+    ///
+    /// Used by the state export tool to enumerate owners before reading their
+    /// ledger entries. Covers folder owners, portfolio owners, template
+    /// creators, record writers and import targets.
+    pub fn owners(&self) -> Vec<String> {
+        let mut owners: Vec<String> = Vec::new();
+        owners.extend(self.owner_folder.keys().cloned());
+        owners.extend(self.portfolios.keys().cloned());
+        owners.extend(self.user_template.keys().cloned());
+        owners.extend(self.records.keys().cloned());
+        owners.extend(self.imported.keys().cloned());
+        owners.extend(self.guardians.keys().cloned());
+        owners.extend(self.recoveries.keys().cloned());
+        owners.extend(self.templates.values().map(|(_, creator)| creator.clone()));
+        owners.sort();
+        owners.dedup();
+        owners
     }
 
     /// Applies events in ledger order.
@@ -544,25 +503,20 @@ pub fn diff(rebuilt: &State, live: &State) -> Vec<Diff> {
         &live.revoked_folders,
     );
     diff_map(&mut diffs, "record", &rebuilt.records, &live.records);
+    diff_map(&mut diffs, "payment", &rebuilt.payments, &live.payments);
     diff_map(
         &mut diffs,
-        "payment_address",
-        &rebuilt.payment_addresses,
-        &live.payment_addresses,
-    );
-    diff_map(&mut diffs, "expiry", &rebuilt.expiries, &live.expiries);
-    diff_map(
-        &mut diffs,
-        "template_usage",
-        &rebuilt.template_usage,
-        &live.template_usage,
+        "template_meta",
+        &rebuilt.template_meta,
+        &live.template_meta,
     );
     diff_map(
         &mut diffs,
-        "portfolio_status",
-        &rebuilt.portfolio_status,
-        &live.portfolio_status,
+        "admin_approval",
+        &rebuilt.admin_approvals,
+        &live.admin_approvals,
     );
+    diff_map(&mut diffs, "imported", &rebuilt.imported, &live.imported);
     diffs
 }
 
@@ -603,30 +557,22 @@ mod tests {
     #[test]
     fn folds_documented_event_topics() {
         let events = vec![
-            ev(1, "init", &["GADMIN", "0"]),
-            ev(2, "adm_add", &["GADMIN", "GADMIN2", "1"]),
-            ev(3, "adm_rm", &["GADMIN", "GADMIN2", "2"]),
-            ev(4, "folder_cl", &["GOWNER", "alice.folder", "0", "none"]),
-            ev(5, "tmpl_reg", &["7", "ipfs://tmpl", "GOWNER", "0"]),
-            ev(6, "tmpl_set", &["GOWNER", "7", "0"]),
-            ev(7, "port_mint", &["GOWNER", "7", "cid-1", "0", "0"]),
-            ev(8, "port_mint", &["GOWNER", "7", "cid-1"]),
-            ev(9, "port_upd", &["GOWNER", "cid-2", "cid-1"]),
-            ev(10, "rec_init", &["GGUARDIAN", "GOWNER", "GNEW"]),
-            ev(11, "rec_cxl", &["GOWNER", "GNEW"]),
-            ev(
-                12,
-                "rec_set",
-                &["GOWNER", "alice.folder", "kyc", "verified"],
-            ),
-            ev(13, "pay_set", &["GOWNER", "alice.folder", "GPAY"]),
-            ev(14, "lease_set", &["GADMIN", "3600", "0"]),
-            ev(15, "tiers_set", &["GADMIN", "3=100,10=50"]),
-            ev(16, "upd_int", &["GADMIN", "0"]),
-            ev(17, "guard_set", &["GOWNER", "G1,G2", "2"]),
-            ev(18, "folder_rn", &["GOWNER", "alice.folder", "999", "0"]),
-            ev(19, "port_upd", &["GOWNER", "cid-2"]),
-            ev(20, "tmpl_set", &["GOWNER", "7"]),
+            ev(1, "init", &["GADMIN"]),
+            ev(2, "adm_add", &["GADMIN", "GADMIN2"]),
+            ev(3, "adm_rm", &["GADMIN", "GADMIN2"]),
+            ev(4, "folder_cl", &["GOWNER", "folder-1"]),
+            ev(5, "tmpl_reg", &["7", "ipfs://tmpl", "GOWNER"]),
+            ev(6, "tmpl_set", &["GOWNER", "7"]),
+            ev(7, "port_mint", &["GOWNER", "7", "cid-1"]),
+            ev(8, "port_upd", &["GOWNER", "cid-2"]),
+            ev(9, "rec_init", &["GOWNER", "GNEW"]),
+            ev(10, "rec_done", &["GOWNER"]),
+            ev(11, "tmpl_rev", &["7", "GADMIN"]),
+            ev(12, "rec_set", &["GOWNER", "payload"]),
+            ev(13, "pay", &["GOWNER", "100"]),
+            ev(14, "tmpl_meta", &["7", "{\"name\":\"tmpl\"}"]),
+            ev(15, "adm_ap", &["GADMIN", "GADMIN2"]),
+            ev(16, "imported", &["GOWNER", "imported-payload"]),
         ];
         let state = State::replay(&events).expect("all documented topics decode");
         assert_eq!(state.admins, vec!["GADMIN".to_string()]);
@@ -757,16 +703,43 @@ mod tests {
         assert!(state.user_template.is_empty());
         assert!(state.guardians.is_empty());
         assert!(state.recoveries.is_empty());
-        assert!(state.records.is_empty());
-        assert!(state.payment_addresses.is_empty());
-        assert!(state.expiries.is_empty());
-        assert!(state.template_usage.is_empty());
+        assert_eq!(state.revoked_templates.get(&7).map(String::as_str), Some("GADMIN"));
+        assert_eq!(state.records.get("GOWNER").map(String::as_str), Some("payload"));
+        assert_eq!(state.payments.get("GOWNER").map(String::as_str), Some("100"));
         assert_eq!(
-            state
-                .revoked_folders
-                .get("alice.folder")
-                .map(String::as_str),
-            Some("GADMIN|7")
+            state.template_meta.get(&7).map(String::as_str),
+            Some("{\"name\":\"tmpl\"}")
+        );
+        assert_eq!(
+            state.admin_approvals.get("GADMIN2").map(String::as_str),
+            Some("GADMIN")
+        );
+        assert_eq!(
+            state.imported.get("GOWNER").map(String::as_str),
+            Some("imported-payload")
+        );
+    }
+
+    #[test]
+    fn owners_enumerates_every_state_holder() {
+        let events = vec![
+            ev(1, "folder_cl", &["GOWNER", "folder-1"]),
+            ev(2, "tmpl_reg", &["7", "ipfs://tmpl", "GCREATOR"]),
+            ev(3, "port_mint", &["GPORT", "7", "cid-1"]),
+            ev(4, "rec_set", &["GREC", "payload"]),
+            ev(5, "imported", &["GIMPORT", "payload"]),
+        ];
+        let state = State::replay(&events).unwrap();
+        let owners = state.owners();
+        assert_eq!(
+            owners,
+            vec![
+                "GCREATOR".to_string(),
+                "GIMPORT".to_string(),
+                "GOWNER".to_string(),
+                "GPORT".to_string(),
+                "GREC".to_string(),
+            ]
         );
     }
 

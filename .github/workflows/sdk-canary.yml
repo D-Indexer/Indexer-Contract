@@ -1,0 +1,147 @@
+name: SDK canary
+
+# Weekly early warning for toolchain upgrades: builds and tests `main` with the
+# pinned soroban-sdk / Stellar CLI and with the newest ones (release candidates
+# included), then compares the results. Report only: it edits the pin in a
+# throwaway checkout, and its only output is the job summary and one tracking
+# issue labelled `sdk-canary`. See scripts/sdk_canary.py.
+#
+# The latest SDK and CLI are unreviewed code, so they run in `canary`, which has
+# a read-only token, no secrets and no shared cache. Only `report`, which runs
+# none of that code, can write issues.
+
+on:
+  schedule:
+    - cron: "0 7 * * 1" # weekly, Monday 07:00 UTC
+  workflow_dispatch:
+    inputs:
+      sdk_version:
+        description: soroban-sdk version to test (default is the latest, including release candidates)
+        required: false
+      cli_version:
+        description: Stellar CLI version to test (default is the latest, including release candidates)
+        required: false
+
+concurrency:
+  group: sdk-canary
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: never
+  # The pinned CLI. Keep in lockstep with contract-ci.yml.
+  STELLAR_CLI_VERSION: 28.1.0
+  STELLAR_CLI_SHA256: c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462
+
+jobs:
+  resolve:
+    name: resolve latest versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sdk: ${{ steps.latest.outputs.sdk }}
+      cli: ${{ steps.latest.outputs.cli }}
+      cli_sha256: ${{ steps.latest.outputs.cli_sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Find the latest SDK and CLI
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_INPUT: ${{ inputs.sdk_version }}
+          CLI_INPUT: ${{ inputs.cli_version }}
+        run: |
+          python3 scripts/sdk_canary.py resolve --sdk "$SDK_INPUT" --cli "$CLI_INPUT" > versions.txt
+          cat versions.txt
+          cat versions.txt >> "$GITHUB_OUTPUT"
+
+  canary:
+    name: build and test (${{ matrix.side }})
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [pinned, latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+
+      # There is no reviewed sha256 for a release this new. The digest comes
+      # from the GitHub API, so it catches a corrupt download, not a bad release.
+      - name: Select the latest Stellar CLI
+        if: matrix.side == 'latest'
+        env:
+          CLI: ${{ needs.resolve.outputs.cli }}
+          CLI_SHA256: ${{ needs.resolve.outputs.cli_sha256 }}
+        run: |
+          echo "STELLAR_CLI_VERSION=$CLI" >> "$GITHUB_ENV"
+          echo "STELLAR_CLI_SHA256=$CLI_SHA256" >> "$GITHUB_ENV"
+
+      - name: Install Stellar CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/cli"
+          ./scripts/install-stellar-cli.sh "$RUNNER_TEMP/cli"
+          echo "$RUNNER_TEMP/cli" >> "$GITHUB_PATH"
+
+      - name: Run the canary steps
+        timeout-minutes: 45 # below the job limit, so partial results still upload
+        env:
+          SDK: ${{ matrix.side == 'latest' && needs.resolve.outputs.sdk || '' }}
+        run: ./scripts/sdk-canary.sh "$RUNNER_TEMP/results" "$SDK"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sdk-canary-${{ matrix.side }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn
+
+  report:
+    name: report
+    needs: [resolve, canary]
+    # Also runs when a canary job died, which is itself a finding.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: sdk-canary-*
+          path: results
+
+      - name: Report and sync the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # A manual run of chosen versions says nothing about the latest ones,
+          # so it must not close the issue.
+          NO_CLOSE: ${{ (inputs.sdk_version || inputs.cli_version) && '--no-close' || '' }}
+        run: |
+          python3 scripts/sdk_canary.py report --base results/sdk-canary-pinned \
+            --head results/sdk-canary-latest --out report.md --sync-issue $NO_CLOSE
+
+      - name: Job summary
+        if: always()
+        run: cat report.md >> "$GITHUB_STEP_SUMMARY"

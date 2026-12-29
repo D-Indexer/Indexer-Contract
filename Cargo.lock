@@ -689,6 +689,9 @@ dependencies = [
 [[package]]
 name = "folder-validation"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "folder-validation-js"
@@ -979,7 +982,8 @@ dependencies = [
 name = "indexer-contract"
 version = "0.1.0"
 dependencies = [
- "replay",
+ "folder-validation",
+ "serde_json",
  "soroban-sdk",
 ]
 
