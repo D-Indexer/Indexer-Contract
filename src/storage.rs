@@ -1,7 +1,8 @@
 use soroban_sdk::{Address, Env, String, Symbol, Vec};
 
 use crate::constants::{
-    CLAIM_COMMIT_TTL, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT,
+    CLAIM_COMMIT_TTL, DEFAULT_PERSISTENT_TTL_LEDGERS, INSTANCE_BUMP_AMOUNT,
+    INSTANCE_LIFETIME_THRESHOLD, MAX_ENTRY_TTL_LEDGERS, PERSISTENT_BUMP_AMOUNT,
     PERSISTENT_LIFETIME_THRESHOLD,
 };
 use crate::errors::ContractError;
@@ -339,21 +340,26 @@ pub fn get_folder_owner(env: &Env, folder_name: &String) -> Option<Address> {
 /// `FolderOwner(String)` entry is removed so a stale copy can never shadow the
 /// hashed one on read.
 pub fn set_folder_owner(env: &Env, folder_name: &String, owner: &Address) {
+    set_folder_owner_with_ttl(env, folder_name, owner, None);
+}
+
+/// Writes both directions of the folder/owner mapping and extends them to
+/// `ttl_ledgers` (or the default horizon when `None`). The horizon must be
+/// validated by the caller with `resolve_ttl_ledgers`.
+pub fn set_folder_owner_with_ttl(
+    env: &Env,
+    folder_name: &String,
+    owner: &Address,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let folder_key = folder_owner_key(env, folder_name);
     let owner_key = DataKey::OwnerFolder(owner.clone());
     env.storage().persistent().set(&folder_key, owner);
     env.storage().persistent().set(&owner_key, folder_name);
     env.storage().persistent().remove(&DataKey::FolderOwner(folder_name.clone()));
-    env.storage().persistent().extend_ttl(
-        &folder_key,
-        PERSISTENT_LIFETIME_THRESHOLD,
-        PERSISTENT_BUMP_AMOUNT,
-    );
-    env.storage().persistent().extend_ttl(
-        &owner_key,
-        PERSISTENT_LIFETIME_THRESHOLD,
-        PERSISTENT_BUMP_AMOUNT,
-    );
+    extend_persistent_to(env, &folder_key, horizon);
+    extend_persistent_to(env, &owner_key, horizon);
 }
 
 /// Alias kept for callers that refer to the mapping by its reverse direction.
@@ -379,12 +385,35 @@ pub fn folder_mappings_consistent(env: &Env, folder_name: &String, owner: &Addre
 
 // ── Template Registry ─────────────────────────────────────────────────────────
 
+/// Validates a caller-supplied TTL horizon (in ledgers) against the network
+/// maximum. `None` selects the default persistent horizon.
+pub fn resolve_ttl_ledgers(ttl_ledgers: Option<u32>) -> Result<u32, ContractError> {
+    match ttl_ledgers {
+        None => Ok(DEFAULT_PERSISTENT_TTL_LEDGERS),
+        Some(ledgers) => {
+            if ledgers == 0 || ledgers > MAX_ENTRY_TTL_LEDGERS {
+                return Err(ContractError::InvalidTtlLedgers);
+            }
+            Ok(ledgers)
+        }
+    }
+}
+
+/// Extends `key` to the default persistent horizon.
 fn extend_persistent(env: &Env, key: &DataKey) {
     env.storage().persistent().extend_ttl(
         key,
         PERSISTENT_LIFETIME_THRESHOLD,
         PERSISTENT_BUMP_AMOUNT,
     );
+}
+
+/// Extends `key` to an explicit horizon in ledgers. The horizon must already
+/// have been validated with `resolve_ttl_ledgers`.
+fn extend_persistent_to(env: &Env, key: &DataKey, ttl_ledgers: u32) {
+    env.storage()
+        .persistent()
+        .extend_ttl(key, PERSISTENT_LIFETIME_THRESHOLD, ttl_ledgers);
 }
 
 /// Templates live in persistent storage so the registry cannot grow the
@@ -434,13 +463,21 @@ pub fn get_user_template(env: &Env, owner: &Address) -> Option<u32> {
 }
 
 pub fn set_user_template(env: &Env, owner: &Address, template_id: u32) {
+    set_user_template_with_ttl(env, owner, template_id, None);
+}
+
+/// Stores the owner's template selection and extends it to `ttl_ledgers`
+/// (or the default horizon when `None`).
+pub fn set_user_template_with_ttl(
+    env: &Env,
+    owner: &Address,
+    template_id: u32,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::UserTemplate(owner.clone());
     env.storage().persistent().set(&key, &template_id);
-    env.storage().persistent().extend_ttl(
-        &key,
-        PERSISTENT_LIFETIME_THRESHOLD,
-        PERSISTENT_BUMP_AMOUNT,
-    );
+    extend_persistent_to(env, &key, horizon);
 }
 
 /// Read-only helper used by the planning phase: returns the owner's current
@@ -454,9 +491,9 @@ pub fn peek_user_template(env: &Env, owner: &Address) -> Option<u32> {
 // ── Public TTL extension ──────────────────────────────────────────────────────
 
 /// Extends the TTL of `key` if it exists. Returns `true` when extended.
-fn extend_if_present(env: &Env, key: &DataKey) -> bool {
+fn extend_if_present(env: &Env, key: &DataKey, ttl_ledgers: u32) -> bool {
     if env.storage().persistent().has(key) {
-        extend_persistent(env, key);
+        extend_persistent_to(env, key, ttl_ledgers);
         true
     } else {
         false
@@ -464,9 +501,14 @@ fn extend_if_present(env: &Env, key: &DataKey) -> bool {
 }
 
 /// Extends the TTL of every persistent key belonging to `owner`, generated
-/// from the owner-key registry. Missing keys are skipped. Returns the number
-/// of keys extended.
-pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
+/// from the owner-key registry, to `ttl_ledgers` (or the default horizon when
+/// `None`). Missing keys are skipped. Returns the number of keys extended.
+pub fn extend_owner_ttl_to(
+    env: &Env,
+    owner: &Address,
+    ttl_ledgers: Option<u32>,
+) -> Result<u32, ContractError> {
+    let horizon = resolve_ttl_ledgers(ttl_ledgers)?;
     let mut count = 0;
 
     let owner_key = DataKey::OwnerFolder(owner.clone());
@@ -475,13 +517,13 @@ pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
         .persistent()
         .get::<DataKey, String>(&owner_key)
     {
-        if extend_if_present(env, &owner_key) {
+        if extend_if_present(env, &owner_key, horizon) {
             count += 1;
         }
-        if extend_if_present(env, &folder_owner_key(env, &folder_name)) {
+        if extend_if_present(env, &folder_owner_key(env, &folder_name), horizon) {
             count += 1;
         }
-        if extend_if_present(env, &DataKey::FolderOwner(folder_name)) {
+        if extend_if_present(env, &DataKey::FolderOwner(folder_name), horizon) {
             count += 1;
         }
     }
@@ -491,25 +533,33 @@ pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
         if key == owner_key {
             continue;
         }
-        if extend_if_present(env, &key) {
+        if extend_if_present(env, &key, horizon) {
             count += 1;
         }
     }
 
-    count
+    Ok(count)
+}
+
+/// Extends the TTL of every persistent key belonging to `owner` to the
+/// default persistent horizon. Missing keys are skipped. Returns the number
+/// of keys extended.
+pub fn extend_owner_ttl(env: &Env, owner: &Address) -> u32 {
+    extend_owner_ttl_to(env, owner, None).unwrap_or(0)
 }
 
 /// Extends the TTL of `Template(template_id)` and `TemplateList` if present.
 /// Missing keys are skipped. Returns the number of keys extended.
 pub fn extend_template_ttl(env: &Env, template_id: u32) -> u32 {
+    let horizon = DEFAULT_PERSISTENT_TTL_LEDGERS;
     let mut count = 0;
-    if extend_if_present(env, &DataKey::Template(template_id)) {
+    if extend_if_present(env, &DataKey::Template(template_id), horizon) {
         count += 1;
     }
-    if extend_if_present(env, &DataKey::TemplateList) {
+    if extend_if_present(env, &DataKey::TemplateList, horizon) {
         count += 1;
     }
-    if extend_if_present(env, &DataKey::TemplateUsage(template_id)) {
+    if extend_if_present(env, &DataKey::TemplateUsage(template_id), horizon) {
         count += 1;
     }
     count
@@ -550,13 +600,20 @@ pub fn get_portfolio(env: &Env, owner: &Address) -> Result<PortfolioNFT, Contrac
 }
 
 pub fn save_portfolio(env: &Env, portfolio: &PortfolioNFT) {
+    save_portfolio_with_ttl(env, portfolio, None);
+}
+
+/// Saves the portfolio and extends it to `ttl_ledgers` (or the default
+/// horizon when `None`).
+pub fn save_portfolio_with_ttl(
+    env: &Env,
+    portfolio: &PortfolioNFT,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::Portfolio(portfolio.owner.clone());
     env.storage().persistent().set(&key, portfolio);
-    env.storage().persistent().extend_ttl(
-        &key,
-        PERSISTENT_LIFETIME_THRESHOLD,
-        PERSISTENT_BUMP_AMOUNT,
-    );
+    extend_persistent_to(env, &key, horizon);
 }
 
 /// Read-only portfolio getter for the planning phase: no TTL extension and no
@@ -583,6 +640,18 @@ pub fn get_portfolio_history(env: &Env, owner: &Address) -> Vec<CidEntry> {
 /// holds `MAX_CID_HISTORY` entries the oldest ones are dropped, so its
 /// length never exceeds the cap.
 pub fn append_portfolio_history(env: &Env, owner: &Address, cid: &String) {
+    append_portfolio_history_with_ttl(env, owner, cid, None);
+}
+
+/// Appends `cid` to the portfolio history and extends the entry to
+/// `ttl_ledgers` (or the default horizon when `None`).
+pub fn append_portfolio_history_with_ttl(
+    env: &Env,
+    owner: &Address,
+    cid: &String,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::PortfolioHistory(owner.clone());
     let mut history: Vec<CidEntry> = env
         .storage()
@@ -597,7 +666,7 @@ pub fn append_portfolio_history(env: &Env, owner: &Address, cid: &String) {
         at: env.ledger().timestamp(),
     });
     env.storage().persistent().set(&key, &history);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 // ── Token IDs ─────────────────────────────────────────────────────────────────
@@ -605,6 +674,13 @@ pub fn append_portfolio_history(env: &Env, owner: &Address, cid: &String) {
 /// Assigns the next sequential token ID to `owner` and writes both mappings.
 /// IDs start at 1 and the counter only grows, so an ID is never reused.
 pub fn assign_token_id(env: &Env, owner: &Address) -> u64 {
+    assign_token_id_with_ttl(env, owner, None)
+}
+
+/// Assigns the next sequential token ID to `owner`, writing both mappings and
+/// extending them to `ttl_ledgers` (or the default horizon when `None`).
+pub fn assign_token_id_with_ttl(env: &Env, owner: &Address, ttl_ledgers: Option<u32>) -> u64 {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let instance = env.storage().instance();
     let token_id: u64 = instance.get(&DataKey::NextTokenId).unwrap_or(1);
     instance.set(&DataKey::NextTokenId, &(token_id + 1));
@@ -613,8 +689,8 @@ pub fn assign_token_id(env: &Env, owner: &Address) -> u64 {
     let owner_key = DataKey::OwnerToken(owner.clone());
     env.storage().persistent().set(&token_key, owner);
     env.storage().persistent().set(&owner_key, &token_id);
-    extend_persistent(env, &token_key);
-    extend_persistent(env, &owner_key);
+    extend_persistent_to(env, &token_key, horizon);
+    extend_persistent_to(env, &owner_key, horizon);
     token_id
 }
 
@@ -702,12 +778,24 @@ pub fn get_portfolio_status(env: &Env, owner: &Address) -> PortfolioStatus {
 /// Stores `status` for `owner`. `Visible` is the default and is stored by
 /// removing the key, so the common case costs no persistent entry.
 pub fn set_portfolio_status(env: &Env, owner: &Address, status: PortfolioStatus) {
+    set_portfolio_status_with_ttl(env, owner, status, None);
+}
+
+/// Stores `status` for `owner` and extends the flag to `ttl_ledgers` (or the
+/// default horizon when `None`). `Visible` removes the key.
+pub fn set_portfolio_status_with_ttl(
+    env: &Env,
+    owner: &Address,
+    status: PortfolioStatus,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::PortfolioFlag(owner.clone());
     if status == PortfolioStatus::Visible {
         env.storage().persistent().remove(&key);
     } else {
         env.storage().persistent().set(&key, &status);
-        extend_persistent(env, &key);
+        extend_persistent_to(env, &key, horizon);
     }
 }
 
@@ -799,9 +887,21 @@ pub fn save_template_submission(
     submission_id: u32,
     submission: &TemplateSubmission,
 ) {
+    save_template_submission_with_ttl(env, submission_id, submission, None);
+}
+
+/// Stores a template submission and extends it to `ttl_ledgers` (or the
+/// default horizon when `None`).
+pub fn save_template_submission_with_ttl(
+    env: &Env,
+    submission_id: u32,
+    submission: &TemplateSubmission,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::TemplateSubmission(submission_id);
     env.storage().persistent().set(&key, submission);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 pub fn remove_template_submission(env: &Env, submission_id: u32) {
@@ -817,9 +917,21 @@ pub fn get_template_designer(env: &Env, template_id: u32) -> Option<Address> {
 }
 
 pub fn set_template_designer(env: &Env, template_id: u32, designer: &Address) {
+    set_template_designer_with_ttl(env, template_id, designer, None);
+}
+
+/// Stores the template designer and extends it to `ttl_ledgers` (or the
+/// default horizon when `None`).
+pub fn set_template_designer_with_ttl(
+    env: &Env,
+    template_id: u32,
+    designer: &Address,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::TemplateDesigner(template_id);
     env.storage().persistent().set(&key, designer);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 // ── Template usage ─────────────────────────────────────────────────────────
@@ -839,12 +951,24 @@ pub fn bump_template_usage(env: &Env, template_id: u32) -> u32 {
 }
 
 pub fn set_template_usage(env: &Env, template_id: u32, usage: u32) {
+    set_template_usage_with_ttl(env, template_id, usage, None);
+}
+
+/// Stores the template usage counter and extends it to `ttl_ledgers` (or the
+/// default horizon when `None`). A zero counter removes the entry.
+pub fn set_template_usage_with_ttl(
+    env: &Env,
+    template_id: u32,
+    usage: u32,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::TemplateUsage(template_id);
     if usage == 0 {
         env.storage().persistent().remove(&key);
     } else {
         env.storage().persistent().set(&key, &usage);
-        extend_persistent(env, &key);
+        extend_persistent_to(env, &key, horizon);
     }
 }
 
@@ -915,9 +1039,21 @@ pub fn get_folder_expiry(env: &Env, folder_name: &String) -> Option<u64> {
 }
 
 pub fn set_folder_expiry(env: &Env, folder_name: &String, expiry: u64) {
+    set_folder_expiry_with_ttl(env, folder_name, expiry, None);
+}
+
+/// Stores the legacy expiry entry and extends it to `ttl_ledgers` (or the
+/// default horizon when `None`).
+pub fn set_folder_expiry_with_ttl(
+    env: &Env,
+    folder_name: &String,
+    expiry: u64,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::FolderExpiry(folder_name.clone());
     env.storage().persistent().set(&key, &expiry);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 // ── Per-name lease records ─────────────────────────────────────────────────
@@ -949,9 +1085,21 @@ pub fn get_folder_lease(env: &Env, folder_name: &String) -> Option<FolderLease> 
 /// claim or renewal time so that later `set_lease_config` changes are never
 /// retroactive.
 pub fn set_folder_lease(env: &Env, folder_name: &String, lease: &FolderLease) {
+    set_folder_lease_with_ttl(env, folder_name, lease, None);
+}
+
+/// Stores the lease record for `folder_name` and extends it to `ttl_ledgers`
+/// (or the default horizon when `None`).
+pub fn set_folder_lease_with_ttl(
+    env: &Env,
+    folder_name: &String,
+    lease: &FolderLease,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::FolderLease(folder_name.clone());
     env.storage().persistent().set(&key, lease);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 /// Removes both directions of the folder/owner mapping (hashed forward key and
@@ -1124,9 +1272,21 @@ pub fn get_revocation(env: &Env, address: &Address) -> Option<Revocation> {
 }
 
 pub fn set_revocation(env: &Env, address: &Address, revocation: &Revocation) {
+    set_revocation_with_ttl(env, address, revocation, None);
+}
+
+/// Stores the revocation record and extends it to `ttl_ledgers` (or the
+/// default horizon when `None`).
+pub fn set_revocation_with_ttl(
+    env: &Env,
+    address: &Address,
+    revocation: &Revocation,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::Revocation(address.clone());
     env.storage().persistent().set(&key, revocation);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 pub fn remove_revocation(env: &Env, address: &Address) {
@@ -1152,6 +1312,25 @@ pub fn set_claim_commit(env: &Env, address: &Address, commit: u64) {
         .extend_ttl(&key, CLAIM_COMMIT_TTL, CLAIM_COMMIT_TTL);
 }
 
+/// Extends the temporary claim-commit entry for `address` to `ttl_ledgers`
+/// (bounded by the network maximum). Returns `true` when the entry existed.
+pub fn extend_claim_commit_ttl(
+    env: &Env,
+    address: &Address,
+    ttl_ledgers: Option<u32>,
+) -> Result<bool, ContractError> {
+    let horizon = resolve_ttl_ledgers(ttl_ledgers)?;
+    let key = DataKey::ClaimCommit(address.clone());
+    if env.storage().temporary().has(&key) {
+        env.storage()
+            .temporary()
+            .extend_ttl(&key, CLAIM_COMMIT_TTL, horizon);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 pub fn remove_claim_commit(env: &Env, address: &Address) {
     env.storage()
         .temporary()
@@ -1168,9 +1347,21 @@ pub fn get_guardians(env: &Env, owner: &Address) -> Option<Guardians> {
 }
 
 pub fn set_guardians(env: &Env, owner: &Address, guardians: &Guardians) {
+    set_guardians_with_ttl(env, owner, guardians, None);
+}
+
+/// Stores the guardian set and extends it to `ttl_ledgers` (or the default
+/// horizon when `None`).
+pub fn set_guardians_with_ttl(
+    env: &Env,
+    owner: &Address,
+    guardians: &Guardians,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::Guardians(owner.clone());
     env.storage().persistent().set(&key, guardians);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 pub fn remove_guardians(env: &Env, owner: &Address) {
@@ -1187,9 +1378,21 @@ pub fn get_recovery(env: &Env, owner: &Address) -> Option<Recovery> {
 }
 
 pub fn set_recovery(env: &Env, owner: &Address, recovery: &Recovery) {
+    set_recovery_with_ttl(env, owner, recovery, None);
+}
+
+/// Stores the pending recovery request and extends it to `ttl_ledgers` (or
+/// the default horizon when `None`).
+pub fn set_recovery_with_ttl(
+    env: &Env,
+    owner: &Address,
+    recovery: &Recovery,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::Recovery(owner.clone());
     env.storage().persistent().set(&key, recovery);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 pub fn remove_recovery(env: &Env, owner: &Address) {
@@ -1229,9 +1432,22 @@ pub fn get_record(env: &Env, owner: &Address, id: u32) -> Option<String> {
 }
 
 pub fn set_record(env: &Env, owner: &Address, id: u32, value: &String) {
+    set_record_with_ttl(env, owner, id, value, None);
+}
+
+/// Stores a record and extends it to `ttl_ledgers` (or the default horizon
+/// when `None`).
+pub fn set_record_with_ttl(
+    env: &Env,
+    owner: &Address,
+    id: u32,
+    value: &String,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::Record(owner.clone(), id);
     env.storage().persistent().set(&key, value);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 pub fn remove_record(env: &Env, owner: &Address, id: u32) {
@@ -1253,9 +1469,21 @@ pub fn get_record_keys(env: &Env, owner: &Address) -> Vec<u32> {
 }
 
 pub fn set_record_keys(env: &Env, owner: &Address, keys: &Vec<u32>) {
+    set_record_keys_with_ttl(env, owner, keys, None);
+}
+
+/// Stores the record key index and extends it to `ttl_ledgers` (or the
+/// default horizon when `None`).
+pub fn set_record_keys_with_ttl(
+    env: &Env,
+    owner: &Address,
+    keys: &Vec<u32>,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::RecordKeys(owner.clone());
     env.storage().persistent().set(&key, keys);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 /// Removes every record and the key index belonging to `owner`.
@@ -1589,9 +1817,21 @@ pub fn get_last_update(env: &Env, owner: &Address) -> Option<u64> {
 }
 
 pub fn set_last_update(env: &Env, owner: &Address, at: u64) {
+    set_last_update_with_ttl(env, owner, at, None);
+}
+
+/// Stores the last-update timestamp and extends it to `ttl_ledgers` (or the
+/// default horizon when `None`).
+pub fn set_last_update_with_ttl(
+    env: &Env,
+    owner: &Address,
+    at: u64,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::LastUpdate(owner.clone());
     env.storage().persistent().set(&key, &at);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 // ── Treasury ──────────────────────────────────────────────────────────────────
@@ -1615,9 +1855,21 @@ pub fn get_template_price(env: &Env, template_id: u32) -> Option<TemplatePrice> 
 }
 
 pub fn set_template_price(env: &Env, template_id: u32, price: &TemplatePrice) {
+    set_template_price_with_ttl(env, template_id, price, None);
+}
+
+/// Stores the template price and extends it to `ttl_ledgers` (or the default
+/// horizon when `None`).
+pub fn set_template_price_with_ttl(
+    env: &Env,
+    template_id: u32,
+    price: &TemplatePrice,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::TemplatePrice(template_id);
     env.storage().persistent().set(&key, price);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 /// Template hashes live in persistent storage and are bumped on write.
@@ -1628,9 +1880,21 @@ pub fn get_template_hash(env: &Env, template_id: u32) -> Option<TemplateHash> {
 }
 
 pub fn set_template_hash(env: &Env, template_id: u32, hash: &TemplateHash) {
+    set_template_hash_with_ttl(env, template_id, hash, None);
+}
+
+/// Stores the template hash and extends it to `ttl_ledgers` (or the default
+/// horizon when `None`).
+pub fn set_template_hash_with_ttl(
+    env: &Env,
+    template_id: u32,
+    hash: &TemplateHash,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::TemplateHash(template_id);
     env.storage().persistent().set(&key, hash);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 // ── Storage version ───────────────────────────────────────────────────────────
@@ -1660,9 +1924,21 @@ pub fn get_extra_slot(env: &Env, slot: u32) -> Option<String> {
 }
 
 pub fn set_extra_slot(env: &Env, slot: u32, value: &String) {
+    set_extra_slot_with_ttl(env, slot, value, None);
+}
+
+/// Stores an extra slot and extends it to `ttl_ledgers` (or the default
+/// horizon when `None`).
+pub fn set_extra_slot_with_ttl(
+    env: &Env,
+    slot: u32,
+    value: &String,
+    ttl_ledgers: Option<u32>,
+) {
+    let horizon = ttl_ledgers.unwrap_or(DEFAULT_PERSISTENT_TTL_LEDGERS);
     let key = DataKey::ExtraSlots(slot);
     env.storage().persistent().set(&key, value);
-    extend_persistent(env, &key);
+    extend_persistent_to(env, &key, horizon);
 }
 
 pub fn remove_extra_slot(env: &Env, slot: u32) {

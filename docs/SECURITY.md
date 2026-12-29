@@ -77,6 +77,27 @@ privileged role calls `access_control::require_not_blocked(env, &[...])`, which 
 - **Time bases.** Delays are split between wall-clock seconds and ledger counts; see
   [ADR 0001](adr/0001-time-bases.md) for the classification and the migration plan for
   pending recoveries and admin changes.
+- **Commit-reveal front-running residual risk.** `commit_claim` reserves a name by storing a
+  commitment (`sha256(name || salt || owner)`) in a temporary entry, and `reveal_claim` only
+  succeeds once `MIN_REVEAL_DELAY` ledgers have passed since the commit and before
+  `REVEAL_WINDOW` ledgers have elapsed (`now < ledger + MIN_REVEAL_DELAY` fails,
+  `now > ledger + REVEAL_WINDOW` fails). An observer of an honest reveal therefore cannot win
+  the name by committing and revealing themselves: their own reveal is at least
+  `MIN_REVEAL_DELAY` ledgers away, by which time the honest reveal has already claimed the
+  name. Replaying the honest commitment from another address also fails, because the owner is
+  bound into the commitment. The temporary commit entry's TTL is set to at least
+  `REVEAL_WINDOW + 1` ledgers at commit time, so an honest reveal at exactly
+  `ledger + REVEAL_WINDOW` still finds its commitment.
+  The remaining risk is a **single-step `claim_folder` racing the honest reveal in the same
+  ledger**: `claim_folder` needs no delay, so an attacker who sees the reveal (or the name)
+  can submit a plain claim in the same ledger and win if it is ordered first. Protecting a
+  committed name against plain claims during the reveal window would require storing the name
+  (or a reversible hash of it) alongside the commitment so `claim_folder` can check it. That
+  would reveal the name before the reveal step and defeat the privacy the commit-reveal scheme
+  exists to provide, so the contract deliberately does not do it. Users who need protection
+  against same-ledger races should treat the reveal as public once submitted and rely on
+  fee/priority ordering; the adversarial boundary tests in the identity test suite pin the
+  exact off-by-one behaviour of both windows.
 
 ## Operations
 

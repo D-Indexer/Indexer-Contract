@@ -986,6 +986,26 @@ pub fn token_id_backfilled(env: &Env, owner: &Address, token_id: u64) {
     .publish(env);
 }
 
+/// Emitted when an owner extends the TTL of their persistent entries.
+/// `ledgers` is the requested horizon (bounded by `max_entry_ttl`) and
+/// `expiry_ledger` is the resulting expiry ledger recorded after the call.
+#[contractevent(topics = ["owner_ttl"], data_format = "vec")]
+pub struct OwnerTtlExtended {
+    pub owner: Address,
+    pub ledgers: u32,
+    pub expiry_ledger: u32,
+}
+
+/// Emits `owner_ttl` with fields `(owner, ledgers, expiry_ledger)`.
+pub fn owner_ttl_extended(env: &Env, owner: &Address, ledgers: u32, expiry_ledger: u32) {
+    OwnerTtlExtended {
+        owner: owner.clone(),
+        ledgers,
+        expiry_ledger,
+    }
+    .publish(env);
+}
+
 #[contractevent(topics = ["tmpl_price"], data_format = "vec")]
 pub struct TemplatePriceSet {
     pub admin: Address,
