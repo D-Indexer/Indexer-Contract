@@ -12,6 +12,7 @@ members = [
     "examples/folder-pay",
     "fuzz",
     "tools/ledger-keys",
+    "tools/folder-cli",
 ]
 resolver = "2"
 

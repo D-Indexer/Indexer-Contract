@@ -51,6 +51,14 @@ OPERATIONS = [
     ("list_templates", "read"),
 ]
 
+def estimate_cost(simulation: dict, protocol_fee: int = 0) -> dict:
+    """Return a stable protocol/resource/rent/total breakdown from a simulation."""
+    resource = int(simulation.get("resource_fee", simulation.get("min_resource_fee", 0)))
+    rent = int(simulation.get("rent_fee", 0))
+    total = protocol_fee + resource + rent
+    return {"protocolFee": protocol_fee, "resourceFee": resource, "rentFee": rent,
+            "total": total, "token": simulation.get("token")}
+
 
 def read_constants(path: pathlib.Path = CONSTANTS) -> dict:
     """Parse `pub const NAME: u32 = <expr>;` from src/constants.rs."""
