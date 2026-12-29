@@ -32,11 +32,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_README = REPO_ROOT / "README.md"
 DEFAULT_META = REPO_ROOT / "docs" / "functions.meta.yaml"
 DEFAULT_WASM = REPO_ROOT / "target" / "wasm32v1-none" / "release" / "contract.wasm"
+DEFAULT_STORAGE = REPO_ROOT / "docs" / "STORAGE.md"
+DEFAULT_STORAGE_TABLE = REPO_ROOT / "docs" / "storage.ttl.yaml"
 
 FUNCTIONS_BEGIN = "<!-- BEGIN GENERATED:functions -->"
 FUNCTIONS_END = "<!-- END GENERATED:functions -->"
 ERRORS_BEGIN = "<!-- BEGIN GENERATED:errors -->"
 ERRORS_END = "<!-- END GENERATED:errors -->"
+TTL_BEGIN = "<!-- BEGIN GENERATED:ttl -->"
+TTL_END = "<!-- END GENERATED:ttl -->"
 
 
 class SpecError(RuntimeError):
@@ -403,6 +407,117 @@ def replace_block(text: str, begin: str, end: str, body: str) -> str:
     return pattern.sub(lambda _m: replacement, text, count=1)
 
 
+# ---------------------------------------------------------------------------
+# Storage TTL table (docs/STORAGE.md)
+# ---------------------------------------------------------------------------
+
+
+def _parse_storage_fallback(text: str) -> dict[str, Any]:
+    """Minimal parser for the subset of YAML used by storage.ttl.yaml.
+
+    Supports a top-level `keys:` list whose entries are mappings with scalar
+    values.  Used only when PyYAML is absent.
+    """
+    keys: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    in_keys = False
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        if indent == 0:
+            in_keys = stripped == "keys:"
+            current = None
+            continue
+        if not in_keys:
+            continue
+        if stripped.startswith("- "):
+            current = {}
+            keys.append(current)
+            stripped = stripped[2:].strip()
+            if not stripped:
+                continue
+        if current is not None and ":" in stripped:
+            key, _, value = stripped.partition(":")
+            current[key.strip()] = value.strip().strip("'\"")
+    return {"keys": keys}
+
+
+def load_storage_table(path: Path) -> list[dict[str, Any]]:
+    """Load the exhaustive persistent-key table (docs/storage.ttl.yaml).
+
+    Each entry must carry `key`, `ttl_path` and `justification`.  Entries
+    whose `ttl_path` is `none` must explain why the key is never extended.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise MetaError(f"storage table not found: {path}") from exc
+    if yaml is not None:
+        data = yaml.safe_load(text) or {}
+    else:  # pragma: no cover - depends on env
+        data = _parse_storage_fallback(text)
+    if not isinstance(data, dict):
+        raise MetaError(f"storage table must be a mapping: {path}")
+    keys = data.get("keys")
+    if not isinstance(keys, list) or not keys:
+        raise MetaError(f"storage table must contain a non-empty `keys:` list: {path}")
+
+    problems: list[str] = []
+    seen: set[str] = set()
+    for entry in keys:
+        if not isinstance(entry, dict):
+            problems.append("every storage table entry must be a mapping")
+            continue
+        name = entry.get("key")
+        if not name:
+            problems.append("storage table entry is missing `key`")
+            continue
+        if name in seen:
+            problems.append(f"duplicate storage table entry for `{name}`")
+        seen.add(name)
+        ttl_path = entry.get("ttl_path")
+        if not ttl_path:
+            problems.append(f"storage table entry `{name}` is missing `ttl_path`")
+        elif str(ttl_path).strip().lower() == "none" and not entry.get("justification"):
+            problems.append(
+                f"storage table entry `{name}` is never extended and needs a "
+                "`justification`"
+            )
+    if problems:
+        raise MetaError("\n".join(problems))
+    return keys
+
+
+def render_ttl_table(keys: list[dict[str, Any]]) -> str:
+    lines = [
+        "| Key | TTL path | Justification |",
+        "| --- | --- | --- |",
+    ]
+    for entry in keys:
+        lines.append(
+            "| `{key}` | {ttl} | {why} |".format(
+                key=entry["key"],
+                ttl=_escape_cell(str(entry.get("ttl_path", ""))) or "—",
+                why=_escape_cell(str(entry.get("justification", ""))) or "—",
+            )
+        )
+    return "\n".join(lines)
+
+
+def render_storage(
+    storage_text: str, keys: list[dict[str, Any]]
+) -> str:
+    return replace_block(
+        storage_text,
+        TTL_BEGIN,
+        TTL_END,
+        render_ttl_table(keys),
+    )
+
+
 def render_readme(
     readme_text: str,
     functions: list[dict[str, Any]],
@@ -456,9 +571,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="path to README.md",
     )
     parser.add_argument(
+        "--storage",
+        type=Path,
+        default=DEFAULT_STORAGE,
+        help="path to docs/STORAGE.md",
+    )
+    parser.add_argument(
+        "--storage-table",
+        type=Path,
+        default=DEFAULT_STORAGE_TABLE,
+        help="path to docs/storage.ttl.yaml",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
-        help="fail if README.md differs from the generated output",
+        help="fail if README.md or docs/STORAGE.md differs from the generated output",
     )
     return parser
 
@@ -492,15 +619,43 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    try:
+        storage_keys = load_storage_table(args.storage_table)
+    except MetaError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        storage_current = args.storage.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        print(f"error: STORAGE.md not found: {args.storage}", file=sys.stderr)
+        return 1
+
+    try:
+        storage_rendered = render_storage(storage_current, storage_keys)
+    except SpecError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
     if args.check:
+        stale = False
         if rendered != current:
             print(
                 "README.md is out of date; run `make readme` to regenerate the "
                 "function and error tables.",
                 file=sys.stderr,
             )
+            stale = True
+        if storage_rendered != storage_current:
+            print(
+                "docs/STORAGE.md is out of date; run `make readme` to regenerate "
+                "the TTL table.",
+                file=sys.stderr,
+            )
+            stale = True
+        if stale:
             return 1
-        print("README.md tables are up to date.")
+        print("README.md and docs/STORAGE.md tables are up to date.")
         return 0
 
     if rendered != current:
@@ -508,6 +663,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"updated {args.readme}")
     else:
         print(f"{args.readme} already up to date")
+
+    if storage_rendered != storage_current:
+        args.storage.write_text(storage_rendered, encoding="utf-8")
+        print(f"updated {args.storage}")
+    else:
+        print(f"{args.storage} already up to date")
     return 0
 
 

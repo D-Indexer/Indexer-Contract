@@ -13,6 +13,151 @@ env:
   STELLAR_CLI_SHA256: c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462
 
 jobs:
+  wasm-reproducibility:
+    name: wasm reproducibility (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-x86_64
+            runner: ubuntu-latest
+            checkout_path: checkout-a
+            build: host
+          - name: ubuntu-arm64
+            runner: ubuntu-24.04-arm
+            checkout_path: nested/checkout-b
+            build: host
+          - name: docker
+            runner: ubuntu-latest
+            checkout_path: checkout-c
+            build: docker
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: ${{ matrix.checkout_path }}
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        if: matrix.build == 'host'
+        working-directory: ${{ matrix.checkout_path }}
+        run: rustup toolchain install && rustup show active-toolchain
+
+      - name: Build release wasm (host)
+        if: matrix.build == 'host'
+        working-directory: ${{ matrix.checkout_path }}
+        run: make build-optimized
+
+      - name: Build release wasm (docker)
+        if: matrix.build == 'docker'
+        working-directory: ${{ matrix.checkout_path }}
+        run: |
+          docker build -t indexer-contract-repro .
+          docker run --rm -v "$PWD:/src" -w /src indexer-contract-repro make build-optimized
+
+      - name: Record wasm hash
+        working-directory: ${{ matrix.checkout_path }}
+        run: |
+          sha256sum target/stellar/indexer_contract.wasm | tee wasm.sha256
+          cp target/stellar/indexer_contract.wasm wasm-${{ matrix.name }}.wasm
+
+      - name: Upload wasm and hash
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-${{ matrix.name }}
+          path: |
+            ${{ matrix.checkout_path }}/wasm-${{ matrix.name }}.wasm
+            ${{ matrix.checkout_path }}/wasm.sha256
+          if-no-files-found: error
+
+  wasm-reproducibility-compare:
+    name: compare wasm hashes
+    needs: wasm-reproducibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download all wasm artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wasm-*
+          path: artifacts
+
+      - name: Install diff tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y diffoscope wabt
+
+      - name: Compare hashes
+        id: compare
+        run: |
+          set -euo pipefail
+          mapfile -t hashes < <(find artifacts -name 'wasm.sha256' -exec awk '{print $1}' {} \; | sort -u)
+          echo "Distinct hashes: ${#hashes[@]}"
+          printf '%s\n' "${hashes[@]}"
+          if [ "${#hashes[@]}" -ne 1 ]; then
+            echo "mismatch=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "mismatch=false" >> "$GITHUB_OUTPUT"
+
+      - name: Produce diffs on mismatch
+        if: failure() && steps.compare.outputs.mismatch == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p diffs
+          mapfile -t wasms < <(find artifacts -name 'wasm-*.wasm' | sort)
+          for w in "${wasms[@]}"; do
+            wasm-objdump -x "$w" > "diffs/$(basename "$w").objdump.txt" || true
+          done
+          first="${wasms[0]}"
+          for w in "${wasms[@]:1}"; do
+            diffoscope "$first" "$w" > "diffs/$(basename "$first")-vs-$(basename "$w").diffoscope.txt" || true
+          done
+
+      - name: Upload mismatch artifacts
+        if: failure() && steps.compare.outputs.mismatch == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-reproducibility-mismatch
+          path: |
+            artifacts
+            diffs
+          if-no-files-found: warn
+
+  storage-migration-fuzz:
+    name: storage migration fuzz + TTL/resource budgets
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+
+      - name: Run storage migration property tests
+        run: cargo test --features testutils storage::migration
+
+      - name: Run TTL coverage and resource budget tests
+        run: cargo test --features testutils -- --nocapture ttl_coverage resource_budget
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Run migration fuzz target (short)
+        run: |
+          if [ -d fuzz ]; then
+            cargo fuzz run storage_migration -- -max_total_time=60
+          else
+            echo "fuzz/ directory not present; skipping cargo-fuzz run"
+          fi
+
   errors-json:
     name: attach errors.json
     runs-on: ubuntu-latest

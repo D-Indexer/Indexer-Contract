@@ -81,6 +81,21 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+      - name: Storage migration property tests
+        run: cargo test --workspace --locked --features testutils -- storage::migration_property
+
+      - name: Persistent key TTL coverage test
+        run: cargo test --workspace --locked --features testutils -- storage::ttl_coverage
+
+      - name: Max-fill read resource budget tests
+        run: cargo test --workspace --locked --features testutils -- resource_budget
+
+      - name: Fuzz target smoke run (legacy-to-current migration)
+        run: |
+          cargo install cargo-fuzz --locked --version 0.12.0
+          cargo fuzz build storage_migration
+          cargo fuzz run storage_migration -- -runs=2000 -max_len=4096
+
       - name: Replay crate tests
         run: cargo test -p replay --locked
 
