@@ -47,5 +47,54 @@ class StellarTomlTest(unittest.TestCase):
         self.assertEqual(stellar_toml.main(["generate", "--check"]), 0)
 
 
+LINKS = FIXTURES / "links"
+
+
+class VerifyLinkTest(unittest.TestCase):
+    """Fixture tests for the linked-domain verifier (issue #357)."""
+
+    def _verify(self, fixture):
+        return stellar_toml.verify_link(LINKS / fixture)
+
+    def test_valid_proof_verifies_clean(self):
+        result = self._verify("valid")
+        self.assertTrue(result.ok, result.problems)
+        self.assertEqual(result.problems, [])
+        self.assertEqual(result.domain, "alice.dev")
+        self.assertEqual(result.folder_name, "alice.folder")
+        self.assertEqual(result.owner, "GALICEOWNERADDRESS0000000000000000000000000000000000000000")
+
+    def test_mismatched_owner_is_reported(self):
+        result = self._verify("mismatched_owner")
+        self.assertFalse(result.ok)
+        self.assertTrue(
+            any("owner" in p and "mismatch" in p for p in result.problems),
+            result.problems,
+        )
+
+    def test_stale_proof_is_reported(self):
+        result = self._verify("stale")
+        self.assertFalse(result.ok)
+        self.assertTrue(
+            any("stale" in p or "expired" in p for p in result.problems),
+            result.problems,
+        )
+
+    def test_idna_edge_case_is_normalised(self):
+        result = self._verify("idna")
+        self.assertTrue(result.ok, result.problems)
+        # The on-chain record uses the punycode form; the proof uses the
+        # unicode form. Both must normalise to the same canonical domain.
+        self.assertEqual(result.domain, "xn--bcher-kva.example")
+
+    def test_non_canonical_domain_is_rejected(self):
+        result = self._verify("non_canonical")
+        self.assertFalse(result.ok)
+        self.assertTrue(
+            any("canonical" in p or "domain" in p for p in result.problems),
+            result.problems,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

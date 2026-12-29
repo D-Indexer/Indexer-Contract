@@ -21,6 +21,8 @@ LOCK = ROOT / "errors.lock.json"
 README = ROOT / "README.md"
 TS_OUT = ROOT / "clients" / "ts-e2e" / "src" / "errors.ts"
 USER_PREFIX = "User message:"
+ACTION_PREFIX = "Action:"
+RETRYABLE_PREFIX = "Retryable:"
 
 VARIANT = re.compile(r"^\s*([A-Z][A-Za-z0-9]*)\s*=\s*(\d+)\s*,?\s*$")
 README_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*`?([A-Z][A-Za-z0-9]*)`?\s*\|")
@@ -47,9 +49,12 @@ def parse(text):
             raise ValueError(
                 f"{name}: needs a doc comment description and a '{USER_PREFIX}' line"
             )
-        errors.append(
-            {"code": code, "name": name, "description": description, "user_message": user[0]}
-        )
+        entry = {"code": code, "name": name, "description": description, "user_message": user[0]}
+        actions = [d[len(ACTION_PREFIX):].strip() for d in docs if d.startswith(ACTION_PREFIX)]
+        retries = [d[len(RETRYABLE_PREFIX):].strip() for d in docs if d.startswith(RETRYABLE_PREFIX)]
+        if actions: entry["action"] = actions[0]
+        if retries: entry["retryable"] = retries[0]
+        errors.append(entry)
         docs = []
     if not errors:
         raise ValueError("no ContractError variants found")

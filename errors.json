@@ -163,87 +163,87 @@
   },
   {
     "code": 28,
-    "name": "InvalidRenewal",
-    "description": "Folder renewal is not available.",
-    "user_message": "Folder renewal is not available."
-  },
-  {
-    "code": 29,
-    "name": "LeasesDisabled",
-    "description": "Folder leases are disabled.",
-    "user_message": "Folder leases are not enabled."
+    "name": "InvalidPriceTiers",
+    "description": "The price tier table is malformed.",
+    "user_message": "The price tiers are not valid."
   },
   {
     "code": 30,
-    "name": "InvalidPriceTiers",
-    "description": "Folder name pricing tiers are invalid.",
-    "user_message": "The Folder pricing configuration is not valid."
-  },
-  {
-    "code": 31,
     "name": "InvalidFee",
     "description": "Folder claim fee configuration is invalid.",
     "user_message": "The Folder claim fee is not valid."
   },
   {
-    "code": 32,
+    "code": 31,
     "name": "FolderExpired",
-    "description": "Folder has expired and is past the grace period.",
-    "user_message": "That Folder has expired."
+    "description": "The Folder lease has expired and is in its grace period.",
+    "user_message": "This Folder has expired. Its owner can still renew it."
   },
   {
-    "code": 33,
+    "code": 32,
     "name": "AdminChangeQueueFull",
-    "description": "The admin timelock queue is full.",
-    "user_message": "The admin change queue is full."
+    "description": "The admin change queue is full.",
+    "user_message": "Too many admin changes are pending. Execute or cancel one first."
   },
   {
     "code": 34,
-    "name": "AdminChangeNotFound",
-    "description": "The requested admin change is not pending.",
-    "user_message": "That admin change could not be found."
+    "name": "AddressBlocked",
+    "description": "The address is blocked and cannot perform this action.",
+    "user_message": "This address has been blocked."
   },
   {
     "code": 35,
-    "name": "AdminChangeNotReady",
-    "description": "The admin change timelock has not elapsed.",
-    "user_message": "That admin change is not ready yet."
+    "name": "CannotBlockAdmin",
+    "description": "An admin address cannot be blocked.",
+    "user_message": "Admin addresses cannot be blocked."
   },
   {
     "code": 36,
-    "name": "FolderRevoked",
-    "description": "The Folder has been revoked by an admin.",
-    "user_message": "That Folder has been revoked."
+    "name": "InvalidLeaseConfig",
+    "description": "The lease configuration is malformed.",
+    "user_message": "The lease settings are not valid."
   },
   {
     "code": 37,
+    "name": "LeasesDisabled",
+    "description": "Leases are not enabled.",
+    "user_message": "Folder leases are not enabled."
+  },
+  {
+    "code": 29,
+    "name": "FolderRevoked",
+    "description": "The Folder has been revoked.",
+    "user_message": "This Folder has been revoked."
+  },
+  {
+    "code": 33,
     "name": "AdminQuorumTooLow",
-    "description": "The configured admin quorum is below the minimum allowed.",
+    "description": "The requested admin quorum is below the minimum allowed.",
     "user_message": "The admin quorum setting is too low."
   },
   {
     "code": 38,
     "name": "AlreadyApproved",
-    "description": "The caller has already approved this request.",
-    "user_message": "You have already approved this request."
+    "description": "The guardian already approved this recovery.",
+    "user_message": "You have already approved this recovery."
   },
   {
     "code": 39,
     "name": "CidBadPrefix",
     "description": "The IPFS CID does not start with the expected prefix.",
-    "user_message": "The portfolio content ID does not start with the expected prefix."
+    "user_message": "The portfolio content ID is not valid."
   },
   {
     "code": 40,
     "name": "CommitmentMismatch",
-    "description": "The revealed value does not match the stored commitment.",
-    "user_message": "The revealed value does not match what was committed."
+    "description": "The revealed name, salt and owner do not hash to the stored commitment.",
+    "user_message": "The name or secret does not match your reservation."
   },
   {
     "code": 41,
     "name": "CommitmentNotFound",
-    "description": "No commitment exists for the given key.",
-    "user_message": "We could not find that commitment."
+    "description": "No live claim commitment exists for the owner (never made, already revealed, or older than the reveal window).",
+    "user_message": "We could not find your reservation. Please reserve the name again."
   },
   {
     "code": 42,
@@ -272,56 +272,56 @@
   {
     "code": 46,
     "name": "InvalidBatchSize",
-    "description": "The requested batch size is outside the supported range.",
-    "user_message": "That batch size is not valid."
+    "description": "The batch size is zero or above the maximum allowed.",
+    "user_message": "The batch size is not valid."
   },
   {
     "code": 47,
     "name": "InvalidConfig",
-    "description": "The contract configuration is invalid.",
-    "user_message": "The contract configuration is not valid."
+    "description": "The contract configuration values are invalid.",
+    "user_message": "The configuration is not valid."
   },
   {
     "code": 48,
     "name": "InvalidGuardians",
-    "description": "The guardian set configuration is invalid.",
-    "user_message": "The guardian configuration is not valid."
+    "description": "The guardian list or threshold is invalid (more than `MAX_GUARDIANS`, duplicates, the owner itself, or a threshold outside `1..=len`).",
+    "user_message": "The guardian settings are not valid."
   },
   {
     "code": 49,
     "name": "InvalidPrice",
-    "description": "The price is negative, zero where not allowed, or above its cap.",
-    "user_message": "That price is not valid."
+    "description": "The price is negative or otherwise out of range.",
+    "user_message": "The price is not valid."
   },
   {
     "code": 50,
     "name": "InvalidReasonCode",
-    "description": "The reason code is not recognized.",
-    "user_message": "That reason code is not valid."
+    "description": "The reason code is not a recognised value.",
+    "user_message": "The reason code is not valid."
   },
   {
     "code": 51,
     "name": "InvalidRecordKey",
-    "description": "The record key is malformed or not allowed.",
-    "user_message": "That record key is not valid."
+    "description": "The record key is empty or malformed.",
+    "user_message": "The record key is not valid."
   },
   {
     "code": 52,
     "name": "InvalidRecordValue",
-    "description": "The record value is malformed or not allowed.",
-    "user_message": "That record value is not valid."
+    "description": "The record value is empty or malformed.",
+    "user_message": "The record value is not valid."
   },
   {
     "code": 53,
     "name": "InvalidRoyaltyShare",
-    "description": "The royalty shares do not sum to the required total.",
-    "user_message": "The royalty shares are not valid."
+    "description": "The royalty share is outside the allowed range.",
+    "user_message": "The royalty share is not valid."
   },
   {
     "code": 54,
     "name": "NotGuardian",
-    "description": "The caller is not a guardian.",
-    "user_message": "You are not a guardian."
+    "description": "The caller is not a guardian of this owner.",
+    "user_message": "You are not a guardian of this Folder."
   },
   {
     "code": 55,
@@ -344,26 +344,26 @@
   {
     "code": 58,
     "name": "RecoveryInProgress",
-    "description": "A recovery is already in progress.",
-    "user_message": "A recovery is already in progress."
+    "description": "A recovery is already pending for this owner.",
+    "user_message": "A recovery is already in progress for this Folder."
   },
   {
     "code": 59,
     "name": "RecoveryNotFound",
-    "description": "No recovery exists for the given request.",
-    "user_message": "We could not find that recovery."
+    "description": "No recovery is pending for this owner.",
+    "user_message": "There is no recovery in progress for this Folder."
   },
   {
     "code": 60,
     "name": "RecoveryNotReady",
-    "description": "The recovery is not ready to be executed yet.",
-    "user_message": "That recovery is not ready yet."
+    "description": "The recovery lacks approvals or its delay has not passed.",
+    "user_message": "This recovery cannot be completed yet."
   },
   {
     "code": 61,
     "name": "RevealTooEarly",
-    "description": "The reveal was attempted before the reveal window opened.",
-    "user_message": "It is too early to reveal that value."
+    "description": "The reveal came before `MIN_REVEAL_DELAY` ledgers had passed.",
+    "user_message": "Your reservation is not ready yet. Please wait a few seconds and try again."
   },
   {
     "code": 62,
@@ -374,14 +374,14 @@
   {
     "code": 63,
     "name": "TreasuryNotSet",
-    "description": "The contract treasury address has not been set.",
-    "user_message": "The treasury has not been set yet."
+    "description": "The treasury address has not been configured.",
+    "user_message": "The treasury has not been set up yet."
   },
   {
     "code": 64,
     "name": "RevealWindowClosed",
-    "description": "The reveal window has closed; the commitment can no longer be revealed.",
-    "user_message": "The reveal window has closed."
+    "description": "The reveal came after the reveal window had closed.",
+    "user_message": "Your reservation has expired. Please reserve the name again."
   },
   {
     "code": 65,
@@ -406,5 +406,239 @@
     "name": "RecoveryCooldownActive",
     "description": "The recovery escalation cooldown has not elapsed yet.",
     "user_message": "The recovery cooldown has not elapsed yet. Please try again later."
+  },
+  {
+    "code": 69,
+    "name": "InvalidTtl",
+    "description": "The requested TTL is zero, below the minimum, or above the network maximum.",
+    "user_message": "That storage duration is not valid. Please choose a duration within the allowed range."
+  },
+  {
+    "code": 70,
+    "name": "OracleNotConfigured",
+    "description": "No SEP-40 price oracle is configured for the pricing unit.",
+    "user_message": "Token pricing is not available right now."
+  },
+  {
+    "code": 71,
+    "name": "OraclePriceStale",
+    "description": "The oracle price is older than the configured maximum staleness.",
+    "user_message": "The token price is out of date. Please try again later."
+  },
+  {
+    "code": 72,
+    "name": "OraclePriceDeviation",
+    "description": "The oracle price deviates from the reference price by more than the configured maximum.",
+    "user_message": "The token price is not reliable right now. Please try again later."
+  },
+  {
+    "code": 73,
+    "name": "OraclePriceInvalid",
+    "description": "The oracle returned a zero, negative or otherwise unusable price.",
+    "user_message": "The oracle returned an invalid price."
+  },
+  {
+    "code": 74,
+    "name": "TokenNotAllowed",
+    "description": "The payment token is not on the allowlist.",
+    "user_message": "That payment token is not accepted."
+  },
+  {
+    "code": 75,
+    "name": "SlippageExceeded",
+    "description": "The quoted amount exceeds the caller's maximum amount.",
+    "user_message": "The price moved beyond your maximum amount. Please try again."
+  },
+  {
+    "code": 76,
+    "name": "ReferralDisabled",
+    "description": "Referral rebates are disabled.",
+    "user_message": "Referral rewards are not enabled."
+  },
+  {
+    "code": 77,
+    "name": "SelfReferral",
+    "description": "The referrer is the same address as the claimer or would become the Folder owner.",
+    "user_message": "You cannot refer yourself."
+  },
+  {
+    "code": 78,
+    "name": "ReferrerInactive",
+    "description": "The referrer does not hold an active Folder.",
+    "user_message": "That referrer does not have an active Folder."
+  },
+  {
+    "code": 79,
+    "name": "ReferralCapExceeded",
+    "description": "The referrer has reached the reward cap for the current period.",
+    "user_message": "This referrer has reached the reward cap for this period."
+  },
+  {
+    "code": 80,
+    "name": "InvalidReferralConfig",
+    "description": "The referral configuration is invalid.",
+    "user_message": "The referral configuration is not valid."
+  },
+  {
+    "code": 81,
+    "name": "InvalidMerkleProof",
+    "description": "The Merkle inclusion proof is malformed or exceeds the maximum length.",
+    "user_message": "The portfolio proof is not valid."
+  },
+  {
+    "code": 82,
+    "name": "MerkleProofTooLong",
+    "description": "The Merkle inclusion proof has more nodes than allowed.",
+    "user_message": "That section proof is too long."
+  },
+  {
+    "code": 83,
+    "name": "PortfolioRootNotSet",
+    "description": "No Merkle root has been committed for this portfolio.",
+    "user_message": "This portfolio has no verifiable section root yet."
+  },
+  {
+    "code": 84,
+    "name": "InvalidVisibility",
+    "description": "The portfolio visibility value is not recognized.",
+    "user_message": "That portfolio visibility is not valid."
+  },
+  {
+    "code": 85,
+    "name": "GrantNotFound",
+    "description": "No access grant exists for the given owner and viewer.",
+    "user_message": "No access has been granted to that viewer."
+  },
+  {
+    "code": 86,
+    "name": "GrantLimitReached",
+    "description": "The maximum number of access grants for this owner has been reached.",
+    "user_message": "No more viewers can be granted access."
+  },
+  {
+    "code": 87,
+    "name": "GrantExpired",
+    "description": "The access grant has expired.",
+    "user_message": "That access grant has expired."
+  },
+  {
+    "code": 88,
+    "name": "WrappedKeyTooLong",
+    "description": "The wrapped key exceeds the maximum allowed size.",
+    "user_message": "That wrapped key is too large."
+  },
+  {
+    "code": 89,
+    "name": "InvalidDomain",
+    "description": "The link domain is not canonical (must be lowercase, IDNA-normalised, and contain no scheme, path or port).",
+    "user_message": "That domain is not valid. Use a plain lowercase domain such as alice.dev."
+  },
+  {
+    "code": 90,
+    "name": "BatchTooLarge",
+    "description": "The moderation batch exceeds the maximum supported size.",
+    "user_message": "That batch is too large. Please split it into smaller batches."
+  },
+  {
+    "code": 91,
+    "name": "BatchItemInvalid",
+    "description": "A moderation batch item is invalid or refers to a missing target.",
+    "user_message": "One of the items in that batch is not valid."
+  },
+  {
+    "code": 92,
+    "name": "ConnectionLimitReached",
+    "description": "The owner has reached the maximum number of connections.",
+    "user_message": "This Folder has reached the maximum number of connections."
+  },
+  {
+    "code": 93,
+    "name": "ConnectionRequestNotFound",
+    "description": "No pending connection request exists for the given pair.",
+    "user_message": "We could not find that connection request."
+  },
+  {
+    "code": 94,
+    "name": "ConnectionRequestExpired",
+    "description": "The pending connection request has expired.",
+    "user_message": "That connection request has expired."
+  },
+  {
+    "code": 95,
+    "name": "NotConnected",
+    "description": "The two Folders are not connected.",
+    "user_message": "Those Folders are not connected."
+  },
+  {
+    "code": 96,
+    "name": "FeaturePaused",
+    "description": "The requested feature is paused by an operator circuit breaker.",
+    "user_message": "This feature is temporarily paused. Please try again later."
+  },
+  {
+    "code": 97,
+    "name": "SchemaVersionMismatch",
+    "description": "The portfolio schema version is outside the template's supported range.",
+    "user_message": "That template does not support this portfolio schema version."
+  },
+  {
+    "code": 98,
+    "name": "InvalidTemplateMeta",
+    "description": "The template metadata attributes are invalid (too many tags or an inverted schema range).",
+    "user_message": "The template metadata is not valid."
+  },
+  {
+    "code": 99,
+    "name": "AdminQuorumNotReached",
+    "description": "The admin change does not yet have enough approvals to execute.",
+    "user_message": "That admin change does not have enough approvals yet."
+  },
+  {
+    "code": 100,
+    "name": "ImportNotActive",
+    "description": "The contract is not in the importing phase.",
+    "user_message": "Importing is not active on this contract."
+  },
+  {
+    "code": 101,
+    "name": "ImportAlreadyFinished",
+    "description": "The importing phase has already been finished.",
+    "user_message": "Importing has already been finished."
+  },
+  {
+    "code": 102,
+    "name": "ImportRootMismatch",
+    "description": "The imported snapshot root does not match the recorded root.",
+    "user_message": "The import snapshot root does not match."
+  },
+  {
+    "code": 103,
+    "name": "InvalidSignature",
+    "description": "The off-chain signature does not verify against the owner public key and payload.",
+    "user_message": "The signature for this update is not valid."
+  },
+  {
+    "code": 104,
+    "name": "SignatureExpired",
+    "description": "The signed payload deadline has passed.",
+    "user_message": "This signed update has expired. Please sign it again."
+  },
+  {
+    "code": 105,
+    "name": "NonceAlreadyUsed",
+    "description": "The signed payload nonce is not greater than the last nonce consumed for this owner.",
+    "user_message": "This signed update has already been used."
+  },
+  {
+    "code": 106,
+    "name": "InvalidSignedBatch",
+    "description": "The signed update batch is empty or exceeds the maximum batch size.",
+    "user_message": "That batch of signed updates is not valid."
+  },
+  {
+    "code": 107,
+    "name": "ClaimLimitExceeded",
+    "description": "The claim throughput limit for the current ledger window has been reached.",
+    "user_message": "Too many claims right now. Please try again in a few seconds."
   }
 ]

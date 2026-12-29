@@ -77,6 +77,61 @@ privileged role calls `access_control::require_not_blocked(env, &[...])`, which 
 - **Time bases.** Delays are split between wall-clock seconds and ledger counts; see
   [ADR 0001](adr/0001-time-bases.md) for the classification and the migration plan for
   pending recoveries and admin changes.
+- **Commit-reveal front-running residual risk.** `commit_claim` reserves a name by storing a
+  commitment (`sha256(name || salt || owner)`) in a temporary entry, and `reveal_claim` only
+  succeeds once `MIN_REVEAL_DELAY` ledgers have passed since the commit and before
+  `REVEAL_WINDOW` ledgers have elapsed (`now < ledger + MIN_REVEAL_DELAY` fails,
+  `now > ledger + REVEAL_WINDOW` fails). An observer of an honest reveal therefore cannot win
+  the name by committing and revealing themselves: their own reveal is at least
+  `MIN_REVEAL_DELAY` ledgers away, by which time the honest reveal has already claimed the
+  name. Replaying the honest commitment from another address also fails, because the owner is
+  bound into the commitment. The temporary commit entry's TTL is set to at least
+  `REVEAL_WINDOW + 1` ledgers at commit time, so an honest reveal at exactly
+  `ledger + REVEAL_WINDOW` still finds its commitment.
+  The remaining risk is a **single-step `claim_folder` racing the honest reveal in the same
+  ledger**: `claim_folder` needs no delay, so an attacker who sees the reveal (or the name)
+  can submit a plain claim in the same ledger and win if it is ordered first. Protecting a
+  committed name against plain claims during the reveal window would require storing the name
+  (or a reversible hash of it) alongside the commitment so `claim_folder` can check it. That
+  would reveal the name before the reveal step and defeat the privacy the commit-reveal scheme
+  exists to provide, so the contract deliberately does not do it. Users who need protection
+  against same-ledger races should treat the reveal as public once submitted and rely on
+  fee/priority ordering; the adversarial boundary tests in the identity test suite pin the
+  exact off-by-one behaviour of both windows.
+
+## Threat model: private portfolios
+
+Private portfolios are encrypted off-chain with a symmetric key. The contract never sees the
+plaintext portfolio or the symmetric key; it only stores, per `(owner, viewer)` pair, a
+ciphertext blob (`wrapped_key`) that the owner produced by encrypting the symmetric key to the
+viewer's public key. The on-chain registry is therefore an auditable record of *who was granted
+access*, not a confidentiality boundary by itself.
+
+| Threat | Mitigation |
+|---|---|
+| Contract or indexer operator reads portfolio content | Impossible from on-chain data: only ciphertext blobs are stored, and the symmetric key never leaves the owner's client. |
+| Wrapped key bloats state or is used as a data channel | `grant_access` rejects blobs larger than the fixed bound (128 bytes) with a dedicated error. |
+| Wrapped key leaks through logs or events | Grant and revoke events carry only the owner, viewer and a flag; the wrapped key is never emitted. |
+| One owner spams grants to exhaust storage | The number of grants per owner is capped; exceeding the cap fails with a dedicated error. |
+| Stale grants linger forever | Grants carry a TTL policy and expire unless refreshed; expired grants are treated as absent by `get_grant`. |
+| Revocation is assumed to un-share content | **It does not.** A viewer who already downloaded the ciphertext and unwrapped the key keeps a copy. `revoke_access` only stops future key grants and removes the on-chain record. The real revocation is **key rotation**: the owner generates a new symmetric key, re-encrypts the portfolio, and re-grants to the remaining viewers. |
+| Viewer key compromise | Grants are bound to the viewer's registered public key; a compromised viewer key exposes only the content that viewer was granted. Rotate the portfolio key and revoke the viewer. |
+| Verification of private portfolios | `verify_portfolio` semantics for a private portfolio attest to ownership and grant state only; it must not be read as proof that a viewer is authorized to decrypt. Clients must check `get_grant` before unwrapping. |
+
+## Threat model: oracle-priced claim fees
+
+When claim fees are priced in a reference unit (USD) and paid in an allowlisted token, the
+contract converts the price through a SEP-40 oracle (`lastprice`, `decimals`). Oracle data is
+untrusted input and is validated on every quote:
+
+| Threat | Mitigation |
+|---|---|
+| Stale price (oracle not updated) | `lastprice` timestamps older than `max_staleness_secs` are rejected with a dedicated error; the quote fails rather than using an old price. |
+| Price manipulation / deviation | A quote whose price deviates from the configured reference by more than `max_deviation_bps` is rejected with a dedicated error. |
+| Decimal mismatch | The oracle's `decimals` and the payment token's configured decimals are both applied explicitly when scaling the quote; a mismatch is handled by scaling, never by assuming 7 decimals. |
+| Zero or negative price | A non-positive oracle price is rejected with a dedicated error. |
+| Slippage between quote and payment | Claims take a `max_amount` guard; the transfer fails if the computed amount exceeds it. |
+| Oracle unavailable or misconfigured | With no oracle configured the contract falls back to the fixed-token fee mode, so claims never depend on a live oracle. |
 
 ## Operations
 
@@ -85,3 +140,14 @@ privileged role calls `access_control::require_not_blocked(env, &[...])`, which 
 - Add a new admin before removing an old one, using the queued admin change flow.
 - Monitor `adm_add` / `adm_rm` events: any admin-set change not preceded by a matching `adm_ex`
   is flagged by `scripts/admin_monitor.py`.
+# Event privacy
+
+Contract events are permanently public. Integrators must never place email addresses, phone
+numbers, secrets, or other personal data in record values. The event payload classification is:
+
+| Payload | Classification | Guidance |
+| --- | --- | --- |
+| Folder owner and payment address | Public by design | Treat as permanently public. |
+| Record values and metadata | Sensitive | Store a digest in events; retrieve current values through getters. |
+| Guardian and recovery relationships | Sensitive | Emit counts/status, not complete social graphs. |
+

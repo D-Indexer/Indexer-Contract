@@ -1,0 +1,13 @@
+name: pull request title
+on:
+  pull_request:
+    types: [opened, edited, synchronize]
+permissions:
+  pull-requests: read
+jobs:
+  conventional:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: echo "$TITLE" | grep -Eq '^(feat|fix|docs|test|ci|refactor|perf|chore)(\([^)]+\))?!?: .+'
