@@ -112,6 +112,9 @@ jobs:
       - name: Deployment records match deployments/schema.json
         run: python3 scripts/validate_deployments.py
 
+      - name: Validation vectors match the generator
+        run: python3 scripts/gen_validation_vectors.py --check
+
       - name: Script unit tests (TTL monitor, deploy.sh with mocked stellar, schema, ledger backfill)
         run: python3 -m unittest discover -s scripts/tests
 
@@ -163,6 +166,16 @@ jobs:
 
       - name: Build folder-validation-js for wasm32-unknown-unknown
         run: cargo build -p folder-validation-js --target wasm32-unknown-unknown --locked --release
+
+      - name: Conformance vectors against the JS build
+        run: |
+          # The CLI must match the wasm-bindgen version in Cargo.lock.
+          VERSION="$(cargo metadata --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')"
+          cargo install --locked wasm-bindgen-cli --version "$VERSION"
+          wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/pkg" \
+            target/wasm32-unknown-unknown/release/folder_validation_js.wasm
+          node crates/folder-validation-js/tests/vectors.cjs "$RUNNER_TEMP/pkg"
 
       - name: Upload folder-validation-js artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -392,7 +392,7 @@ fn test_invalid_folder_characters_rejected() {
     let name = String::from_str(&t.env, "Bad_Name.folder");
 
     let res = t.client().try_claim_folder(&user, &name);
-    expect_contract_error(res, ContractError::InvalidFolderName);
+    expect_contract_error(res, ContractError::FolderNameBadChars);
 }
 
 #[test]
@@ -1004,7 +1004,7 @@ fn test_update_portfolio_invalid_cid_rejected() {
     t.client().mint_portfolio(&user, &1u32, &cid);
 
     let res = t.client().try_update_portfolio(&user, &invalid);
-    expect_contract_error(res, ContractError::InvalidCID);
+    expect_contract_error(res, ContractError::CidBadPrefix);
 }
 
 #[test]
@@ -1351,7 +1351,7 @@ fn test_short_ipfs_cid_rejected() {
     t.client().claim_folder(&user, &name);
 
     let res = t.client().try_mint_portfolio(&user, &1u32, &cid);
-    expect_contract_error(res, ContractError::InvalidCID);
+    expect_contract_error(res, ContractError::CidBadPrefix);
 }
 
 #[test]
@@ -1369,7 +1369,7 @@ fn test_invalid_ipfs_cid_prefix_rejected() {
     t.client().claim_folder(&user, &name);
 
     let res = t.client().try_mint_portfolio(&user, &1u32, &cid);
-    expect_contract_error(res, ContractError::InvalidCID);
+    expect_contract_error(res, ContractError::CidBadPrefix);
 }
 
 #[test]
@@ -2082,27 +2082,27 @@ const VALID_CIDV0_VECTORS: [&str; 5] = [
 #[test]
 fn test_folder_label_rules() {
     let t = TestEnv::new();
-    for bad in [
-        ".folder",
-        "ab.folder",
-        "-abc.folder",
-        "abc-.folder",
-        "a..folder",
-        "a.b.folder",
-        "abc.folder.folder",
-        "ab c.folder",
-        "abc.Folder",
+    for (bad, error) in [
+        (".folder", ContractError::FolderNameTooShort),
+        ("ab.folder", ContractError::FolderNameTooShort),
+        ("-abc.folder", ContractError::FolderNameBadHyphen),
+        ("abc-.folder", ContractError::FolderNameBadHyphen),
+        ("a..folder", ContractError::FolderNameTooShort),
+        ("a.b.folder", ContractError::FolderNameBadChars),
+        ("abc.folder.folder", ContractError::FolderNameBadChars),
+        ("ab c.folder", ContractError::FolderNameBadChars),
+        ("abc.Folder", ContractError::InvalidFolderName),
+        ("007.folder", ContractError::InvalidFolderName),
     ] {
         let user = Address::generate(&t.env);
         let res = t
             .client()
             .try_claim_folder(&user, &String::from_str(&t.env, bad));
-        expect_contract_error(res, ContractError::InvalidFolderName);
+        expect_contract_error(res, error);
     }
     for good in [
         "abc.folder",
         "a-b.folder",
-        "007.folder",
         "jane-doe-2.folder",
     ] {
         let user = Address::generate(&t.env);
@@ -2123,7 +2123,7 @@ fn test_folder_name_max_length_boundary() {
         &Address::generate(&t.env),
         &String::from_str(&t.env, &too_long),
     );
-    expect_contract_error(res, ContractError::InvalidFolderName);
+    expect_contract_error(res, ContractError::FolderNameTooLong);
 }
 
 fn minted_env() -> (TestEnv, Address) {
@@ -2152,7 +2152,6 @@ fn test_cid_format_rules() {
     let spaced = std::string::String::from(&VALID_CIDV1_RAW[..58]) + " ";
     for bad in [
         bad_charset.as_str(),
-        upper_v1.as_str(),
         short_v0,
         long_v0.as_str(),
         v0_bad_alphabet.as_str(),
@@ -2164,6 +2163,11 @@ fn test_cid_format_rules() {
             .try_update_portfolio(&user, &String::from_str(&t.env, bad));
         expect_contract_error(res, ContractError::InvalidCID);
     }
+    // The multibase prefix is case-sensitive, so uppercase base32 is a bad prefix.
+    let res = t
+        .client()
+        .try_update_portfolio(&user, &String::from_str(&t.env, &upper_v1));
+    expect_contract_error(res, ContractError::CidBadPrefix);
     for good in [VALID_CIDV0, VALID_CIDV1_RAW, VALID_CIDV1_DAG_PB] {
         let cid = String::from_str(&t.env, good);
         skip_update_interval(&t.env);
@@ -2173,30 +2177,14 @@ fn test_cid_format_rules() {
 }
 
 #[test]
-fn test_cidv0_multihash_vectors() {
+fn test_cidv0_vectors() {
     let (t, user) = minted_env();
     for good in VALID_CIDV0_VECTORS {
         let cid = String::from_str(&t.env, good);
         t.client().update_portfolio(&user, &cid);
         assert_eq!(t.client().get_portfolio(&user).ipfs_cid, cid);
     }
-    // Corrupted vectors: changed digest byte, wrong multihash prefix, and
-    // characters outside the base58btc alphabet.
     let mut corrupted: std::vec::Vec<std::string::String> = std::vec::Vec::new();
-    for good in VALID_CIDV0_VECTORS {
-        let mut chars: std::vec::Vec<char> = good.chars().collect();
-        let last = chars.len() - 1;
-        chars[last] = if chars[last] == 'a' { 'b' } else { 'a' };
-        corrupted.push(chars.into_iter().collect());
-    }
-    // Decodes to a multihash whose function code is not sha2-256.
-    corrupted.push(std::string::String::from(
-        "QmT78zSuBmuS4z925WZfrqQ1qHaJ56DQaTfyMUF7F8ff5p",
-    ));
-    // Decodes to a multihash whose digest length byte is not 0x20.
-    corrupted.push(std::string::String::from(
-        "QmT78zSuBmuS4z925WZfrqQ1qHaJ56DQaTfyMUF7F8ff5n",
-    ));
     // Invalid base58btc characters (`0`, `O`, `I`, `l`).
     corrupted.push(std::string::String::from("Qm") + &"0".repeat(44));
     corrupted.push(std::string::String::from("Qm") + &"O".repeat(44));

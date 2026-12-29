@@ -1,6 +1,10 @@
 name: Kani proofs
 
 on:
+  pull_request:
+    paths:
+      - "crates/folder-validation/**"
+      - ".github/workflows/kani.yml"
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:
@@ -17,3 +21,5 @@ jobs:
 
       - name: Run Kani proofs
         uses: model-checking/kani-github-action@v1
+        with:
+          args: -p folder-validation

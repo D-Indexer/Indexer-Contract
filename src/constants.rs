@@ -7,42 +7,24 @@ pub use crate::time::{
     PERSISTENT_LIFETIME_THRESHOLD,
 };
 
-/// Required Folder name suffix.
-pub const FOLDER_SUFFIX: &[u8] = b".folder";
+// Folder name, CID and metadata URI limits are defined once, in the shared
+// `folder-validation` crate, and re-exported here as contract types.
+pub use folder_validation::{FOLDER_SUFFIX, METADATA_URI_SCHEME};
 /// Minimum length of the label before `.folder` (e.g. `bob` in `bob.folder`).
-pub const MIN_FOLDER_LABEL_LEN: u32 = 3;
+pub const MIN_FOLDER_LABEL_LEN: u32 = folder_validation::MIN_FOLDER_LABEL_LEN as u32;
 /// Maximum accepted Folder name length, suffix included.
-pub const MAX_FOLDER_NAME_LEN: u32 = 64;
-/// Exact length of a CIDv0 (`Qm...`, base58btc sha2-256).
-pub const CIDV0_LEN: u32 = 46;
-/// Decoded length of a CIDv0 multihash: 2-byte header + 32-byte digest.
-pub const CIDV0_MULTIHASH_LEN: u32 = 34;
-/// Multihash function code for sha2-256, as used by CIDv0.
-pub const CIDV0_MULTIHASH_CODE: u8 = 0x12;
-/// Multihash digest length for sha2-256, as used by CIDv0.
-pub const CIDV0_DIGEST_LEN: u8 = 0x20;
+pub const MAX_FOLDER_NAME_LEN: u32 = folder_validation::MAX_FOLDER_NAME_LEN as u32;
 /// Minimum accepted IPFS CID length.
-pub const MIN_IPFS_CID_LEN: u32 = 46;
+pub const MIN_IPFS_CID_LEN: u32 = folder_validation::MIN_IPFS_CID_LEN as u32;
 /// Maximum accepted IPFS CID length.
-pub const MAX_IPFS_CID_LEN: u32 = 128;
-/// CIDv1 multibase prefix for lowercase base32 (`b`).
-pub const CIDV1_MULTIBASE_PREFIX: u8 = b'b';
-/// CID version accepted for CIDv1 strings.
-pub const CIDV1_VERSION: u64 = 1;
-/// Allowlisted CIDv1 codecs: `raw` (0x55) and `dag-pb` (0x70).
-pub const CIDV1_ALLOWED_CODECS: [u64; 2] = [0x55, 0x70];
-/// Allowlisted multihash functions: `identity` (0x00) and `sha2-256` (0x12).
-pub const CIDV1_ALLOWED_MULTIHASH_CODES: [u64; 2] = [0x00, 0x12];
-/// Allowlisted multihash digest lengths: 32 bytes (sha2-256) and 0 bytes (identity).
-pub const CIDV1_ALLOWED_DIGEST_LENS: [u64; 2] = [32, 0];
-/// Maximum accepted CIDv1 string length, multibase prefix included.
-pub const MAX_CIDV1_LEN: u32 = 128;
-/// Minimum accepted CIDv1 string length, multibase prefix included.
-pub const MIN_CIDV1_LEN: u32 = 46;
-/// Required template metadata URI scheme.
-pub const METADATA_URI_SCHEME: &[u8] = b"ipfs://";
+pub const MAX_IPFS_CID_LEN: u32 = folder_validation::MAX_IPFS_CID_LEN as u32;
 /// Maximum accepted template metadata URI length.
-pub const MAX_METADATA_URI_LEN: u32 = 256;
+pub const MAX_METADATA_URI_LEN: u32 = folder_validation::MAX_METADATA_URI_LEN as u32;
+
+/// Maximum length of a folder record key.
+pub const MAX_RECORD_KEY_LEN: u32 = 16;
+/// Maximum length, in bytes, of a folder record value.
+pub const MAX_RECORD_VALUE_LEN: u32 = 256;
 
 /// Maximum number of registered templates. Bounds the size of the
 /// persistent template ID list returned by `list_templates`.
