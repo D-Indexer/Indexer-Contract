@@ -162,7 +162,6 @@ pub fn execute_recovery(env: &Env, owner: &Address) -> Result<Address, ContractE
 pub fn clear_connections_on_revoke(env: &Env, owner: &Address) {
     storage::remove_connections_for_owner(env, owner);
 }
-=======
 
 /// Wall-clock instant at which a recovery becomes executable.
 ///

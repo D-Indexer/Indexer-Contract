@@ -41,7 +41,6 @@
 # the first failure.
 set -Eeuo pipefail
 trap 'echo "upgrade.sh: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
-=======
 
 CONTRACT_ID="${1:-}"
 NETWORK="${2:-testnet}"
@@ -216,7 +215,6 @@ rpc_call() {
   done
   die "$step failed after $UPGRADE_RETRIES attempts"
 }
-=======
 
 echo "==> Building optimized WASM"
 make -s build-optimized >/dev/null
@@ -241,7 +239,6 @@ QUEUE_OUT="$(rpc_call "queue_admin_change" 0 \
   stellar contract invoke --id "$CONTRACT_ID" --source "$ADMIN_IDENTITY" "${NET_ARGS[@]}" -- \
   queue_admin_change --admin "$ADMIN_ADDRESS" --op "{\"Upgrade\":\"$WASM_HASH\"}")"
 echo "$QUEUE_OUT"
-=======
 
 if [[ "$UPGRADE_WAIT" == "0" ]]; then
   echo "==> Queued only (UPGRADE_WAIT=0); re-run without UPGRADE_WAIT=0 after the timelock ETA."
@@ -289,4 +286,3 @@ rpc_call "execute_admin_change" 0 \
 echo "==> Contract version"
 rpc_call "version" 1 \
   stellar contract invoke --id "$CONTRACT_ID" "${NET_ARGS[@]}" -- version
-=======

@@ -49,11 +49,24 @@ pub struct FolderContract;
 
 /// Guards state-changing entry points: fails before initialization and keeps
 /// the contract instance alive afterwards.
+///
+/// The instance TTL is only extended when it has fallen below
+/// `INSTANCE_LIFETIME_THRESHOLD`, so a call whose instance TTL is already
+/// sufficient performs no write to the shared instance entry. That keeps
+/// otherwise independent user writes (e.g. `mint_portfolio`) free of a
+/// shared-key write and therefore parallelisable.
 fn require_initialized(env: &Env) -> Result<(), ContractError> {
     if !storage::is_initialized(env) {
         return Err(ContractError::NotInitialized);
     }
-    storage::extend_instance(env);
+    if env
+        .storage()
+        .instance()
+        .get_ttl()
+        < constants::INSTANCE_LIFETIME_THRESHOLD
+    {
+        storage::extend_instance(env);
+    }
     Ok(())
 }
 
