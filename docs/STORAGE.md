@@ -64,7 +64,6 @@ a hard limit; the contract enforces 32. Tiers only apply while a claim fee is co
 no `ClaimFee` is set, `quote_claim` returns zero regardless of the tier table. Labels longer
 than every configured tier pay the `ClaimFee` amount. `set_price_tiers` rejects an empty or
 unsorted table and any table with more than `MAX_PRICE_TIERS` entries.
-=======
 
 Instance storage is a single ledger entry that every invocation loads, so it holds only small,
 bounded values. Templates used to live there and could have grown it without limit. They are now
@@ -168,7 +167,6 @@ contract. Clients should simulate the claim (or `extend_owner_ttl_to`) call with
   `read_bytes` and the entry counts; the fee is derived from those by the host.
 - The difference between simulating with the default horizon and with a custom `ttl_ledgers`
   is the extra rent the user prepays.
-=======
 
 ## Upgrades
 

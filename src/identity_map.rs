@@ -68,6 +68,37 @@ pub fn active_owner(env: &Env, folder_name: &String) -> Result<Address, Contract
     }
 }
 
+/// Returns the owner of `folder_name` only when the name is active: it has an
+/// owner, is not revoked, and its lease is neither in grace nor released.
+/// Returns `None` for every other state.
+pub fn active_owner_opt(env: &Env, folder_name: &String) -> Option<Address> {
+    if storage::get_revocation(env, folder_name).is_some() {
+        return None;
+    }
+    let owner = storage::get_folder_owner(env, folder_name)?;
+    match lease_state(env, folder_name) {
+        LeaseState::Active => Some(owner),
+        LeaseState::Grace | LeaseState::Released => None,
+    }
+}
+
+/// Resolves `referrer_name` to the address that should receive a referral
+/// rebate for a claim made by `owner`.
+///
+/// Rejects self-referral (the referrer resolving to `owner`) and referrers
+/// that do not hold an active Folder (unknown, revoked, expired or released).
+pub fn resolve_referrer(
+    env: &Env,
+    referrer_name: &String,
+    owner: &Address,
+) -> Result<Address, ContractError> {
+    let referrer = active_owner_opt(env, referrer_name).ok_or(ContractError::FolderNotFound)?;
+    if &referrer == owner {
+        return Err(ContractError::SelfReferral);
+    }
+    Ok(referrer)
+}
+
 /// Status of a folder name as seen by integrators: the lease state when the
 /// name has an owner, `Revoked` when it is reserved by an admin, and `Unknown`
 /// when nobody owns it.
