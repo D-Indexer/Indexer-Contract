@@ -313,6 +313,22 @@ pub enum ContractError {
     /// The imported snapshot root does not match the recorded root.
     /// User message: The import snapshot root does not match.
     ImportRootMismatch = 74,
+
+    /// The off-chain signature does not verify against the owner's public key.
+    /// User message: The portfolio update signature is not valid.
+    InvalidSignature = 69,
+    /// The signed update's deadline ledger has already passed.
+    /// User message: This signed portfolio update has expired.
+    SignatureExpired = 70,
+    /// The signed update's nonce has already been used by this owner.
+    /// User message: This signed portfolio update has already been used.
+    NonceAlreadyUsed = 71,
+    /// The signed update batch is empty or exceeds the maximum batch size.
+    /// User message: That batch of signed updates is not valid.
+    InvalidSignedBatch = 72,
+    /// The claim throughput limit for the current ledger window has been reached.
+    /// User message: Too many claims have been made recently. Please try again later.
+    ClaimLimitExceeded = 73,
 }
 
 #[cfg(test)]
@@ -426,6 +442,12 @@ mod tests {
         ("ImportNotActive", 72),
         ("ImportAlreadyFinished", 73),
         ("ImportRootMismatch", 74),
+
+        ("InvalidSignature", 69),
+        ("SignatureExpired", 70),
+        ("NonceAlreadyUsed", 71),
+        ("InvalidSignedBatch", 72),
+        ("ClaimLimitExceeded", 73),
     ];
 
     #[test]
@@ -536,6 +558,12 @@ mod tests {
                 "ImportNotActive" => ContractError::ImportNotActive,
                 "ImportAlreadyFinished" => ContractError::ImportAlreadyFinished,
                 "ImportRootMismatch" => ContractError::ImportRootMismatch,
+
+                "InvalidSignature" => ContractError::InvalidSignature,
+                "SignatureExpired" => ContractError::SignatureExpired,
+                "NonceAlreadyUsed" => ContractError::NonceAlreadyUsed,
+                "InvalidSignedBatch" => ContractError::InvalidSignedBatch,
+                "ClaimLimitExceeded" => ContractError::ClaimLimitExceeded,
                 other => panic!("unknown variant in table: {other}"),
             };
             assert_eq!(variant as u32, *code, "code mismatch for {name}");
