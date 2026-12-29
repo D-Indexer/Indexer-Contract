@@ -1,12 +1,12 @@
 # folder-validation-js
 
-JavaScript/WebAssembly bindings for the `folder-validation` contract.
+JavaScript/WebAssembly bindings for the shared `folder-validation` crate.
 
 This crate is a **workspace member** but is built with a **different toolchain and target** than the contract itself:
 
 | Crate | Target | Toolchain |
 | --- | --- | --- |
-| `folder-validation` (contract) | `wasm32v1-none` | Rust stable, no `wasm-bindgen` |
+| `folder-validation` (linked into the contract) | `wasm32v1-none` | Rust stable, no `wasm-bindgen` |
 | `folder-validation-js` (this crate) | `wasm32-unknown-unknown` | `wasm-bindgen` / `wasm-pack` |
 
 Because the two targets are incompatible, the JS crate is **excluded from the contract's `wasm32v1-none` build** and is built in its **own CI job** (see `.github/workflows/contract-ci.yml`). Do not add it to the contract build step.
@@ -75,11 +75,17 @@ npm install ./crates/folder-validation-js/pkg
 Then import it in your application:
 
 ```js
-import init, { validate_folder } from 'folder-validation-js';
+import init, { isValidFolderName, checkFolderName } from 'folder-validation-js';
 
 await init();
-const result = validate_folder(/* ... */);
+isValidFolderName('ab.folder'); // false
+checkFolderName('ab.folder'); // "NameTooShort"
+checkFolderName('bob.folder'); // undefined
 ```
+
+`isValidFolderName`, `isValidCid` and `isValidMetadataUri` return a boolean. `checkFolderName`,
+`checkCid` and `checkMetadataUri` return `undefined` for valid input, or the rejection reason. The
+reasons are listed in [`docs/VALIDATION.md`](../../docs/VALIDATION.md#rejection-reasons).
 
 ### Directly in the browser (no bundler)
 
@@ -87,10 +93,10 @@ Serve the contents of `pkg/` and load the module with an ES module import:
 
 ```html
 <script type="module">
-  import init, { validate_folder } from './pkg/folder_validation_js.js';
+  import init, { isValidFolderName, checkFolderName } from './pkg/folder_validation_js.js';
 
   await init();
-  const result = validate_folder(/* ... */);
+  isValidFolderName('ab.folder'); // false
 </script>
 ```
 
@@ -105,16 +111,17 @@ wasm-pack build crates/folder-validation-js --target nodejs --out-dir pkg
 Then:
 
 ```js
-const { validate_folder } = require('./pkg/folder_validation_js.js');
+const { isValidFolderName, checkFolderName } = require('./pkg/folder_validation_js.js');
 ```
 
 ## CI
 
 The JS crate is built in a dedicated job in `.github/workflows/contract-ci.yml` that:
 
-1. Installs the `wasm32-unknown-unknown` target and `wasm-pack`.
-2. Runs `wasm-pack build crates/folder-validation-js --target web --out-dir pkg`.
-3. Uploads the resulting `pkg/` directory as a build artifact.
+1. Builds the crate for `wasm32-unknown-unknown`.
+2. Runs `wasm-bindgen --target nodejs` and checks the result against the shared conformance vectors
+   (`tests/vectors.cjs`).
+3. Uploads the `.wasm` file as a build artifact.
 
 The contract build job runs separately against `wasm32v1-none` and does **not** compile this crate.
 

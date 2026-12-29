@@ -26,22 +26,22 @@ mod template_registry;
 mod time;
 mod types;
 mod validation;
-mod validation_core;
 
 #[cfg(test)]
 mod test;
 
 use soroban_sdk::{
-    contract, contractimpl, symbol_short, Address, BytesN, ContractExecutable, Env, String, Vec,
+    contract, contractimpl, symbol_short, Address, Bytes, BytesN, ContractExecutable, Env, String,
+    Vec,
 };
 
 use crate::constants;
 use crate::errors::ContractError;
 use crate::time::{Ledgers, Seconds};
 use crate::types::{
-    AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, GuardianConfig, LeaseConfig, Limits,
-    PaymentAddress, PortfolioNFT, PortfolioStatus, PriceTiers, Recovery, RecoveryRequest,
-    Revocation, Template, TemplatePrice, TextRecord,
+    AdminChange, AdminLogEntry, AdminOp, AdminSubject, CidEntry, ClaimFee, ClaimLimits, SignedUpdate, ClaimQuote, MintQuote, UpdateQuote, ImportRecord, TemplateMeta, Feature, GuardianConfig, LeaseConfig, Limits,
+    PaymentAddress, PortfolioNFT, PortfolioStatus, PortfolioVisibility, PriceTiers, PricingUnit,
+    Recovery, RecoveryRequest, Revocation, Template, TemplatePrice, TextRecord,
 };
 
 #[contract]
@@ -49,11 +49,45 @@ pub struct FolderContract;
 
 /// Guards state-changing entry points: fails before initialization and keeps
 /// the contract instance alive afterwards.
+///
+/// The instance TTL is only extended when it has fallen below
+/// `INSTANCE_LIFETIME_THRESHOLD`, so a call whose instance TTL is already
+/// sufficient performs no write to the shared instance entry. That keeps
+/// otherwise independent user writes (e.g. `mint_portfolio`) free of a
+/// shared-key write and therefore parallelisable.
 fn require_initialized(env: &Env) -> Result<(), ContractError> {
     if !storage::is_initialized(env) {
         return Err(ContractError::NotInitialized);
     }
-    storage::extend_instance(env);
+    if env
+        .storage()
+        .instance()
+        .get_ttl()
+        < constants::INSTANCE_LIFETIME_THRESHOLD
+    {
+        storage::extend_instance(env);
+    }
+    Ok(())
+}
+
+/// Fails with `FeaturePaused` when the circuit breaker for `feature` is open.
+/// Never call this from an exit path (reads, `cancel_recovery`,
+/// `claim_royalties`, `extend_*_ttl`): those must stay available while every
+/// breaker is open.
+fn require_feature_enabled(env: &Env, feature: Feature) -> Result<(), ContractError> {
+    if storage::is_feature_paused(env, feature) {
+        return Err(ContractError::FeaturePaused);
+    }
+    Ok(())
+}
+
+/// Shared validation for the bounded moderation batches (#358): the batch must
+/// be non-empty and at most `MAX_MODERATION_BATCH` items. Every item is
+/// validated before the first write so a batch is all-or-nothing.
+fn validate_moderation_batch_len(len: u32) -> Result<(), ContractError> {
+    if len == 0 || len > constants::MAX_MODERATION_BATCH {
+        return Err(ContractError::InvalidBatchSize);
+    }
     Ok(())
 }
 
@@ -118,8 +152,22 @@ impl FolderContract {
         access_control::queue_admin_change(&env, &admin, op, &target)
     }
 
-    /// Executes a queued admin change once its ETA ledger has passed. This is
-    /// the only path that mutates the admin set or the contract code.
+    /// Records an admin's approval of a queued admin change. The proposer's
+    /// queueing counts as the first approval; approvals from admins who have
+    /// since been removed no longer count. Emits `adm_ap [admin, op_id,
+    /// approvals]`.
+    pub fn approve_admin_change(
+        env: Env,
+        admin: Address,
+        op_id: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::approve_admin_change(&env, &admin, op_id)
+    }
+
+    /// Executes a queued admin change once its ETA ledger has passed and at
+    /// least `admin_quorum` current admins have approved it. This is the only
+    /// path that mutates the admin set or the contract code.
     pub fn execute_admin_change(env: Env, admin: Address, op_id: u32) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::execute_admin_change(&env, &admin, op_id)
@@ -129,6 +177,48 @@ impl FolderContract {
     pub fn cancel_admin_change(env: Env, admin: Address, op_id: u32) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::cancel_admin_change(&env, &admin, op_id)
+    }
+
+    /// Returns the bounded queue of timelocked admin changes. Operators use
+    /// this view to inspect ETA and operation IDs before collecting signatures.
+    pub fn get_pending_admin_changes(env: Env) -> Vec<(u32, AdminChange)> {
+        storage::get_pending_admin_changes(&env)
+    }
+
+
+    /// Opens or closes the per-feature circuit breakers (#360).
+    ///
+    /// Pausing is immediate and may be done by any admin. Unpausing is
+    /// asymmetric: it is queued behind the admin timelock and applied by
+    /// `execute_admin_change`, so a compromised admin key cannot silently
+    /// re-enable a feature. Exit paths (reads, `cancel_recovery`,
+    /// `claim_royalties`, `extend_*_ttl`) are never pausable.
+    pub fn set_paused(
+        env: Env,
+        admin: Address,
+        features: Feature,
+        paused: bool,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::require_admin(&env, &admin)?;
+        if paused {
+            storage::set_features_paused(&env, features);
+            events::feature_paused(&env, &admin, features, true);
+            storage::append_admin_log(
+                &env,
+                &admin,
+                symbol_short!("pause"),
+                AdminSubject::Address(admin.clone()),
+            );
+            Ok(())
+        } else {
+            access_control::queue_unpause(&env, &admin, features)
+        }
+    }
+
+    /// Returns the bitmask of currently paused features.
+    pub fn get_paused_features(env: Env) -> Feature {
+        storage::get_features_paused(&env)
     }
 
     pub fn block_address(
@@ -144,6 +234,49 @@ impl FolderContract {
         }
         storage::block_address(&env, &addr);
         events::address_blocked(&env, &admin, &addr, reason_code);
+        Ok(())
+    }
+
+    /// Blocks up to `MAX_MODERATION_BATCH` addresses atomically (#358).
+    ///
+    /// All-or-nothing: the batch length is checked and every item is validated
+    /// (no admin may be blocked) before the first write, so a failing item
+    /// leaves no partial state. An address that is already blocked is a no-op
+    /// item: it does not fail the batch and emits no per-item event. Emits one
+    /// `address_blocked` event per newly blocked address plus a single
+    /// `mod_batch` summary event, and records one admin log entry for the
+    /// batch.
+    pub fn block_addresses(
+        env: Env,
+        admin: Address,
+        items: Vec<(Address, u32)>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::require_admin(&env, &admin)?;
+        validate_moderation_batch_len(items.len())?;
+        for item in items.iter() {
+            let (addr, _) = item;
+            if storage::is_admin(&env, &addr) {
+                return Err(ContractError::CannotBlockAdmin);
+            }
+        }
+        let mut applied: u32 = 0;
+        for item in items.iter() {
+            let (addr, reason_code) = item;
+            if storage::is_blocked(&env, &addr) {
+                continue;
+            }
+            storage::block_address(&env, &addr);
+            events::address_blocked(&env, &admin, &addr, reason_code);
+            applied = applied.saturating_add(1);
+        }
+        events::moderation_batch(&env, &admin, symbol_short!("block"), applied);
+        storage::append_admin_log(
+            &env,
+            &admin,
+            symbol_short!("blk_b"),
+            AdminSubject::Address(admin.clone()),
+        );
         Ok(())
     }
 
@@ -182,6 +315,48 @@ impl FolderContract {
         require_initialized(&env)?;
         access_control::require_admin(&env, &admin)?;
         nft_mint::set_portfolio_status(&env, &admin, &owner, status, reason_code)
+    }
+
+    /// Sets the moderation status of up to `MAX_MODERATION_BATCH` portfolios
+    /// atomically (#358).
+    ///
+    /// All-or-nothing: the batch length is checked and every owner must have a
+    /// portfolio before the first write, so a missing portfolio leaves no
+    /// partial state. An item whose status already equals the requested status
+    /// is a no-op: it does not fail the batch and emits no per-item event.
+    /// Emits one `pf_flag` event per changed portfolio plus a single `mod_batch`
+    /// summary event, and records one admin log entry for the batch.
+    pub fn flag_portfolios(
+        env: Env,
+        admin: Address,
+        items: Vec<(Address, PortfolioStatus, u32)>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::require_admin(&env, &admin)?;
+        validate_moderation_batch_len(items.len())?;
+        for item in items.iter() {
+            let (owner, _, _) = item;
+            if storage::get_portfolio(&env, &owner).is_none() {
+                return Err(ContractError::PortfolioNotFound);
+            }
+        }
+        let mut applied: u32 = 0;
+        for item in items.iter() {
+            let (owner, status, reason_code) = item;
+            if storage::get_portfolio_status(&env, &owner) == status {
+                continue;
+            }
+            nft_mint::set_portfolio_status(&env, &admin, &owner, status, reason_code)?;
+            applied = applied.saturating_add(1);
+        }
+        events::moderation_batch(&env, &admin, symbol_short!("flag"), applied);
+        storage::append_admin_log(
+            &env,
+            &admin,
+            symbol_short!("flg_b"),
+            AdminSubject::Address(admin.clone()),
+        );
+        Ok(())
     }
 
     /// Legacy numeric view of the portfolio status: 0 = Visible, 1 = Flagged,
@@ -238,6 +413,48 @@ impl FolderContract {
         pricing::quote_claim(&env, &folder_name)
     }
 
+    /// Configures the pricing unit. `PricingUnit::Usd` prices claims in USD
+    /// through a SEP-40 oracle (`lastprice`, `decimals`), rejecting stale or
+    /// deviating quotes; `PricingUnit::Fixed` restores the fixed-token mode.
+    pub fn set_pricing_unit(
+        env: Env,
+        admin: Address,
+        unit: PricingUnit,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        pricing::set_pricing_unit(&env, &admin, &unit)
+    }
+
+    /// Returns the configured pricing unit, if any.
+    pub fn get_pricing_unit(env: Env) -> Option<PricingUnit> {
+        storage::get_pricing_unit(&env)
+    }
+
+    /// Adds or updates an allowlisted payment token and its decimals. Admin
+    /// only.
+    pub fn set_payment_token(
+        env: Env,
+        admin: Address,
+        token: Address,
+        decimals: u32,
+        allowed: bool,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        pricing::set_payment_token(&env, &admin, &token, decimals, allowed)
+    }
+
+    /// Quotes the claim fee for `folder_name` in `token`, converting the
+    /// reference price through the SEP-40 oracle. Fails with
+    /// `TokenNotAllowed` when `token` is not allowlisted, and with the oracle
+    /// errors when the price is stale, deviating or zero.
+    pub fn quote_claim_in(
+        env: Env,
+        folder_name: String,
+        token: Address,
+    ) -> Result<i128, ContractError> {
+        pricing::quote_claim_in(&env, &folder_name, &token)
+    }
+
     // ── Leases ────────────────────────────────────────────────────────────────
 
     /// Enables leases of `period_days` with a `grace_days` grace period for
@@ -281,6 +498,7 @@ impl FolderContract {
     /// wall-clock timestamp in seconds.
     pub fn renew_folder(env: Env, owner: Address, periods: u32) -> Result<u64, ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::ECONOMICS)?;
         identity_map::renew_folder(&env, &owner, periods)
     }
 
@@ -309,6 +527,7 @@ impl FolderContract {
         amount: i128,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::ECONOMICS)?;
         economics::withdraw(&env, &admin, &token, &to, amount)
     }
 
@@ -371,6 +590,53 @@ impl FolderContract {
     /// claimed.
     pub fn get_royalty_balance(env: Env, designer: Address, token: Address) -> i128 {
         royalties::get_royalty_balance(&env, &designer, &token)
+    }
+
+    /// Sets the referral share (basis points of the claim fee) paid to a
+    /// referrer. `0` disables referrals; bounded by `MAX_REFERRAL_BPS`.
+    pub fn set_referral_config(
+        env: Env,
+        admin: Address,
+        referral_bps: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        royalties::set_referral_config(&env, &admin, referral_bps)
+    }
+
+    /// Returns the configured referral share in basis points (`0` = off).
+    pub fn get_referral_bps(env: Env) -> u32 {
+        storage::get_referral_bps(&env)
+    }
+
+    /// Claims `folder_name` for `owner`, crediting the owner of
+    /// `referrer_name` with the configured referral share of the fee. The
+    /// referrer must hold an active Folder and must not be `owner`; the share
+    /// is accrued as a claimable balance and capped per period.
+    pub fn claim_folder_ref(
+        env: Env,
+        owner: Address,
+        folder_name: String,
+        referrer_name: String,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        identity_map::claim_folder_ref(&env, &owner, &folder_name, &referrer_name)
+    }
+
+    /// Returns the referral balance accrued to `referrer` in `token` and not
+    /// yet claimed.
+    pub fn get_referral_balance(env: Env, referrer: Address, token: Address) -> i128 {
+        royalties::get_referral_balance(&env, &referrer, &token)
+    }
+
+    /// Transfers the referrer's accrued referral balance in `token` out of the
+    /// contract and returns the amount moved. Repeated calls return 0.
+    pub fn claim_referral_rewards(
+        env: Env,
+        referrer: Address,
+        token: Address,
+    ) -> Result<i128, ContractError> {
+        require_initialized(&env)?;
+        royalties::claim_referral_rewards(&env, &referrer, &token)
     }
 
     /// Transfers the designer's accrued royalties in `token` out of the
@@ -456,6 +722,12 @@ impl FolderContract {
     /// Emits `migrated` with `[from, to]` only when the version actually moves.
     /// Converts pending recoveries and queued admin changes created under the
     /// old ledger-count base to wall-clock timestamps.
+    ///
+    /// Also eagerly rewrites every legacy layout (`FolderOwner(String)` →
+    /// `FolderOwnerHash`, `TemplateList` → `TemplateCount`/`TemplatePage`),
+    /// removing the legacy keys once the current ones are written. Running it
+    /// repeatedly is a no-op, and the resulting state is identical to what
+    /// lazy migration produces on access.
     pub fn migrate(env: Env, admin: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::require_admin(&env, &admin)?;
@@ -466,6 +738,7 @@ impl FolderContract {
             access_control::migrate_pending_to_seconds(&env);
             events::migrated(&env, from, to);
         }
+        storage::migrate_legacy_layouts(&env);
         Ok(())
     }
 
@@ -482,7 +755,29 @@ impl FolderContract {
         folder_name: String,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::CLAIMS)?;
         identity_map::claim_folder(&env, &owner, &folder_name)
+    }
+
+    /// Advisory, read-only preflight for `claim_folder`. No auth or writes.
+    pub fn can_claim(
+        env: Env,
+        owner: Address,
+        folder_name: String,
+    ) -> Result<ClaimQuote, ContractError> {
+        if !storage::is_initialized(&env) {
+            return Err(ContractError::NotInitialized);
+        }
+        if storage::is_blocked(&env, &owner) {
+            return Err(ContractError::AddressBlocked);
+        }
+        let plan = identity_map::check_claim(&env, &owner, &folder_name)?;
+        Ok(ClaimQuote {
+            fee: plan.fee.amount,
+            fee_token: plan.fee.token,
+            fee_treasury: plan.fee.treasury,
+            expiry: plan.expiry,
+        })
     }
 
     /// Phase 1 of a front-running-resistant claim. `commitment` is
@@ -493,6 +788,7 @@ impl FolderContract {
         commitment: BytesN<32>,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::CLAIMS)?;
         identity_map::commit_claim(&env, &owner, &commitment)
     }
 
@@ -506,6 +802,7 @@ impl FolderContract {
         salt: BytesN<32>,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::CLAIMS)?;
         identity_map::reveal_claim(&env, &owner, &folder_name, &salt)
     }
 
@@ -534,6 +831,7 @@ impl FolderContract {
         deadline_ledger: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::CLAIMS)?;
         identity_map::sponsored_claim(
             &env,
             &sponsor,
@@ -562,6 +860,50 @@ impl FolderContract {
         identity_map::revoke_folder(&env, &admin, &folder_name, reason_code)
     }
 
+    /// Revokes up to `MAX_MODERATION_BATCH` folders atomically (#358).
+    ///
+    /// All-or-nothing: the batch length is checked and every name must resolve
+    /// to an owner before the first revocation, so an unknown name leaves no
+    /// partial state. A name that is already revoked is a no-op item: it does
+    /// not fail the batch and emits no per-item event. Emits one `folder_rv`
+    /// event per revoked name plus a single `mod_batch` summary event, and
+    /// records one admin log entry for the batch.
+    pub fn revoke_folders(
+        env: Env,
+        admin: Address,
+        items: Vec<(String, u32)>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::require_admin(&env, &admin)?;
+        validate_moderation_batch_len(items.len())?;
+        for item in items.iter() {
+            let (folder_name, _) = item;
+            if storage::get_revocation(&env, &folder_name).is_some() {
+                continue;
+            }
+            if identity_map::get_folder(&env, &folder_name).is_err() {
+                return Err(ContractError::FolderNotFound);
+            }
+        }
+        let mut applied: u32 = 0;
+        for item in items.iter() {
+            let (folder_name, reason_code) = item;
+            if storage::get_revocation(&env, &folder_name).is_some() {
+                continue;
+            }
+            identity_map::revoke_folder(&env, &admin, &folder_name, reason_code)?;
+            applied = applied.saturating_add(1);
+        }
+        events::moderation_batch(&env, &admin, symbol_short!("revoke"), applied);
+        storage::append_admin_log(
+            &env,
+            &admin,
+            symbol_short!("rev_b"),
+            AdminSubject::Address(admin.clone()),
+        );
+        Ok(())
+    }
+
     /// The revocation record of `folder_name`, if an admin revoked it.
     pub fn get_revocation(env: Env, folder_name: String) -> Option<Revocation> {
         storage::get_revocation(&env, &folder_name)
@@ -585,6 +927,7 @@ impl FolderContract {
         value: String,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         identity_map::set_record(&env, &owner, &key, &value)
     }
 
@@ -595,6 +938,7 @@ impl FolderContract {
         key: String,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         identity_map::remove_record(&env, &owner, &key)
     }
 
@@ -612,12 +956,14 @@ impl FolderContract {
         payment: Address,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         identity_map::set_payment_address(&env, &owner, &payment)
     }
 
     /// Clears the payment address for `owner`'s Folder. Owner only.
     pub fn clear_payment_address(env: Env, owner: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         identity_map::clear_payment_address(&env, &owner)
     }
 
@@ -637,6 +983,7 @@ impl FolderContract {
         threshold: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         recovery::set_guardians(&env, &owner, &guardians, threshold)
     }
 
@@ -654,6 +1001,7 @@ impl FolderContract {
         new_owner: Address,
     ) -> Result<u32, ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         recovery::initiate_recovery(&env, &guardian, &owner, &new_owner)
     }
 
@@ -664,12 +1012,14 @@ impl FolderContract {
         request_id: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         recovery::approve_recovery(&env, &guardian, request_id)
     }
 
     /// Executes an approved recovery request once the timelock has elapsed.
     pub fn execute_recovery(env: Env, request_id: u32) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         recovery::execute_recovery(&env, request_id)
     }
 
@@ -696,6 +1046,7 @@ impl FolderContract {
         payment_address: Address,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         identity_map::set_payment_address(&env, &owner, &payment_address)
     }
 
@@ -734,6 +1085,7 @@ impl FolderContract {
         metadata_uri: String,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         template_registry::register_template(&env, &admin, template_id, &metadata_uri)
     }
 
@@ -744,11 +1096,41 @@ impl FolderContract {
         items: Vec<(u32, String)>,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         template_registry::register_templates(&env, &admin, &items)
     }
 
     pub fn get_template(env: Env, template_id: u32) -> Result<Template, ContractError> {
         template_registry::get_template(&env, template_id)
+    }
+
+    /// Sets the queryable metadata (`category`, `tags`, schema range) for
+    /// `template_id`. Admin or the template's designer only. Emits
+    /// `tpl_meta`.
+    pub fn set_template_meta(
+        env: Env,
+        caller: Address,
+        template_id: u32,
+        meta: TemplateMeta,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        template_registry::set_template_meta(&env, &caller, template_id, &meta)
+    }
+
+    /// Returns the metadata stored for `template_id`, if any.
+    pub fn get_template_meta(env: Env, template_id: u32) -> Option<TemplateMeta> {
+        template_registry::get_template_meta(&env, template_id)
+    }
+
+    /// Lists template IDs registered under `category`, paginated by `start`
+    /// and `limit` (bounded by the per-category index cap).
+    pub fn list_templates_by_category(
+        env: Env,
+        category: soroban_sdk::Symbol,
+        start: u32,
+        limit: u32,
+    ) -> Vec<u32> {
+        template_registry::list_templates_by_category(&env, &category, start, limit)
     }
 
     pub fn get_template_hash(env: Env, template_id: u32) -> Option<BytesN<32>> {
@@ -770,6 +1152,7 @@ impl FolderContract {
         template_id: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         template_registry::set_user_template(&env, &owner, template_id)
     }
 
@@ -784,6 +1167,7 @@ impl FolderContract {
         metadata_uri: String,
     ) -> Result<u32, ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         template_registry::submit_template(&env, &designer, &metadata_uri)
     }
 
@@ -794,6 +1178,7 @@ impl FolderContract {
         template_id: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         template_registry::approve_submission(&env, &admin, submission_id, template_id)
     }
 
@@ -804,6 +1189,7 @@ impl FolderContract {
         reason_code: u32,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         template_registry::reject_submission(&env, &admin, submission_id, reason_code)
     }
 
@@ -824,7 +1210,22 @@ impl FolderContract {
         ipfs_cid: String,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::MINTS)?;
         nft_mint::mint_portfolio(&env, &owner, template_id, &ipfs_cid)
+    }
+
+    /// Advisory, read-only preflight for `mint_portfolio`. No auth or writes.
+    pub fn can_mint(
+        env: Env,
+        owner: Address,
+        template_id: u32,
+        ipfs_cid: String,
+    ) -> Result<MintQuote, ContractError> {
+        if !storage::is_initialized(&env) {
+            return Err(ContractError::NotInitialized);
+        }
+        let plan = nft_mint::plan_mint_portfolio(&env, &owner, template_id, &ipfs_cid)?;
+        Ok(MintQuote { royalty: plan.royalty.amount })
     }
 
     /// Claims `folder_name` and mints the owner's portfolio atomically: one
@@ -837,7 +1238,33 @@ impl FolderContract {
         ipfs_cid: String,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::CLAIMS)?;
+        require_feature_enabled(&env, Feature::MINTS)?;
         nft_mint::claim_and_mint(&env, &owner, &folder_name, template_id, &ipfs_cid)
+    }
+
+    /// Like `claim_and_mint`, but lets the caller prepay a longer rent
+    /// horizon: `ttl_ledgers` is the number of ledgers every persistent entry
+    /// created by the claim should stay live for. `None` keeps the default
+    /// horizon (`PERSISTENT_BUMP_AMOUNT`). Values above the host's
+    /// `max_entry_ttl` are rejected with `InvalidTtl`.
+    pub fn claim_and_mint_v2(
+        env: Env,
+        owner: Address,
+        folder_name: String,
+        template_id: u32,
+        ipfs_cid: String,
+        ttl_ledgers: Option<u32>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::claim_and_mint_v2(
+            &env,
+            &owner,
+            &folder_name,
+            template_id,
+            &ipfs_cid,
+            ttl_ledgers,
+        )
     }
 
     pub fn update_portfolio(
@@ -846,7 +1273,132 @@ impl FolderContract {
         ipfs_cid: String,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::UPDATES)?;
         nft_mint::update_portfolio(&env, &owner, &ipfs_cid)
+    }
+
+    /// Updates the owner's portfolio CID and, atomically, the Merkle root of
+    /// its canonical sections. Owner only.
+    pub fn update_portfolio_v2(
+        env: Env,
+        owner: Address,
+        ipfs_cid: String,
+        root: BytesN<32>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::update_portfolio_v2(&env, &owner, &ipfs_cid, &root)
+    }
+
+    /// Returns the Merkle root of `owner`'s portfolio sections, if set.
+    pub fn get_portfolio_root(env: Env, owner: Address) -> Option<BytesN<32>> {
+        storage::get_portfolio_root(&env, &owner)
+    }
+
+    /// Verifies that `leaf` is the section at `index` of `owner`'s portfolio
+    /// Merkle tree. Read-only: verifiers do not need to trust the backend.
+    /// Proofs longer than `MAX_MERKLE_PROOF_LEN` are rejected.
+    pub fn verify_section(
+        env: Env,
+        owner: Address,
+        leaf: Bytes,
+        proof: Vec<BytesN<32>>,
+        index: u32,
+    ) -> Result<bool, ContractError> {
+        nft_mint::verify_section(&env, &owner, &leaf, &proof, index)
+    }
+
+    /// Returns the visibility of `owner`'s portfolio (`Public` when unset).
+    pub fn get_portfolio_visibility(env: Env, owner: Address) -> PortfolioVisibility {
+        storage::get_portfolio_visibility(&env, &owner)
+    }
+
+    /// Sets the visibility of `owner`'s portfolio. Owner only.
+    pub fn set_portfolio_visibility(
+        env: Env,
+        owner: Address,
+        visibility: PortfolioVisibility,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::set_portfolio_visibility(&env, &owner, visibility)
+    }
+
+    /// Publishes a wrapped symmetric key for `viewer` to read `owner`'s
+    /// private portfolio. Owner only; `wrapped_key` is bounded in size and is
+    /// never emitted in events.
+    pub fn grant_access(
+        env: Env,
+        owner: Address,
+        viewer: Address,
+        wrapped_key: Bytes,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::grant_access(&env, &owner, &viewer, &wrapped_key)
+    }
+
+    /// Revokes `viewer`'s access grant for `owner`'s portfolio. Owner only.
+    /// Revocation does not un-share content already downloaded; key rotation
+    /// is the real revocation.
+    pub fn revoke_access(
+        env: Env,
+        owner: Address,
+        viewer: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::revoke_access(&env, &owner, &viewer)
+    }
+
+    /// Returns the wrapped key granted by `owner` to `viewer`, if any.
+    pub fn get_grant(env: Env, owner: Address, viewer: Address) -> Option<Bytes> {
+        nft_mint::get_grant(&env, &owner, &viewer)
+    }
+
+
+    /// Advisory, read-only preflight for `update_portfolio`. No auth or writes.
+    pub fn can_update(
+        env: Env,
+        owner: Address,
+        ipfs_cid: String,
+    ) -> Result<UpdateQuote, ContractError> {
+        if !storage::is_initialized(&env) {
+            return Err(ContractError::NotInitialized);
+        }
+        let plan = nft_mint::plan_update_portfolio(&env, &owner, &ipfs_cid)?;
+        Ok(UpdateQuote { previous_cid: plan.previous_cid })
+    }
+
+
+    /// Updates the portfolio of the owner derived from `owner_pubkey` using an
+    /// off-chain ed25519 signature over `(contract, network, owner, cid,
+    /// nonce, deadline)`. Any relayer may submit; the owner pays no fees.
+    /// `nonce` must be the owner's next monotonic nonce and `deadline` is a
+    /// ledger sequence after which the signature is rejected.
+    pub fn update_portfolio_signed(
+        env: Env,
+        owner_pubkey: BytesN<32>,
+        ipfs_cid: String,
+        nonce: u64,
+        deadline: u32,
+        sig: BytesN<64>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        nft_mint::update_portfolio_signed(
+            &env,
+            &owner_pubkey,
+            &ipfs_cid,
+            nonce,
+            Ledgers::new(deadline),
+            &sig,
+        )
+    }
+
+    /// Applies a bounded batch of signed portfolio updates atomically. The
+    /// batch size is capped at `MAX_SIGNED_UPDATE_BATCH`.
+    pub fn batch_update_signed(
+        env: Env,
+        updates: Vec<SignedUpdate>,
+    ) -> Result<u32, ContractError> {
+        require_initialized(&env)?;
+        nft_mint::batch_update_signed(&env, &updates)
     }
 
     /// Sets the minimum number of ledgers between portfolio updates per owner
@@ -865,6 +1417,30 @@ impl FolderContract {
     /// premium tiers). Pure read: no state is written.
     pub fn get_fee_mode(env: Env) -> u32 {
         storage::get_fee_mode(&env)
+    }
+
+    /// Configures the global and per-sponsor claim throughput limits.
+    /// `window_ledgers == 0` disables limiting. Queued behind the admin
+    /// timelock and applied by `execute_admin_change`.
+    pub fn set_claim_limits(
+        env: Env,
+        admin: Address,
+        max_claims_per_window: u32,
+        window_ledgers: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        access_control::require_admin(&env, &admin)?;
+        access_control::queue_claim_limits(
+            &env,
+            &admin,
+            max_claims_per_window,
+            window_ledgers,
+        )
+    }
+
+    /// Returns the active claim throughput limits, if configured.
+    pub fn get_claim_limits(env: Env) -> Option<ClaimLimits> {
+        storage::get_claim_limits(&env)
     }
 
     /// Minimum number of ledgers between portfolio updates (0 = unlimited).
@@ -896,6 +1472,7 @@ impl FolderContract {
         owner: Address,
     ) -> Result<u64, ContractError> {
         require_initialized(&env)?;
+        require_feature_enabled(&env, Feature::MINTS)?;
         nft_mint::backfill_token_id(&env, &admin, &owner)
     }
 
@@ -907,9 +1484,46 @@ impl FolderContract {
 
     /// Returns `true` when `owner` has a portfolio that is not `Hidden`.
     /// `Flagged` portfolios still verify (the flag is advisory and surfaced
-    /// through `get_portfolio_status`); `Hidden` ones do not.
+    /// through `get_portfolio_status`); `Hidden` ones do not. Private
+    /// portfolios verify as `true` only for their owner; other viewers must
+    /// hold a grant.
     pub fn verify_portfolio(env: Env, owner: Address) -> Result<bool, ContractError> {
         nft_mint::verify_portfolio(&env, &owner)
+    }
+
+    /// Visibility-aware verification: returns `true` when `viewer` may verify
+    /// `owner`'s portfolio. Public portfolios verify for everyone (unless
+    /// `Hidden`); private portfolios verify only for the owner or a viewer
+    /// holding an active grant.
+    pub fn verify_portfolio_for(
+        env: Env,
+        owner: Address,
+        viewer: Address,
+    ) -> Result<bool, ContractError> {
+        nft_mint::verify_portfolio_for(&env, &owner, &viewer)
+    }
+
+
+    // ── Import ────────────────────────────────────────────────────────────────
+
+    /// Admin-only bulk import of state records into a fresh deployment. Only
+    /// callable during the `Importing` phase; writes records without fees and
+    /// emits only `imported`. Records the snapshot root for later
+    /// verification.
+    pub fn import_batch(
+        env: Env,
+        admin: Address,
+        records: Vec<ImportRecord>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        storage::import_batch(&env, &admin, &records)
+    }
+
+    /// Admin-only: ends the `Importing` phase and permanently disables
+    /// `import_batch`. Emits `import_done`.
+    pub fn finish_import(env: Env, admin: Address) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        storage::finish_import(&env, &admin)
     }
 
     // ── Config ────────────────────────────────────────────────────────────────
@@ -960,6 +1574,29 @@ impl FolderContract {
     /// extended (missing keys are skipped).
     pub fn extend_owner_ttl(env: Env, owner: Address) -> u32 {
         storage::extend_owner_ttl(&env, &owner)
+    }
+
+    /// Extends the TTL of all persistent keys belonging to `owner` to
+    /// `ledgers` ledgers from now, bounded by the host's `max_entry_ttl`.
+    /// Callable without auth; does not modify any data. Returns the number of
+    /// keys extended (missing keys are skipped). Fails with `InvalidTtl` when
+    /// `ledgers` is zero or exceeds `max_entry_ttl`.
+    pub fn extend_owner_ttl_to(
+        env: Env,
+        owner: Address,
+        ledgers: u32,
+    ) -> Result<u32, ContractError> {
+        storage::extend_owner_ttl_to(&env, &owner, ledgers)
+    }
+
+
+    /// Extends the TTL of all persistent keys for each owner in `owners`,
+    /// skipping missing keys. The batch is capped at
+    /// `MAX_EXTEND_OWNERS_BATCH`. Callable without auth; returns the number of
+    /// keys extended.
+    pub fn extend_owners_ttl(env: Env, owners: Vec<Address>) -> Result<u32, ContractError> {
+        require_initialized(&env)?;
+        storage::extend_owners_ttl(&env, &owners)
     }
 
     /// Extends the TTL of the template entry and the template list. Callable
