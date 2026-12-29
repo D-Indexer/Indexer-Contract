@@ -85,3 +85,14 @@ privileged role calls `access_control::require_not_blocked(env, &[...])`, which 
 - Add a new admin before removing an old one, using the queued admin change flow.
 - Monitor `adm_add` / `adm_rm` events: any admin-set change not preceded by a matching `adm_ex`
   is flagged by `scripts/admin_monitor.py`.
+# Event privacy
+
+Contract events are permanently public. Integrators must never place email addresses, phone
+numbers, secrets, or other personal data in record values. The event payload classification is:
+
+| Payload | Classification | Guidance |
+| --- | --- | --- |
+| Folder owner and payment address | Public by design | Treat as permanently public. |
+| Record values and metadata | Sensitive | Store a digest in events; retrieve current values through getters. |
+| Guardian and recovery relationships | Sensitive | Emit counts/status, not complete social graphs. |
+
