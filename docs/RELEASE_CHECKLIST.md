@@ -9,6 +9,7 @@
 - [ ] `errors.json` is current (`make errors-json`); the release workflow attaches it.
 - [ ] If `soroban-sdk`, the Stellar CLI or the Rust toolchain changed: run
       `./scripts/sdk-compat.sh <previous release tag>` and paste the report into the PR.
+      The open `sdk-canary` issue, if any, lists what the newest SDK and CLI are known to break.
 - [ ] `docs/EVENTS.md` matches `src/events.rs`, and the backend has been told about any event change.
 - [ ] Deploy to testnet with `./scripts/deploy.sh testnet` and commit `deployments/testnet.json`.
 - [ ] `./scripts/smoke-testnet.sh` passes against the new deployment.

@@ -1,0 +1,23 @@
+groups:
+  - name: indexer-contract
+    rules:
+      - alert: IndexerCriticalEntryTtlLow
+        expr: indexer_ttl_headroom_ledgers < (14 * 17280)
+        for: 15m
+        labels: {severity: warning}
+        annotations: {summary: "A critical contract entry expires within 14 days"}
+      - alert: IndexerAdminOperationPending
+        expr: indexer_pending_admin_operations > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "A timelocked admin operation is pending"}
+      - alert: IndexerTransactionFailuresSpiking
+        expr: sum by (error_code) (rate(indexer_transaction_failures_total[10m])) > 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "Contract transaction failures are increasing"}
+      - alert: IndexerTreasuryReconciliationMismatch
+        expr: indexer_treasury_reconciliation_mismatch > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "Treasury reconciliation does not match the ledger"}

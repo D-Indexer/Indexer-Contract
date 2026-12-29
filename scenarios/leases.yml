@@ -1,0 +1,5 @@
+name: leases
+description: Seed users with active leases for local UI development.
+actions:
+  - claim_folder
+  - mint_portfolio

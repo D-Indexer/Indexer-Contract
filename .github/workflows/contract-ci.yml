@@ -81,8 +81,24 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
-      - name: Instance-storage budget gate
-        run: cargo test --locked storage_budget -- --nocapture
+      - name: Storage migration property tests
+        run: cargo test --workspace --locked --features testutils -- storage::migration_property
+
+      - name: Persistent key TTL coverage test
+        run: cargo test --workspace --locked --features testutils -- storage::ttl_coverage
+
+      - name: Max-fill read resource budget tests
+        run: cargo test --workspace --locked --features testutils -- resource_budget
+
+      - name: Fuzz target smoke run (legacy-to-current migration)
+        run: |
+          cargo install cargo-fuzz --locked --version 0.12.0
+          cargo fuzz build storage_migration
+          cargo fuzz run storage_migration -- -runs=2000 -max_len=4096
+
+
+      - name: Generated auth matrix tests
+        run: cargo test --workspace --locked -- auth_matrix
 
       - name: Replay crate tests
         run: cargo test -p replay --locked
@@ -109,11 +125,25 @@ jobs:
       - name: events.schema.json matches src/events.rs
         run: python3 scripts/events_schema.py --check
 
+      - name: Auth matrix meta covers every exported function
+        run: python3 scripts/auth_matrix.py --check
+
+      - name: Generated auth matrix tests are up to date
+        run: python3 scripts/auth_matrix.py --check-generated
+
+      - name: Event schema validation and topic coverage
+        run: |
+          python3 scripts/events_schema.py --check
+          python3 scripts/events_schema.py --coverage-report
+
       - name: README constant tables match src/constants.rs
         run: python3 scripts/constants_docs.py --check
 
       - name: Deployment records match deployments/schema.json
         run: python3 scripts/validate_deployments.py
+
+      - name: Validation vectors match the generator
+        run: python3 scripts/gen_validation_vectors.py --check
 
       - name: Script unit tests (TTL monitor, deploy.sh with mocked stellar, schema, ledger backfill)
         run: python3 -m unittest discover -s scripts/tests
@@ -166,6 +196,16 @@ jobs:
 
       - name: Build folder-validation-js for wasm32-unknown-unknown
         run: cargo build -p folder-validation-js --target wasm32-unknown-unknown --locked --release
+
+      - name: Conformance vectors against the JS build
+        run: |
+          # The CLI must match the wasm-bindgen version in Cargo.lock.
+          VERSION="$(cargo metadata --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')"
+          cargo install --locked wasm-bindgen-cli --version "$VERSION"
+          wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/pkg" \
+            target/wasm32-unknown-unknown/release/folder_validation_js.wasm
+          node crates/folder-validation-js/tests/vectors.cjs "$RUNNER_TEMP/pkg"
 
       - name: Upload folder-validation-js artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -328,6 +368,20 @@ jobs:
 
       - name: Workflow audit
         run: ./scripts/check-workflows.sh
+
+  econ-sim:
+    name: economic simulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Simulator tests and docs/ECONOMICS.md freshness
+        run: make econ-check
 
   smoke-testnet:
     name: testnet smoke test

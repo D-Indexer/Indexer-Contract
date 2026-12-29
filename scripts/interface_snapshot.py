@@ -20,7 +20,9 @@ Breaking changes:
   - removed struct field, changed field type, reordered fields
   - removed enum variant, changed variant value
   - removed error variant, changed error code
+  - removed union case, changed union case payload
   - removed event field, changed event field type, reordered event fields
+  - changed event topics or event data format
 Additive changes:
   - new function, struct, enum, error enum, event, type alias
   - new struct field appended at the end
@@ -37,6 +39,43 @@ import sys
 SNAPSHOT_VERSION = 1
 
 
+# `ScSpecEntry` JSON key -> snapshot section.
+SPEC_SECTIONS = {
+    "function_v0": "functions",
+    "udt_struct_v0": "structs",
+    "udt_union_v0": "unions",
+    "udt_enum_v0": "enums",
+    "udt_error_enum_v0": "error_enums",
+    "event_v0": "events",
+}
+
+
+def from_spec_entries(entries: list) -> dict:
+    """Group the CLI's flat `ScSpecEntry` array into the sections used here.
+
+    An unknown entry kind is an error: dropping it would hide an interface
+    change introduced by a newer SDK or CLI.
+    """
+    raw: dict = {section: [] for section in SPEC_SECTIONS.values()}
+    for entry in entries:
+        for kind, value in entry.items():
+            if kind not in SPEC_SECTIONS:
+                raise ValueError(f"unknown contract spec entry kind: {kind}")
+            item = dict(value)
+            if kind == "function_v0":
+                item["outputs"] = [{"type": t} for t in value.get("outputs") or []]
+            elif kind == "event_v0":
+                item["fields"] = value.get("params")
+            elif kind == "udt_union_v0":
+                item["cases"] = [
+                    {"name": case.get("name"), "type": case.get("type") or []}
+                    for wrapped in value.get("cases") or []
+                    for case in wrapped.values()
+                ]
+            raw[SPEC_SECTIONS[kind]].append(item)
+    return raw
+
+
 def run_interface(wasm: pathlib.Path) -> dict:
     proc = subprocess.run(
         ["stellar", "contract", "info", "interface", "--wasm", str(wasm), "--output", "json"],
@@ -44,7 +83,8 @@ def run_interface(wasm: pathlib.Path) -> dict:
         capture_output=True,
         text=True,
     )
-    return json.loads(proc.stdout)
+    raw = json.loads(proc.stdout)
+    return from_spec_entries(raw) if isinstance(raw, list) else raw
 
 
 def _sorted_by_name(items):
@@ -62,6 +102,7 @@ def find_duplicates(raw: dict) -> list:
     sections = (
         ("function", "functions"),
         ("struct", "structs"),
+        ("union", "unions"),
         ("enum", "enums"),
         ("error enum", "error_enums"),
         ("event", "events"),
@@ -122,11 +163,24 @@ def _normalise_error(item: dict) -> dict:
     }
 
 
+def _normalise_union(item: dict) -> dict:
+    return {
+        "name": item.get("name"),
+        "cases": [
+            {"name": c.get("name"), "type": c.get("type")} for c in item.get("cases") or []
+        ],
+        "doc": item.get("doc") or "",
+    }
+
+
 def _normalise_event(item: dict) -> dict:
     return {
         "name": item.get("name"),
+        "prefix_topics": item.get("prefix_topics") or [],
+        "data_format": item.get("data_format"),
         "fields": [
-            {"name": f.get("name"), "type": f.get("type")} for f in item.get("fields") or []
+            {"name": f.get("name"), "type": f.get("type"), "location": f.get("location")}
+            for f in item.get("fields") or []
         ],
         "doc": item.get("doc") or "",
     }
@@ -144,6 +198,7 @@ def normalise(raw: dict) -> dict:
             _normalise_function(fn) for fn in _sorted_by_name(raw.get("functions"))
         ],
         "structs": [_normalise_struct(s) for s in _sorted_by_name(raw.get("structs"))],
+        "unions": [_normalise_union(u) for u in _sorted_by_name(raw.get("unions"))],
         "enums": [_normalise_enum(e) for e in _sorted_by_name(raw.get("enums"))],
         "error_enums": [
             _normalise_error(e) for e in _sorted_by_name(raw.get("error_enums"))
@@ -234,11 +289,20 @@ def _compare_enum(kind, name, base, head, changes):
     _diff_ordered_fields("enum", name, base["cases"], head["cases"], changes)
 
 
+def _compare_union(kind, name, base, head, changes):
+    _diff_ordered_fields("union", name, base["cases"], head["cases"], changes)
+
+
 def _compare_error(kind, name, base, head, changes):
     _diff_ordered_fields("error enum", name, base["cases"], head["cases"], changes)
 
 
 def _compare_event(kind, name, base, head, changes):
+    for key in ("prefix_topics", "data_format"):
+        if base.get(key) != head.get(key):
+            changes.append(
+                ("breaking", f"event `{name}`: {key} changed ({base.get(key)} -> {head.get(key)})")
+            )
     _diff_ordered_fields("event", name, base["fields"], head["fields"], changes)
 
 
@@ -253,6 +317,7 @@ def diff(base: dict, head: dict) -> list:
     changes: list = []
     _diff_named("function", base.get("functions"), head.get("functions"), changes, _compare_function)
     _diff_named("struct", base.get("structs"), head.get("structs"), changes, _compare_struct)
+    _diff_named("union", base.get("unions"), head.get("unions"), changes, _compare_union)
     _diff_named("enum", base.get("enums"), head.get("enums"), changes, _compare_enum)
     _diff_named("error enum", base.get("error_enums"), head.get("error_enums"), changes, _compare_error)
     _diff_named("event", base.get("events"), head.get("events"), changes, _compare_event)
