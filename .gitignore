@@ -4,3 +4,4 @@
 !*.optimized.wasm
 __pycache__/
 /deploy-out
+/.drills/
