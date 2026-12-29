@@ -32,8 +32,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "fuzz_differential"
-path = "fuzz_targets/fuzz_differential.rs"
+name = "fuzz_migration"
+path = "fuzz_targets/fuzz_migration.rs"
 test = false
 doc = false
 bench = false
