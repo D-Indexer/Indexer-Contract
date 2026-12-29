@@ -1,4 +1,4 @@
-.PHONY: econ-sim econ-check errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build wasm-hash-file repro-wasm ttl-coverage perf-budget
+.PHONY: econ-sim econ-check errors-json errors-lock readme readme-check sdk-compat sdk-guard lockfile-check build-js help fmt fmt-check cargo-check clippy test build-wasm build-optimized optimize-wasm wasm-hash script-check snapshot-list check clean docker-build wasm-hash-file repro-wasm ttl-coverage perf-budget auth-matrix auth-matrix-check auth-matrix-test events-schema events-schema-check
 
 STELLAR_CLI_VERSION ?= 28.1.0
 WASM_OUT_DIR := target/stellar
@@ -38,6 +38,11 @@ help:
 	@echo "  econ-sim      Re-run the economic parameter sweeps and docs/ECONOMICS.md tables"
 	@echo "  econ-check    Test the economic simulator and fail when its results are stale"
 	@echo "  snapshot-list List tracked Soroban auth snapshots"
+	@echo "  auth-matrix   Regenerate the generated auth matrix tests from docs/functions.meta.yaml"
+	@echo "  auth-matrix-check Fail when docs/functions.meta.yaml is missing an exported function or the generated tests are stale"
+	@echo "  auth-matrix-test Run the generated auth matrix tests"
+	@echo "  events-schema Regenerate events.schema.json from the contract sources"
+	@echo "  events-schema-check Fail when events.schema.json is stale"
 	@echo "  mutants       Run cargo-mutants with mutants.toml"
 	@echo "  check         Run local pre-PR gates"
 	@echo "  docker-build  Build optimized WASM in the pinned container -> $(DOCKER_WASM)"
@@ -121,7 +126,7 @@ script-check:
 	python3 scripts/test_errors_json.py
 	python3 scripts/errors_json.py --check
 	python3 scripts/gen_readme_tables.py --check
-	python3 scripts/gen_validation_vectors.py --check
+python3 scripts/gen_validation_vectors.py --check scripts/auth_matrix.py scripts/events_schema.py
 
 errors-json:
 	python3 scripts/errors_json.py
@@ -169,9 +174,7 @@ events-schema:
 events-schema-check:
 	python3 scripts/events_schema.py --check
 
-network-limits:
-	python3 scripts/fetch_network_limits.py --network "$${NETWORK:?set NETWORK=testnet or mainnet}" --rpc "$${RPC_URL:?set RPC_URL}" 
-
+network-limits: python3 scripts/fetch_network_limits.py --network "$${NETWORK:?set NETWORK=testnet or mainnet}" --rpc "$${RPC_URL:?set RPC_URL}" # Regenerate the generated auth matrix tests from docs/functions.meta.yaml. auth-matrix: scripts/auth_matrix.py Fail when an exported function has no meta entry drift. auth-matrix-check: --check Run only tests. auth-matrix-test: cargo test --locked auth_matrix
 preflight-test:
 	./scripts/tests/test-mainnet-preflight.sh
 
@@ -192,7 +195,7 @@ snapshot-check:
 		exit 1; \
 	}
 
-check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check sdk-guard lockfile-check errors-lock econ-check ttl-coverage perf-budget
+check: fmt-check cargo-check clippy test snapshot-check build-wasm script-check sdk-guard lockfile-check errors-lock econ-check ttl-coverage perf-budget auth-matrix-check events-schema-check
 
 # Reproducible build in the pinned linux/amd64 image (see Dockerfile).
 docker-build:

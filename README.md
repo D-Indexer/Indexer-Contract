@@ -128,6 +128,15 @@ The tables below are generated from the contract spec embedded in the optimized 
 `docs/functions.meta.yaml`. Do not edit them by hand: run `make readme` after changing the
 interface. CI runs `scripts/gen_readme_tables.py --check` and fails on drift.
 
+`docs/functions.meta.yaml` is also the source of the authorization matrix. Every exported
+function has an entry declaring `kind: read|write` and either `signers: [arg names]` (the
+arguments that must authorize the call) or `signers: none`. CI fails when an exported function
+has no meta entry. The auth tests are generated from this file: for each write, the generated
+test invokes the function with `mock_auths` covering only the declared signers and asserts it
+succeeds up to the auth check, then removes each signer in turn and asserts an auth failure,
+and asserts that `env.auths()` equals exactly the declared signers. Adding a write therefore
+requires a meta entry and gets an auth test automatically.
+
 <!-- BEGIN GENERATED:functions -->
 | Function | Arguments | Signer | Event | Errors |
 |---|---|---|---|---|
@@ -633,7 +642,9 @@ The contract keeps no history or enumerable lists of users. The backend builds i
 
 [docs/EVENTS.md](docs/EVENTS.md) is the contract between this repo and the backend: the field
 order of every event, compatibility rules, recommended handling and real testnet output. Any PR
-that changes `src/events.rs` must update it.
+that changes `src/events.rs` must update it. Every event emitted anywhere in the test suite is
+validated against `events.schema.json` (topic arity, field count and field types), and the test
+run reports which topics were never emitted, so a schema violation fails CI.
 
 ## Repository layout
 
@@ -655,6 +666,8 @@ that changes `src/events.rs` must update it.
 | `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py`, `stellar_toml.py` |
 | `verifiers/` | Reference linked-domain verifiers (TypeScript and Python) with fixtures |
 | `scripts/` | `deploy.sh`, `smoke-testnet.sh`, `multisig-admin-demo.sh`, `restore-owner.sh`, `ttl_keeper.py`, `template_cids.py`, `interface_snapshot.py`, `events_schema.py`, `errors_json.py` |
+| `src/test.rs`, `test_snapshots/` | Unit tests, generated auth tests and tracked auth snapshots |
+| `docs/functions.meta.yaml` | Per-function `kind` and `signers` declarations; drives the README tables and the generated auth matrix |
 | `templates/` | Template metadata JSON and its CID manifest |
 | `deployments/` | Deployment records per network |
 
@@ -720,7 +733,8 @@ Script tests (mocked HTTP gateway and mocked `stellar` CLI): `make script-test`.
 
 1. Pick an issue labelled `good first issue`, `medium` or `hard` and comment that you're taking it.
 2. Branch from `main` and run `make check` before you push. CI runs the same gates.
-3. If you change a public function, event or error, update `docs/functions.meta.yaml`, run
+3. If you change a public function, event or error, update `docs/functions.meta.yaml` (including
+   its `kind` and `signers` fields, which drive the generated authorization matrix), run
    `make readme` to regenerate the tables in this README, and update
    [docs/EVENTS.md](docs/EVENTS.md) in the same PR. Never renumber errors or reorder event fields.
    New errors are appended above the current maximum and recorded in `errors.lock.json`
