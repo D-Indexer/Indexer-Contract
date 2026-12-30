@@ -163,31 +163,17 @@ fn recovery_ready_at(env: &Env, recovery: &Recovery) -> Seconds {
     initiated_at.saturating_add(Seconds::new(RECOVERY_DELAY_SECONDS))
 }
 
-pub fn cancel_recovery(
-    env: &Env,
-    caller: &Address,
-    request_id: u32,
-) -> Result<(), ContractError> {
-    caller.require_auth();
-    let request =
-        storage::get_recovery_request(env, request_id).ok_or(ContractError::RecoveryNotFound)?;
-    let config = storage::get_guardians(env, &request.owner);
-    if caller == &request.owner {
-        if let Some(cfg) = &config {
-            if !owner_cancel_permitted(
-                request.approvals.len(),
-                request.threshold,
-                cfg.guardians.len(),
-            ) {
-                return Err(ContractError::RecoveryUncancellable);
-            }
-        }
-    } else {
-        let is_guardian = config
-            .as_ref()
-            .is_some_and(|cfg| cfg.guardians.contains(caller));
-        if !is_guardian {
-            return Err(ContractError::NotGuardian);
+/// The owner key can veto a recovery, which defends against colluding
+/// guardians. A stolen owner key must not be able to veto forever, so once a
+/// supermajority of guardians has approved (see the recovery escalation ADR)
+/// the recovery is uncancellable by the owner key.
+pub fn cancel_recovery(env: &Env, owner: &Address) -> Result<(), ContractError> {
+    require_owner(env, owner)?;
+    let recovery = storage::get_recovery(env, owner).ok_or(ContractError::RecoveryNotFound)?;
+    if let Some(config) = storage::get_guardians(env, owner) {
+        if recovery.approvals.len() >= override_threshold(config.threshold, config.guardians.len())
+        {
+            return Err(ContractError::RecoveryUncancellable);
         }
     }
     storage::remove_recovery_request(env, request_id);
