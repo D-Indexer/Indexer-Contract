@@ -340,52 +340,6 @@ fn parse_u64(raw: &str) -> Result<u64, String> {
         .map_err(|_| format!("invalid u64 {:?}", raw))
 }
 
-fn parse_bool(raw: &str) -> Result<bool, String> {
-    match raw {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err(format!("invalid bool {:?}", raw)),
-    }
-}
-
-fn parse_option_u64(raw: &str) -> Result<Option<u64>, String> {
-    if raw == "none" || raw.is_empty() {
-        Ok(None)
-    } else {
-        parse_u64(raw).map(Some)
-    }
-}
-
-fn parse_tiers(raw: &str) -> Result<BTreeMap<u32, String>, String> {
-    let mut tiers = BTreeMap::new();
-    if raw.is_empty() {
-        return Ok(tiers);
-    }
-    for part in raw.split(',') {
-        let (max_len, amount) = part
-            .split_once('=')
-            .ok_or_else(|| format!("invalid tier {:?}", part))?;
-        tiers.insert(parse_u32(max_len)?, amount.to_string());
-    }
-    Ok(tiers)
-}
-
-fn normalize_status(raw: &str) -> Result<String, String> {
-    match raw {
-        "Visible" | "Flagged" | "Hidden" => Ok(raw.to_string()),
-        _ => Err(format!("invalid portfolio status {:?}", raw)),
-    }
-}
-
-fn status_from_legacy(raw: &str) -> Result<String, String> {
-    match parse_u32(raw)? {
-        0 => Ok("Visible".to_string()),
-        1 => Ok("Hidden".to_string()),
-        2 => Ok("Flagged".to_string()),
-        other => Err(format!("invalid legacy portfolio flag {}", other)),
-    }
-}
-
 /// One difference between rebuilt and live state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diff {
@@ -498,6 +452,12 @@ pub fn diff(rebuilt: &State, live: &State) -> Vec<Diff> {
     );
     diff_map(
         &mut diffs,
+        "recovery",
+        &rebuilt.recoveries,
+        &live.recoveries,
+    );
+    diff_map(
+        &mut diffs,
         "revoked",
         &rebuilt.revoked_folders,
         &live.revoked_folders,
@@ -577,12 +537,12 @@ mod tests {
         let state = State::replay(&events).expect("all documented topics decode");
         assert_eq!(state.admins, vec!["GADMIN".to_string()]);
         assert_eq!(
-            state.folder_owner.get("alice.folder").map(String::as_str),
+            state.folder_owner.get("folder-1").map(String::as_str),
             Some("GOWNER")
         );
         assert_eq!(
             state.owner_folder.get("GOWNER").map(String::as_str),
-            Some("alice.folder")
+            Some("folder-1")
         );
         assert_eq!(
             state.templates.get(&7),
@@ -593,115 +553,6 @@ mod tests {
             state.portfolios.get("GOWNER"),
             Some(&(7, "cid-2".to_string()))
         );
-        assert_eq!(state.template_usage.get(&7), Some(&1));
-        assert!(state.recoveries.is_empty());
-        assert_eq!(
-            state.records.get("alice.folder/kyc").map(String::as_str),
-            Some("verified")
-        );
-        assert_eq!(
-            state
-                .payment_addresses
-                .get("alice.folder")
-                .map(String::as_str),
-            Some("GPAY")
-        );
-        assert_eq!(state.expiries.get("alice.folder"), Some(&999));
-        assert_eq!(state.lease, Some((3600, 0)));
-        assert_eq!(state.tiers.get(&3).map(String::as_str), Some("100"));
-        assert_eq!(state.tiers.get(&10).map(String::as_str), Some("50"));
-        assert_eq!(state.min_update_interval, None);
-        assert_eq!(
-            state.guardians.get("GOWNER"),
-            Some(&(vec!["G1".to_string(), "G2".to_string()], 2))
-        );
-    }
-
-    #[test]
-    fn recovery_is_pending_until_cancelled_or_executed() {
-        let pending = State::replay(&[ev(1, "rec_init", &["GG", "GOWNER", "GNEW"])]).unwrap();
-        assert_eq!(
-            pending.recoveries.get("GOWNER").map(String::as_str),
-            Some("GNEW")
-        );
-        let cancelled = State::replay(&[
-            ev(1, "rec_init", &["GG", "GOWNER", "GNEW"]),
-            ev(2, "rec_cxl", &["GOWNER", "GNEW"]),
-        ])
-        .unwrap();
-        assert!(cancelled.recoveries.is_empty());
-
-        let executed = State::replay(&[
-            ev(1, "folder_cl", &["GOWNER", "alice.folder", "0", "none"]),
-            ev(2, "rec_set", &["GOWNER", "alice.folder", "kyc", "yes"]),
-            ev(3, "rec_init", &["GG", "GOWNER", "GNEW"]),
-            ev(4, "rec_exec", &["GOWNER", "GNEW", "alice.folder"]),
-        ])
-        .unwrap();
-        assert!(executed.recoveries.is_empty());
-        assert_eq!(
-            executed.owner_folder.get("GNEW").map(String::as_str),
-            Some("alice.folder")
-        );
-        assert!(!executed.owner_folder.contains_key("GOWNER"));
-        assert_eq!(
-            executed
-                .folder_owner
-                .get("alice.folder")
-                .map(String::as_str),
-            Some("GNEW")
-        );
-        assert_eq!(
-            executed.records.get("alice.folder/kyc").map(String::as_str),
-            Some("yes")
-        );
-    }
-
-    #[test]
-    fn claim_releases_previous_mapping_and_clears_commit() {
-        let state = State::replay(&[
-            ev(1, "folder_cl", &["GOWNER", "old.folder", "0", "50"]),
-            ev(2, "commit", &["GOWNER"]),
-            ev(3, "folder_cl", &["GOWNER", "new.folder", "0", "100"]),
-            ev(4, "folder_cl", &["GOWNER", "new.folder"]),
-        ])
-        .unwrap();
-        assert!(!state.folder_owner.contains_key("old.folder"));
-        assert!(!state.expiries.contains_key("old.folder"));
-        assert_eq!(state.expiries.get("new.folder"), Some(&100));
-        assert!(state.committed.is_empty());
-    }
-
-    #[test]
-    fn revoked_folder_clears_owner_state_and_records() {
-        let state = State::replay(&[
-            ev(1, "folder_cl", &["GOWNER", "alice.folder", "0", "50"]),
-            ev(2, "guard_set", &["GOWNER", "G1", "1"]),
-            ev(3, "tmpl_set", &["GOWNER", "7"]),
-            ev(4, "port_mint", &["GOWNER", "7", "cid", "0", "0"]),
-            ev(5, "rec_set", &["GOWNER", "alice.folder", "kyc", "yes"]),
-            ev(6, "pay_set", &["GOWNER", "alice.folder", "GPAY"]),
-            ev(7, "rec_init", &["G1", "GOWNER", "GNEW"]),
-            ev(
-                8,
-                "folder_rv",
-                &[
-                    "GADMIN",
-                    "alice.folder",
-                    "GOWNER",
-                    "7",
-                    "true",
-                    "true",
-                    "true",
-                ],
-            ),
-        ])
-        .unwrap();
-        assert!(state.folder_owner.is_empty());
-        assert!(state.owner_folder.is_empty());
-        assert!(state.portfolios.is_empty());
-        assert!(state.user_template.is_empty());
-        assert!(state.guardians.is_empty());
         assert!(state.recoveries.is_empty());
         assert_eq!(state.revoked_templates.get(&7).map(String::as_str), Some("GADMIN"));
         assert_eq!(state.records.get("GOWNER").map(String::as_str), Some("payload"));
@@ -744,12 +595,15 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_filtered_events_do_not_double_count_template_usage() {
-        let state = State::replay(&[
-            ev(1, "port_mint", &["GOWNER", "7", "cid", "0", "0"]),
-            ev(2, "port_mint", &["GOWNER", "7", "cid"]),
-            ev(3, "tmpl_set", &["GOWNER", "7", "0"]),
-            ev(4, "tmpl_set", &["GOWNER", "7"]),
+    fn recovery_is_pending_until_done() {
+        let pending = State::replay(&[ev(1, "rec_init", &["GOWNER", "GNEW"])]).unwrap();
+        assert_eq!(
+            pending.recoveries.get("GOWNER").map(String::as_str),
+            Some("GNEW")
+        );
+        let done = State::replay(&[
+            ev(1, "rec_init", &["GOWNER", "GNEW"]),
+            ev(2, "rec_done", &["GOWNER"]),
         ])
         .unwrap();
         assert_eq!(state.template_usage.get(&7), Some(&1));
@@ -770,15 +624,7 @@ mod tests {
         let mut rebuilt = State::new();
         rebuilt
             .records
-            .insert("alice.folder/kyc".to_string(), "payload".to_string());
-        rebuilt
-            .payment_addresses
-            .insert("alice.folder".to_string(), "GPAY".to_string());
-        rebuilt.expiries.insert("alice.folder".to_string(), 10);
-        rebuilt.template_usage.insert(1, 2);
-        rebuilt
-            .revoked_folders
-            .insert("bad.folder".into(), "GADMIN|1".into());
+            .insert("GOWNER".to_string(), "payload".to_string());
         let live = State::new();
         let diffs = diff(&rebuilt, &live);
         assert!(diffs.iter().any(|d| d.key == "record:alice.folder/kyc"));

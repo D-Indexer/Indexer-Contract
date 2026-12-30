@@ -94,11 +94,7 @@ pub fn liabilities(env: &Env, token: &Address) -> i128 {
 pub fn withdrawable_balance(env: &Env, token: &Address) -> i128 {
     let balance = treasury_balance(env, token);
     let owed = liabilities(env, token);
-    if balance > owed {
-        balance - owed
-    } else {
-        0
-    }
+    crate::money_core::withdrawable(balance, owed)
 }
 
 pub fn treasury_reconciliation(env: &Env, token: &Address) -> (i128, i128) {
@@ -109,11 +105,7 @@ fn day_window(env: &Env) -> u32 {
     env.ledger().sequence() / LEDGER_DAY_SEQUENCE
 }
 
-fn check_withdrawable(
-    env: &Env,
-    token: &Address,
-    amount: i128,
-) -> Result<(), ContractError> {
+fn check_withdrawable(env: &Env, token: &Address, amount: i128) -> Result<(), ContractError> {
     if amount <= 0 || amount > MAX_WITHDRAW_PER_CALL {
         return Err(ContractError::InvalidAmount);
     }
@@ -122,10 +114,104 @@ fn check_withdrawable(
     }
     let day = day_window(env);
     let used = storage::get_daily_withdrawn(env, token, day);
-    let new_total = used.checked_add(amount).ok_or(ContractError::InvalidAmount)?;
+    let new_total = crate::money_core::daily_withdraw_total(used, amount, MAX_WITHDRAW_PER_DAY)
+        .ok_or(ContractError::DailyWithdrawLimitExceeded)?;
     if new_total > MAX_WITHDRAW_PER_DAY {
         return Err(ContractError::DailyWithdrawLimitExceeded);
     }
+    Ok(())
+}
+
+fn perform_withdraw(
+    env: &Env,
+    token: &Address,
+    amount: i128,
+) -> Result<(), ContractError> {
+    check_withdrawable(env, token, amount)?;
+    let day = day_window(env);
+    let used = storage::get_daily_withdrawn(env, token, day);
+    let new_total = crate::money_core::daily_withdraw_total(used, amount, MAX_WITHDRAW_PER_DAY)
+        .ok_or(ContractError::DailyWithdrawLimitExceeded)?;
+    storage::set_daily_withdrawn(env, token, day, new_total);
+    token::Client::new(env, token).transfer(&env.current_contract_address(), to, &amount);
+    Ok(())
+}
+
+fn timelock_eta(env: &Env) -> u32 {
+    env.ledger()
+        .sequence()
+        .saturating_add(ADMIN_TIMELOCK_LEDGERS)
+}
+
+pub fn withdraw(
+    env: &Env,
+    token: &Address,
+    amount: i128,
+) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    check_withdrawable(env, token, amount)?;
+    let allowlisted = storage::is_withdraw_destination_allowed(env, to);
+    let needs_timelock = !allowlisted || amount > WITHDRAW_TIMELOCK_THRESHOLD;
+    if !needs_timelock {
+        perform_withdraw(env, token, to, amount)?;
+        events::withdrawn(env, admin, token, to, amount);
+        return Ok(());
+    }
+    let id = storage::next_pending_withdrawal_id(env);
+    let eta_ledger = timelock_eta(env);
+    storage::set_pending_withdrawal(
+        env,
+        id,
+        &PendingWithdrawal {
+            token: token.clone(),
+            destination: to.clone(),
+            amount,
+            eta_ledger,
+        },
+    );
+    events::withdraw_queued(env, admin, token, to, amount, eta_ledger);
+    Ok(())
+}
+
+pub fn execute_withdrawal(
+    env: &Env,
+    admin: &Address,
+    withdrawal_id: u32,
+) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    let pending = storage::get_pending_withdrawal(env, withdrawal_id)
+        .ok_or(ContractError::AdminChangeNotFound)?;
+    if env.ledger().sequence() < pending.eta_ledger {
+        return Err(ContractError::TimelockRequired);
+    }
+    storage::remove_pending_withdrawal(env, withdrawal_id);
+    perform_withdraw(env, &pending.token, &pending.destination, pending.amount)?;
+    events::withdraw_executed(
+        env,
+        admin,
+        &pending.token,
+        &pending.destination,
+        pending.amount,
+    );
+    Ok(())
+}
+
+pub fn cancel_withdrawal(
+    env: &Env,
+    admin: &Address,
+    withdrawal_id: u32,
+) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    let pending = storage::get_pending_withdrawal(env, withdrawal_id)
+        .ok_or(ContractError::AdminChangeNotFound)?;
+    storage::remove_pending_withdrawal(env, withdrawal_id);
+    events::withdraw_cancelled(
+        env,
+        admin,
+        &pending.token,
+        &pending.destination,
+        pending.amount,
+    );
     Ok(())
 }
 
@@ -138,9 +224,32 @@ fn perform_withdraw(
     check_withdrawable(env, token, amount)?;
     let day = day_window(env);
     let used = storage::get_daily_withdrawn(env, token, day);
-    let new_total = used.checked_add(amount).ok_or(ContractError::InvalidAmount)?;
+    let new_total = used
+        .checked_add(amount)
+        .ok_or(ContractError::InvalidAmount)?;
+    if new_total > crate::constants::MAX_WITHDRAW_PER_DAY {
+        return Err(ContractError::DailyLimitExceeded);
+    }
     storage::set_daily_withdrawn(env, token, day, new_total);
-    token::Client::new(env, token).transfer(&env.current_contract_address(), to, &amount);
+
+pub fn execute_withdraw_destination(
+    env: &Env,
+    admin: &Address,
+    op_id: u32,
+) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    let change = storage::get_withdraw_allowlist_change(env, op_id)
+        .ok_or(ContractError::AdminChangeNotFound)?;
+    if env.ledger().sequence() < change.eta_ledger {
+        return Err(ContractError::TimelockRequired);
+    }
+    storage::remove_withdraw_allowlist_change(env, op_id);
+    if change.allowed {
+        storage::allow_withdraw_destination(env, &change.destination);
+    } else {
+        storage::disallow_withdraw_destination(env, &change.destination);
+    }
+    events::withdraw_destination_set(env, admin, &change.destination, change.allowed);
     Ok(())
 }
 

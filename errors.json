@@ -127,15 +127,15 @@
   },
   {
     "code": 22,
-    "name": "AdminChangeNotFound",
-    "description": "No queued admin change has the given op ID.",
-    "user_message": "That admin change does not exist."
+    "name": "AddressBlocked",
+    "description": "The address is blocked from contract write paths.",
+    "user_message": "This address is blocked."
   },
   {
     "code": 23,
-    "name": "AdminChangeNotReady",
-    "description": "The queued admin change is still inside its timelock.",
-    "user_message": "That admin change cannot be executed yet."
+    "name": "CannotBlockAdmin",
+    "description": "An admin address cannot be blocked.",
+    "user_message": "An administrator cannot be blocked."
   },
   {
     "code": 24,
@@ -157,9 +157,9 @@
   },
   {
     "code": 27,
-    "name": "InvalidRenewal",
-    "description": "A lease renewal request is invalid or overflows.",
-    "user_message": "This Folder cannot be renewed that way."
+    "name": "InvalidLeaseConfig",
+    "description": "The folder lease configuration is invalid.",
+    "user_message": "The Folder lease configuration is not valid."
   },
   {
     "code": 28,
@@ -248,14 +248,14 @@
   {
     "code": 42,
     "name": "FolderNameBadChars",
-    "description": "The Folder name contains characters outside a-z, 0-9 and hyphens.",
+    "description": "The Folder name contains characters that are not allowed.",
     "user_message": "Folder names may only use a-z, 0-9 and hyphens."
   },
   {
     "code": 43,
     "name": "FolderNameBadHyphen",
-    "description": "The Folder name has a leading, trailing or doubled hyphen.",
-    "user_message": "Folder names cannot start or end with a hyphen or contain two hyphens in a row."
+    "description": "The Folder name contains a hyphen in a disallowed position.",
+    "user_message": "Folder names cannot start or end with a hyphen."
   },
   {
     "code": 44,
@@ -326,14 +326,14 @@
   {
     "code": 55,
     "name": "PortfolioLimitReached",
-    "description": "The maximum number of portfolios has been reached.",
-    "user_message": "No more portfolios can be minted."
+    "description": "The owner has reached the maximum number of portfolios.",
+    "user_message": "You have reached the portfolio limit."
   },
   {
     "code": 56,
     "name": "RecordLimitReached",
     "description": "The maximum number of records has been reached.",
-    "user_message": "No more records can be added."
+    "user_message": "The record limit has been reached."
   },
   {
     "code": 57,

@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 soroban-sdk = { workspace = true }
+folder-validation = { path = "../../crates/folder-validation" }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }

@@ -17,6 +17,7 @@ mod economics;
 mod errors;
 mod events;
 mod identity_map;
+mod money_core;
 mod nft_mint;
 mod pricing;
 mod recovery;
@@ -28,10 +29,10 @@ mod types;
 mod validation;
 
 #[cfg(test)]
-mod test;
+mod invariants;
 
 #[cfg(test)]
-mod replay_property;
+mod test;
 
 #[cfg(feature = "lib")]
 pub use crate::types::DataKey;

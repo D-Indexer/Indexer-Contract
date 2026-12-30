@@ -44,18 +44,27 @@ fn name_taken_and_one_name_per_owner() {
 fn invalid_names_rejected() {
     let (env, c) = setup();
     let owner = Address::generate(&env);
-    for bad in [
-        "ab.folder",
-        "alice",
-        "-bob.folder",
-        "bob-.folder",
-        "Bob.folder",
-        "a_b.folder",
-    ] {
+    for bad in ["ab.folder", "alice"] {
         assert_eq!(
             c.try_claim_folder(&owner, &String::from_str(&env, bad))
                 .err(),
             Some(Ok(RegistryError::InvalidFolderName)),
+            "{bad}"
+        );
+    }
+    for bad in ["Bob.folder", "a_b.folder"] {
+        assert_eq!(
+            c.try_claim_folder(&owner, &String::from_str(&env, bad))
+                .err(),
+            Some(Ok(RegistryError::FolderNameBadChars)),
+            "{bad}"
+        );
+    }
+    for bad in ["-bob.folder", "bob-.folder"] {
+        assert_eq!(
+            c.try_claim_folder(&owner, &String::from_str(&env, bad))
+                .err(),
+            Some(Ok(RegistryError::FolderNameBadHyphen)),
             "{bad}"
         );
     }

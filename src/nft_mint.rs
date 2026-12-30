@@ -101,7 +101,9 @@ pub fn commit_claim(
     commitment: &BytesN<32>,
 ) -> Result<(), ContractError> {
     require_owner(env, owner)?;
-    identity_map::commit_claim(env, owner, commitment)
+    identity_map::commit_claim(env, owner, commitment)?;
+    events::claim_committed(env, owner);
+    Ok(())
 }
 
 /// Validation phase of a mint, minus the Folder ownership check (which
@@ -195,7 +197,7 @@ pub fn plan_update_portfolio(
         let last = storage::get_last_update(env, owner).unwrap_or(0);
         let now = env.ledger().timestamp();
         if now.saturating_sub(last) < interval as u64 {
-            return Err(ContractError::UpdateTooSoon);
+            return Err(ContractError::InvalidConfig);
         }
     }
 

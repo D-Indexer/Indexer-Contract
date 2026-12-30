@@ -1885,7 +1885,7 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
         set_claim_commit(env, new_owner, &commit);
         remove_claim_commit(env, old_owner);
     }
-    let old_keys = owner_keys(old_owner);
+    let mut old_keys = owner_keys(old_owner);
     let mut i = 0u32;
     while i < old_keys.len() {
         let old_key = match old_keys.get(i) {

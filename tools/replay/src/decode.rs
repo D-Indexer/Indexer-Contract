@@ -63,11 +63,6 @@ fn decode_event(obj: &[(String, Value)]) -> Result<Event, String> {
     })
 }
 
-/// Parses one JSON value.
-pub fn parse_json(input: &str) -> Result<Value, String> {
-    parse_value(input)
-}
-
 /// Topics emitted by the contract that the replayer understands. Kept in
 /// sync with `docs/EVENTS.md`.
 pub const KNOWN_TOPICS: &[&str] = &[
