@@ -29,6 +29,9 @@ mod types;
 mod validation;
 
 #[cfg(test)]
+mod invariants;
+
+#[cfg(test)]
 mod test;
 
 #[cfg(feature = "lib")]

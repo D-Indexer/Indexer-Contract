@@ -218,27 +218,16 @@ pub fn cancel_withdrawal(
     Ok(())
 }
 
-pub fn queue_withdraw_destination(
-    env: &Env,
-    admin: &Address,
-    destination: &Address,
-    allowed: bool,
-) -> Result<u32, ContractError> {
-    require_admin(env, admin)?;
-    let id = storage::next_withdraw_allowlist_change_id(env);
-    let eta_ledger = timelock_eta(env);
-    storage::set_withdraw_allowlist_change(
-        env,
-        id,
-        &WithdrawAllowlistChange {
-            destination: destination.clone(),
-            allowed,
-            eta_ledger,
-        },
-    );
-    events::withdraw_destination_set(env, admin, destination, allowed);
-    Ok(id)
-}
+    // Rolling per-day limit, keyed by ledger day so it resets on rollover.
+    let day = env.ledger().sequence() / crate::constants::LEDGER_DAY_SEQUENCE;
+    let used = storage::get_daily_withdrawn(env, token, day);
+    let new_total = used
+        .checked_add(amount)
+        .ok_or(ContractError::InvalidAmount)?;
+    if new_total > crate::constants::MAX_WITHDRAW_PER_DAY {
+        return Err(ContractError::DailyLimitExceeded);
+    }
+    storage::set_daily_withdrawn(env, token, day, new_total);
 
 pub fn execute_withdraw_destination(
     env: &Env,
