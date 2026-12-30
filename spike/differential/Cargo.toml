@@ -1,0 +1,16 @@
+[package]
+name = "folder-differential"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+indexer-contract = { path = "../.." }
+folder-registry = { path = "../folder-registry" }
+folder-templates = { path = "../folder-templates" }
+folder-portfolio = { path = "../folder-portfolio" }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

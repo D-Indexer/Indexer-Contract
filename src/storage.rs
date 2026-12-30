@@ -172,7 +172,11 @@ pub fn save_admins(env: &Env, admins: &Vec<Address>) {
     let count = admin_count(env);
     let mut i = 0u32;
     while i < count {
-        if let Some(admin) = env.storage().instance().get::<_, Address>(&DataKey::AdminIndex(i)) {
+        if let Some(admin) = env
+            .storage()
+            .instance()
+            .get::<_, Address>(&DataKey::AdminIndex(i))
+        {
             env.storage().instance().remove(&DataKey::Admin(admin));
         }
         env.storage().instance().remove(&DataKey::AdminIndex(i));
@@ -458,7 +462,9 @@ fn extend_persistent_to(env: &Env, key: &DataKey, ttl_ledgers: u32) {
 /// contract instance entry, which is loaded on every invocation.
 /// Read-only getter: does not extend the TTL (see `get_folder_owner`).
 pub fn get_template(env: &Env, template_id: u32) -> Option<Template> {
-    env.storage().persistent().get(&DataKey::Template(template_id))
+    env.storage()
+        .persistent()
+        .get(&DataKey::Template(template_id))
 }
 
 /// Saves a template reusing an already-loaded registry list, avoiding a second
@@ -476,7 +482,9 @@ pub fn save_template_with_list(env: &Env, template: &Template, mut list: Vec<u32
 
     if !list.contains(id) {
         list.push_back(id);
-        env.storage().persistent().set(&DataKey::TemplateList, &list);
+        env.storage()
+            .persistent()
+            .set(&DataKey::TemplateList, &list);
         extend_persistent(env, &DataKey::TemplateList);
     }
 }
@@ -1386,12 +1394,7 @@ pub fn set_royalty_balance(env: &Env, designer: &Address, token: &Address, amoun
 /// Adds `amount` to the accrued royalty balance for `(designer, token)` and
 /// returns the new balance. Callers must keep `Liabilities(token)` in sync in
 /// the same invocation (see `add_liability`) so the two never diverge.
-pub fn add_royalty_balance(
-    env: &Env,
-    designer: &Address,
-    token: &Address,
-    amount: i128,
-) -> i128 {
+pub fn add_royalty_balance(env: &Env, designer: &Address, token: &Address, amount: i128) -> i128 {
     let new_balance = get_royalty_balance(env, designer, token) + amount;
     set_royalty_balance(env, designer, token, new_balance);
     new_balance
@@ -1492,7 +1495,9 @@ pub fn get_lease_horizon(env: &Env) -> Option<u64> {
 
 /// Stores the maximum lease horizon in seconds.
 pub fn set_lease_horizon(env: &Env, horizon: u64) {
-    env.storage().instance().set(&DataKey::LeaseHorizon, &horizon);
+    env.storage()
+        .instance()
+        .set(&DataKey::LeaseHorizon, &horizon);
 }
 
 // ── Revocation ────────────────────────────────────────────────────────────────
@@ -1904,7 +1909,11 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
                 continue;
             }
         };
-        if let Some(value) = env.storage().persistent().get::<DataKey, soroban_sdk::Val>(&old_key) {
+        if let Some(value) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, soroban_sdk::Val>(&old_key)
+        {
             env.storage().persistent().set(&new_key, &value);
             extend_persistent(env, &new_key);
             storage_remove_persistent(env, &old_key);
@@ -2759,9 +2768,7 @@ pub fn run_migration_step(env: &Env, from: u32) -> Result<u32, ContractError> {
 
 /// Spare persistent slots reserved for forward-compatible extensions.
 pub fn get_extra_slot(env: &Env, slot: u32) -> Option<String> {
-    env.storage()
-        .persistent()
-        .get(&DataKey::ExtraSlot(slot))
+    env.storage().persistent().get(&DataKey::ExtraSlot(slot))
 }
 
 pub fn set_extra_slot(env: &Env, slot: u32, value: &String) {
@@ -2783,11 +2790,8 @@ pub fn set_extra_slot_with_ttl(
 }
 
 pub fn remove_extra_slot(env: &Env, slot: u32) {
-    env.storage()
-        .persistent()
-        .remove(&DataKey::ExtraSlot(slot));
+    env.storage().persistent().remove(&DataKey::ExtraSlot(slot));
 }
-
 
 // ── Compatibility / missing helpers ──────────────────────────────────────────
 
@@ -2844,43 +2848,6 @@ pub fn set_min_update_interval(env: &Env, ledgers: u32) {
 
 pub fn get_liabilities(env: &Env, token: &Address) -> i128 {
     get_liability(env, token)
-}
-
-/// Contract-accounted token balance that entered through tracked inflows
-/// (claim/renewal fees paid to this contract, royalty charges). Direct token
-/// donations are deliberately not included, and a malicious token cannot
-/// inflate it by lying in `balance`.
-pub fn get_tracked_held(env: &Env, token: &Address) -> i128 {
-    env.storage()
-        .persistent()
-        .get(&DataKey::TrackedHeld(token.clone()))
-        .unwrap_or(0)
-}
-
-pub fn set_tracked_held(env: &Env, token: &Address, amount: i128) {
-    let key = DataKey::TrackedHeld(token.clone());
-    if amount <= 0 {
-        env.storage().persistent().remove(&key);
-    } else {
-        env.storage().persistent().set(&key, &amount);
-        extend_persistent(env, &key);
-    }
-}
-
-pub fn increment_tracked_held(env: &Env, token: &Address, amount: i128) {
-    if amount <= 0 {
-        return;
-    }
-    let next = get_tracked_held(env, token).saturating_add(amount);
-    set_tracked_held(env, token, next);
-}
-
-pub fn decrement_tracked_held(env: &Env, token: &Address, amount: i128) {
-    if amount <= 0 {
-        return;
-    }
-    let next = get_tracked_held(env, token).saturating_sub(amount);
-    set_tracked_held(env, token, next);
 }
 
 pub fn increment_liabilities(

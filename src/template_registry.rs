@@ -2,7 +2,7 @@ use soroban_sdk::{symbol_short, Address, Env, String, Symbol, Vec};
 
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
 use crate::constants::{
-    MAX_BATCH_REGISTER, MAX_PENDING_TEMPLATE_SUBMISSIONS, MAX_TEMPLATE_PAGE_SIZE, MAX_TEMPLATES,
+    MAX_BATCH_REGISTER, MAX_PENDING_TEMPLATE_SUBMISSIONS, MAX_TEMPLATES, MAX_TEMPLATE_PAGE_SIZE,
 };
 use crate::errors::ContractError;
 use crate::events;
@@ -510,8 +510,8 @@ pub fn approve_submission_with_meta(
     if !pending.contains(submission_id) {
         return Err(ContractError::SubmissionNotFound);
     }
-    let submission =
-        storage::get_template_submission(env, submission_id).ok_or(ContractError::SubmissionNotFound)?;
+    let submission = storage::get_template_submission(env, submission_id)
+        .ok_or(ContractError::SubmissionNotFound)?;
 
     // Registration performs all template-ID and URI validation.
     validation::require_valid_template_id(template_id)?;

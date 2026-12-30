@@ -197,7 +197,7 @@ pub fn plan_update_portfolio(
         let last = storage::get_last_update(env, owner).unwrap_or(0);
         let now = env.ledger().timestamp();
         if now.saturating_sub(last) < interval as u64 {
-            return Err(ContractError::UpdateTooSoon);
+            return Err(ContractError::InvalidConfig);
         }
     }
 
@@ -507,7 +507,10 @@ mod tests {
     }
 
     fn cid(env: &Env) -> String {
-        String::from_str(env, "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi")
+        String::from_str(
+            env,
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        )
     }
 
     #[test]
@@ -633,14 +636,7 @@ pub fn set_portfolio_status(
         soroban_sdk::symbol_short!("port_flag"),
         AdminSubject::Address(owner.clone()),
     );
-    events::portfolio_flag_set(
-        env,
-        admin,
-        owner,
-        status.as_u32(),
-        reason_code,
-        &status,
-    );
+    events::portfolio_flag_set(env, admin, owner, status.as_u32(), reason_code, &status);
     events::portfolio_status_changed(env, admin, owner, &status, reason_code);
     Ok(())
 }

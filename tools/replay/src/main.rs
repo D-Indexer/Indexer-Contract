@@ -90,10 +90,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     for d in &diffs {
-        println!(
-            "diff {}: rebuilt={:?} live={:?}",
-            d.key, d.rebuilt, d.live
-        );
+        println!("diff {}: rebuilt={:?} live={:?}", d.key, d.rebuilt, d.live);
     }
     println!("{} diff(s) found", diffs.len());
     Ok(ExitCode::from(EXIT_DIFFS))
@@ -123,7 +120,10 @@ mod tests {
     #[test]
     fn missing_events_is_a_usage_error() {
         let err = run(Vec::new()).expect_err("missing --events must fail");
-        assert!(err.contains("--events is required"), "unexpected error: {err}");
+        assert!(
+            err.contains("--events is required"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -141,7 +141,10 @@ mod tests {
             "CABC".to_string(),
         ])
         .expect_err("--contract without --rpc-url must fail");
-        assert!(err.contains("--contract requires --rpc-url"), "unexpected error: {err}");
+        assert!(
+            err.contains("--contract requires --rpc-url"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

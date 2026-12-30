@@ -17,6 +17,7 @@ mod economics;
 mod errors;
 mod events;
 mod identity_map;
+mod money_core;
 mod nft_mint;
 mod pricing;
 mod recovery;
@@ -28,11 +29,17 @@ mod types;
 mod validation;
 
 #[cfg(test)]
+mod invariants;
+
+#[cfg(test)]
 mod test;
 #[cfg(test)]
 mod test_adversarial_tokens;
 #[cfg(test)]
 mod test_utils;
+
+#[cfg(feature = "lib")]
+pub use crate::types::DataKey;
 
 #[cfg(feature = "lib")]
 pub use crate::types::DataKey;
@@ -142,20 +149,12 @@ impl FolderContract {
         storage::get_admins(&env)
     }
 
-    pub fn add_admin(
-        env: Env,
-        admin: Address,
-        new_admin: Address,
-    ) -> Result<(), ContractError> {
+    pub fn add_admin(env: Env, admin: Address, new_admin: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::add_admin(&env, &admin, &new_admin)
     }
 
-    pub fn remove_admin(
-        env: Env,
-        admin: Address,
-        target: Address,
-    ) -> Result<(), ContractError> {
+    pub fn remove_admin(env: Env, admin: Address, target: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         access_control::remove_admin(&env, &admin, &target)
     }
@@ -676,11 +675,6 @@ impl FolderContract {
         royalties::claim_royalties(&env, &designer, &token)
     }
 
-    /// Total accrued claimable royalty liabilities for `token`.
-    pub fn get_liabilities(env: Env, token: Address) -> i128 {
-        economics::liabilities(&env, &token)
-    }
-
     /// Returns this contract's balance of `token`.
     pub fn treasury_balance(env: Env, token: Address) -> i128 {
         economics::treasury_balance(&env, &token)
@@ -689,11 +683,7 @@ impl FolderContract {
     // ── Royalties ─────────────────────────────────────────────────────────────
 
     /// Sets the address that receives template royalties. Admin only.
-    pub fn set_treasury(
-        env: Env,
-        admin: Address,
-        treasury: Address,
-    ) -> Result<(), ContractError> {
+    pub fn set_treasury(env: Env, admin: Address, treasury: Address) -> Result<(), ContractError> {
         require_initialized(&env)?;
         royalties::set_treasury(&env, &admin, &treasury)
     }
@@ -943,11 +933,7 @@ impl FolderContract {
     }
 
     /// Removes a text record from `owner`'s Folder. Owner only.
-    pub fn remove_record(
-        env: Env,
-        owner: Address,
-        key: String,
-    ) -> Result<(), ContractError> {
+    pub fn remove_record(env: Env, owner: Address, key: String) -> Result<(), ContractError> {
         require_initialized(&env)?;
         require_feature_enabled(&env, Feature::UPDATES)?;
         identity_map::remove_record(&env, &owner, &key)
