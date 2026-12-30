@@ -331,6 +331,24 @@ pub enum ContractError {
     ClaimLimitExceeded = 107,
 }
 
+
+#[allow(non_upper_case_globals)]
+impl ContractError {
+    pub const DailyLimitExceeded: ContractError = ContractError::DailyWithdrawLimitExceeded;
+    pub const FeeExceedsMax: ContractError = ContractError::InvalidFee;
+    pub const InvalidIpfsCid: ContractError = ContractError::InvalidCID;
+    pub const InvalidPortfolioStatus: ContractError = ContractError::InvalidPortfolioFlag;
+    pub const RecoveryUncancellable: ContractError = ContractError::RecoveryNotCancellable;
+    pub const SponsorshipDeadlinePassed: ContractError = ContractError::InvalidAmount;
+    pub const SponsorshipExpired: ContractError = ContractError::InvalidAmount;
+    pub const TimelockNotElapsed: ContractError = ContractError::TimelockRequired;
+    pub const UpdateTooFrequent: ContractError = ContractError::InvalidConfig;
+    pub const UpdateTooSoon: ContractError = ContractError::InvalidConfig;
+    pub const WithdrawDestinationNotAllowed: ContractError = ContractError::TimelockRequired;
+    pub const WithdrawLimitExceeded: ContractError = ContractError::DailyWithdrawLimitExceeded;
+    pub const WithdrawTimelockRequired: ContractError = ContractError::TimelockRequired;
+}
+
 #[cfg(test)]
 mod tests {
     use super::ContractError;

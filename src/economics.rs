@@ -146,9 +146,7 @@ fn timelock_eta(env: &Env) -> u32 {
 
 pub fn withdraw(
     env: &Env,
-    admin: &Address,
     token: &Address,
-    to: &Address,
     amount: i128,
 ) -> Result<(), ContractError> {
     require_admin(env, admin)?;
@@ -218,8 +216,14 @@ pub fn cancel_withdrawal(
     Ok(())
 }
 
-    // Rolling per-day limit, keyed by ledger day so it resets on rollover.
-    let day = env.ledger().sequence() / crate::constants::LEDGER_DAY_SEQUENCE;
+fn perform_withdraw(
+    env: &Env,
+    token: &Address,
+    to: &Address,
+    amount: i128,
+) -> Result<(), ContractError> {
+    check_withdrawable(env, token, amount)?;
+    let day = day_window(env);
     let used = storage::get_daily_withdrawn(env, token, day);
     let new_total = used
         .checked_add(amount)
