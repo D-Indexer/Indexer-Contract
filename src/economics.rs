@@ -143,7 +143,9 @@ pub fn withdraw(
     // Rolling per-day limit, keyed by ledger day so it resets on rollover.
     let day = env.ledger().sequence() / crate::constants::LEDGER_DAY_SEQUENCE;
     let used = storage::get_daily_withdrawn(env, token, day);
-    let new_total = used.checked_add(amount).ok_or(ContractError::InvalidAmount)?;
+    let new_total = used
+        .checked_add(amount)
+        .ok_or(ContractError::InvalidAmount)?;
     if new_total > crate::constants::MAX_WITHDRAW_PER_DAY {
         return Err(ContractError::DailyLimitExceeded);
     }

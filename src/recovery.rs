@@ -185,7 +185,8 @@ pub fn cancel_recovery(env: &Env, owner: &Address) -> Result<(), ContractError> 
     require_owner(env, owner)?;
     let recovery = storage::get_recovery(env, owner).ok_or(ContractError::RecoveryNotFound)?;
     if let Some(config) = storage::get_guardians(env, owner) {
-        if recovery.approvals.len() >= override_threshold(config.threshold, config.guardians.len()) {
+        if recovery.approvals.len() >= override_threshold(config.threshold, config.guardians.len())
+        {
             return Err(ContractError::RecoveryUncancellable);
         }
     }
