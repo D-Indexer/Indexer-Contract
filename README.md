@@ -536,7 +536,9 @@ Notes:
 | `get_royalty_balance` | `designer: Address, token: Address` | `i128` accrued, unclaimed royalty balance | — |
 | `get_withdraw_destinations` | — | `Vec<Address>` allowlisted withdrawal destinations | — |
 | `version` | — | `u32` contract version | — |
-| `treasury_balance` | `token: Address` | contract's `i128` balance of `token` (includes accrued liabilities) | — |
+| `treasury_balance` | `token: Address` | contract's `i128` balance of `token` as reported by the token (includes accrued liabilities) | — |
+| `tracked_balance` | `token: Address` | `i128` contract-accounted inflows of `token` that entered through tracked fee/royalty paths, independent of the token-reported balance | — |
+| `withdrawable_balance` | `token: Address` | `i128` treasury amount that can be withdrawn: `min(treasury_balance, tracked_balance) - get_liabilities` | — |
 | `get_liabilities` | `token: Address` | `i128` total accrued claimable balances of `token` | — |
 | `get_guardians` | `owner: Address` | `Option<GuardianConfig { guardians, threshold }>` | — |
 | `get_recovery` | `owner: Address` | `Option<Recovery { new_owner, approvals, initiated_at }>` (`initiated_at` is a ledger timestamp in seconds) | — |

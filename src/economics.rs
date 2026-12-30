@@ -92,7 +92,9 @@ pub fn liabilities(env: &Env, token: &Address) -> i128 {
 }
 
 pub fn withdrawable_balance(env: &Env, token: &Address) -> i128 {
-    let balance = treasury_balance(env, token);
+    let reported = treasury_balance(env, token);
+    let tracked = storage::get_tracked_held(env, token);
+    let effective = if reported < tracked { reported } else { tracked };
     let owed = liabilities(env, token);
     crate::money_core::withdrawable(balance, owed)
 }
@@ -125,7 +127,6 @@ fn check_withdrawable(env: &Env, token: &Address, amount: i128) -> Result<(), Co
 fn perform_withdraw(
     env: &Env,
     token: &Address,
-    to: &Address,
     amount: i128,
 ) -> Result<(), ContractError> {
     check_withdrawable(env, token, amount)?;
@@ -232,6 +233,11 @@ fn perform_withdraw(
         return Err(ContractError::DailyLimitExceeded);
     }
     storage::set_daily_withdrawn(env, token, day, new_total);
+    if to != &contract {
+        storage::decrement_tracked_held(env, token, amount);
+    }
+    Ok(())
+}
 
 pub fn execute_withdraw_destination(
     env: &Env,

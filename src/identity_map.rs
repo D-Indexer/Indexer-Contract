@@ -436,6 +436,10 @@ pub(crate) fn apply_claim(
     folder_name: &String,
     plan: ClaimPlan,
 ) -> i128 {
+    // Covered by the payer's require_auth. Collect before touching storage so
+    // a failing token leaves no state even without host rollback.
+    let fee_paid = pricing::collect_fee(env, payer, &plan.fee);
+
     if let Some(current) = plan.release_current {
         storage::remove_folder(env, &current, owner);
     }

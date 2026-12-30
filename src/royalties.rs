@@ -115,10 +115,13 @@ pub fn claim_royalties(
     if amount <= 0 {
         return Ok(0);
     }
-    storage::set_royalty_balance(env, designer, token, 0);
-    storage::decrement_liabilities(env, token, amount)?;
+    // Transfer first: a failing token cannot leave the balance zeroed or the
+    // liability decremented, even if the caller inspects state directly.
     let client = token::TokenClient::new(env, token);
     client.transfer(&env.current_contract_address(), designer, &amount);
+    storage::decrement_liabilities(env, token, amount)?;
+    storage::set_royalty_balance(env, designer, token, 0);
+    storage::decrement_tracked_held(env, token, amount);
     events::roy_claim(env, designer, token, amount);
     Ok(amount)
 }
