@@ -21,19 +21,19 @@ pub struct State {
     pub portfolios: BTreeMap<String, (u32, String)>,
     /// Lease mode configuration: `(period_secs, grace_secs)`.
     pub lease: Option<(u64, u64)>,
-    /// Price tiers, keyed by tier index, as raw string values.
+    /// Price tiers, keyed by max label length, valued by fee amount.
     pub tiers: BTreeMap<u32, String>,
-    /// Minimum update interval in ledgers.
+    /// Minimum update interval in ledgers; `None` when unlimited (zero).
     pub min_update_interval: Option<u32>,
     /// Guardian set per owner, plus the threshold required to act.
     pub guardians: BTreeMap<String, (Vec<String>, u32)>,
     /// Owners that have committed a claim (commitment value is not replayed).
     pub committed: Vec<String>,
-    /// Pending recovery requests, keyed by the account that requested them.
+    /// Pending recovery requests, keyed by the original owner.
     pub recoveries: BTreeMap<String, String>,
-    /// Revoked template ids, keyed by id with the revoking account as value.
-    pub revoked_templates: BTreeMap<u32, String>,
-    /// Records written per owner, keyed by owner with the record payload.
+    /// Revoked folder names, keyed by name with `admin|reason_code`.
+    pub revoked_folders: BTreeMap<String, String>,
+    /// Text records, keyed by `folder_name/key`.
     pub records: BTreeMap<String, String>,
     /// Payments observed, keyed by payer with the last paid amount.
     pub payments: BTreeMap<String, String>,
@@ -51,8 +51,8 @@ impl State {
         Self::default()
     }
 
-    /// Applies one event. Unknown topics and trailing fields are ignored so
-    /// appended fields stay compatible.
+    /// Applies one event. Appended fields are tolerated so newer emitters stay
+    /// compatible with older replayers.
     pub fn apply(&mut self, event: &Event) -> Result<(), String> {
         let field = |i: usize| -> Result<&str, String> {
             event
@@ -79,33 +79,73 @@ impl State {
                 self.admins.retain(|a| a != target);
             }
             "folder_cl" => {
+                // Full event: [owner, folder_name, fee_paid, expiry].
+                // Static owner-filtered duplicate: [owner, folder_name].
                 let owner = field(0)?.to_string();
                 let folder = field(1)?.to_string();
+
+                if let Some(prev_owner) = self.folder_owner.get(&folder).cloned() {
+                    if prev_owner != owner
+                        && self.owner_folder.get(&prev_owner).map(String::as_str)
+                            == Some(folder.as_str())
+                    {
+                        self.owner_folder.remove(&prev_owner);
+                    }
+                }
+                if let Some(prev_folder) = self.owner_folder.get(&owner).cloned() {
+                    if prev_folder != folder {
+                        if self.folder_owner.get(&prev_folder).map(String::as_str)
+                            == Some(owner.as_str())
+                        {
+                            self.folder_owner.remove(&prev_folder);
+                        }
+                        self.expiries.remove(&prev_folder);
+                    }
+                }
                 self.folder_owner.insert(folder.clone(), owner.clone());
-                self.owner_folder.insert(owner, folder);
+                self.owner_folder.insert(owner.clone(), folder.clone());
+                self.committed.retain(|o| o != &owner);
+                if event.data.len() >= 4 {
+                    match parse_option_u64(field(3)?)? {
+                        Some(expiry) => {
+                            self.expiries.insert(folder, expiry);
+                        }
+                        None => {
+                            self.expiries.remove(&folder);
+                        }
+                    }
+                }
+            }
+            "folder_rn" => {
+                // [owner, folder_name, expiry, fee_paid]
+                let folder = field(1)?.to_string();
+                let expiry = parse_u64(field(2)?)?;
+                self.expiries.insert(folder, expiry);
             }
             "tmpl_reg" => {
+                // [template_id, metadata_uri, creator, seq]
                 let id = parse_u32(field(0)?)?;
                 let uri = field(1)?.to_string();
                 let creator = field(2)?.to_string();
                 self.templates.insert(id, (uri, creator));
             }
             "tmpl_set" => {
+                // Full: [owner, template_id, seq]; filtered: [owner, template_id].
                 let owner = field(0)?.to_string();
                 let id = parse_u32(field(1)?)?;
-                self.user_template.insert(owner.clone(), id);
-                if let Some(portfolio) = self.portfolios.get_mut(&owner) {
-                    portfolio.0 = id;
-                }
+                self.assign_template(owner, id);
             }
             "port_mint" => {
+                // Full: [owner, template_id, ipfs_cid, slot, seq];
+                // filtered: [owner, template_id, ipfs_cid].
                 let owner = field(0)?.to_string();
                 let id = parse_u32(field(1)?)?;
                 let cid = field(2)?.to_string();
                 self.portfolios.insert(owner.clone(), (id, cid));
-                self.user_template.insert(owner, id);
+                self.assign_template(owner, id);
             }
             "port_upd" => {
+                // Full: [owner, ipfs_cid, previous_cid]; filtered: [owner, ipfs_cid].
                 let owner = field(0)?.to_string();
                 let cid = field(1)?.to_string();
                 match self.portfolios.get_mut(&owner) {
@@ -113,33 +153,35 @@ impl State {
                     None => return Err(format!("port_upd for unminted owner {}", owner)),
                 }
             }
+            "port_burn" => {
+                // [owner, token_id]
+                let owner = field(0)?;
+                self.portfolios.remove(owner);
+            }
             "lease_set" => {
-                // [admin, period_secs, grace_secs]
+                // [admin, period_secs, grace_secs]; (0, 0) clears lease mode.
                 let _admin = field(0)?;
                 let period = parse_u64(field(1)?)?;
                 let grace = parse_u64(field(2)?)?;
-                self.lease = Some((period, grace));
+                self.lease = if period == 0 {
+                    None
+                } else {
+                    Some((period, grace))
+                };
             }
             "tiers_set" => {
-                // [admin, tiers]
+                // [admin, tiers] with tiers rendered as "max_len=amount,...".
                 let _admin = field(0)?;
-                let tiers = field(1)?;
-                self.tiers.clear();
-                for (idx, raw) in tiers.split(',').enumerate() {
-                    if raw.is_empty() {
-                        continue;
-                    }
-                    self.tiers.insert(idx as u32, raw.to_string());
-                }
+                self.tiers = parse_tiers(field(1)?)?;
             }
             "upd_int" => {
-                // [admin, ledgers]
+                // [admin, ledgers]; zero disables the interval.
                 let _admin = field(0)?;
                 let ledgers = parse_u32(field(1)?)?;
-                self.min_update_interval = Some(ledgers);
+                self.min_update_interval = if ledgers == 0 { None } else { Some(ledgers) };
             }
             "guard_set" => {
-                // [owner, guardians, threshold]
+                // [owner, guardians (comma-separated), threshold]
                 let owner = field(0)?.to_string();
                 let guardians_raw = field(1)?;
                 let threshold = parse_u32(field(2)?)?;
@@ -158,28 +200,80 @@ impl State {
                 }
             }
             "rec_init" => {
-                let owner = field(0)?.to_string();
-                let target = field(1)?.to_string();
+                // [guardian, owner, new_owner]
+                let owner = field(1)?.to_string();
+                let target = field(2)?.to_string();
                 self.recoveries.insert(owner, target);
             }
-            "rec_done" => {
-                let owner = field(0)?.to_string();
-                self.recoveries.remove(&owner);
+            "rec_appr" => {}
+            "rec_cxl" => {
+                // [owner, new_owner]
+                let owner = field(0)?;
+                self.recoveries.remove(owner);
             }
-            "tmpl_rev" => {
-                let id = parse_u32(field(0)?)?;
-                let revoker = field(1)?.to_string();
-                self.revoked_templates.insert(id, revoker);
+            "rec_exec" => {
+                // [owner, new_owner, folder_name]
+                let old = field(0)?.to_string();
+                let new = field(1)?.to_string();
+                let folder = field(2)?.to_string();
+                self.recoveries.remove(&old);
+                self.folder_owner.insert(folder.clone(), new.clone());
+                self.owner_folder.remove(&old);
+                self.owner_folder.insert(new.clone(), folder);
+                if let Some(portfolio) = self.portfolios.remove(&old) {
+                    self.portfolios.insert(new.clone(), portfolio);
+                }
+                if let Some(template) = self.user_template.remove(&old) {
+                    self.user_template.insert(new.clone(), template);
+                }
+                if let Some(guardians) = self.guardians.remove(&old) {
+                    self.guardians.insert(new.clone(), guardians);
+                }
+                if let Some(status) = self.portfolio_status.remove(&old) {
+                    self.portfolio_status.insert(new.clone(), status);
+                }
+                let had_commit = self.committed.contains(&old);
+                self.committed.retain(|o| o != &old);
+                if had_commit && !self.committed.contains(&new) {
+                    self.committed.push(new);
+                }
             }
             "rec_set" => {
-                let owner = field(0)?.to_string();
-                let payload = field(1)?.to_string();
-                self.records.insert(owner, payload);
+                // [owner, folder_name, key, value]
+                let folder = field(1)?;
+                let key = field(2)?;
+                let value = field(3)?.to_string();
+                self.records.insert(format!("{folder}/{key}"), value);
             }
-            "pay" => {
-                let payer = field(0)?.to_string();
-                let amount = field(1)?.to_string();
-                self.payments.insert(payer, amount);
+            "rec_rm" => {
+                // Record removal: [owner, folder_name, key];
+                // recovery guardian removal helper: [owner, guardian].
+                if event.data.len() >= 3 {
+                    let folder = field(1)?;
+                    let key = field(2)?;
+                    self.records.remove(&format!("{folder}/{key}"));
+                }
+            }
+            "pay_set" => {
+                // [owner, folder_name, payment]
+                let folder = field(1)?.to_string();
+                let payment = field(2)?.to_string();
+                self.payment_addresses.insert(folder, payment);
+            }
+            "pay_clr" => {
+                // [owner, folder_name]
+                let folder = field(1)?;
+                self.payment_addresses.remove(folder);
+            }
+            "port_flag" => {
+                // [admin, owner, flag, reason_code, status]
+                let owner = field(1)?.to_string();
+                let status = if event.data.len() >= 5 {
+                    normalize_status(field(4)?)?
+                } else {
+                    status_from_legacy(field(2)?)?
+                };
+                self.set_portfolio_status(owner, status);
             }
             "tmpl_meta" => {
                 // [template_id, metadata]
@@ -358,9 +452,15 @@ pub fn diff(rebuilt: &State, live: &State) -> Vec<Diff> {
     );
     diff_map(
         &mut diffs,
-        "revoked_template",
-        &rebuilt.revoked_templates,
-        &live.revoked_templates,
+        "recovery",
+        &rebuilt.recoveries,
+        &live.recoveries,
+    );
+    diff_map(
+        &mut diffs,
+        "revoked",
+        &rebuilt.revoked_folders,
+        &live.revoked_folders,
     );
     diff_map(&mut diffs, "record", &rebuilt.records, &live.records);
     diff_map(&mut diffs, "payment", &rebuilt.payments, &live.payments);
@@ -415,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_every_documented_topic() {
+    fn folds_documented_event_topics() {
         let events = vec![
             ev(1, "init", &["GADMIN"]),
             ev(2, "adm_add", &["GADMIN", "GADMIN2"]),
@@ -506,7 +606,11 @@ mod tests {
             ev(2, "rec_done", &["GOWNER"]),
         ])
         .unwrap();
-        assert!(done.recoveries.is_empty());
+        assert_eq!(state.template_usage.get(&7), Some(&1));
+        assert_eq!(
+            state.portfolios.get("GOWNER"),
+            Some(&(7, "cid".to_string()))
+        );
     }
 
     #[test]
@@ -523,6 +627,12 @@ mod tests {
             .insert("GOWNER".to_string(), "payload".to_string());
         let live = State::new();
         let diffs = diff(&rebuilt, &live);
-        assert!(diffs.iter().any(|d| d.key == "record:GOWNER"));
+        assert!(diffs.iter().any(|d| d.key == "record:alice.folder/kyc"));
+        assert!(diffs
+            .iter()
+            .any(|d| d.key == "payment_address:alice.folder"));
+        assert!(diffs.iter().any(|d| d.key == "expiry:alice.folder"));
+        assert!(diffs.iter().any(|d| d.key == "template_usage:1"));
+        assert!(diffs.iter().any(|d| d.key == "revoked:bad.folder"));
     }
 }

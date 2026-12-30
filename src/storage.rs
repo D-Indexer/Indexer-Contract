@@ -1869,6 +1869,12 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
         let token_key = DataKey::TokenOwner(token_id);
         env.storage().persistent().set(&token_key, new_owner);
         extend_persistent(env, &token_key);
+        let new_owner_key = DataKey::OwnerToken(new_owner.clone());
+        env.storage().persistent().set(&new_owner_key, &token_id);
+        extend_persistent(env, &new_owner_key);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OwnerToken(old_owner.clone()));
     }
     if let Some(mut portfolio) = load_portfolio(env, old_owner) {
         portfolio.owner = new_owner.clone();
@@ -2110,17 +2116,17 @@ pub fn rekey_identity(env: &Env, old_owner: &Address, new_owner: &Address) {
 /// Removes every owner-keyed record for `owner`. Used by revoke and recovery
 /// cleanup so no stale per-owner state is left behind.
 pub fn remove_owner_records(env: &Env, owner: &Address) {
+    let token_id = env
+        .storage()
+        .persistent()
+        .get::<DataKey, u64>(&DataKey::OwnerToken(owner.clone()));
     let keys = owner_keys(owner);
     for key in keys.iter() {
         env.storage().persistent().remove(&key);
     }
     // Burn the token ID mapping: `TokenOwner(id)` is removed and the ID is
     // never reused because `NextTokenId` only grows.
-    if let Some(token_id) = env
-        .storage()
-        .persistent()
-        .get::<DataKey, u64>(&DataKey::OwnerToken(owner.clone()))
-    {
+    if let Some(token_id) = token_id {
         env.storage()
             .persistent()
             .remove(&DataKey::TokenOwner(token_id));

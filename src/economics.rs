@@ -125,7 +125,6 @@ fn check_withdrawable(env: &Env, token: &Address, amount: i128) -> Result<(), Co
 fn perform_withdraw(
     env: &Env,
     token: &Address,
-    to: &Address,
     amount: i128,
 ) -> Result<(), ContractError> {
     check_withdrawable(env, token, amount)?;

@@ -266,6 +266,7 @@ pub fn commit_claim(
             ledger: Ledgers::now(env).0,
         },
     );
+    events::claim_committed(env, owner);
     Ok(())
 }
 
@@ -443,6 +444,8 @@ pub(crate) fn apply_claim(
         // Drops the previous owner's stale reverse mapping as well.
         storage::remove_folder(env, folder_name, &previous);
     }
+    storage::remove_claim_commit(env, owner);
+    let expiry = plan.expiry;
 
     // Covered by the payer's require_auth. A failed transfer aborts the whole
     // invocation, so no name mapping is written.
