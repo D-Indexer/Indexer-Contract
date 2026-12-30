@@ -1,4 +1,4 @@
-use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol};
+use soroban_sdk::{xdr::ToXdr, Address, Bytes, BytesN, Env, Map, String, Symbol, Vec};
 
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
 use crate::constants::{
@@ -41,7 +41,7 @@ pub fn lease_state(env: &Env, folder_name: &String) -> LeaseState {
         .map(|lease| lease.grace_secs)
         .or_else(|| storage::get_lease_config(env).map(|c| c.grace_secs))
         .unwrap_or(0);
-    if now < expiry.saturating_add(grace) {
+    if now < expiry.saturating_add(Seconds(grace)) {
         LeaseState::Grace
     } else {
         LeaseState::Released
@@ -110,13 +110,16 @@ pub enum ResolveStatus {
     Unknown,
 }
 
-/// Result of `resolve_with_status`: the current owner (only for `Active`
-/// names) together with the state and, for leased names, the lease expiry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolveResult {
-    pub owner: Option<Address>,
-    pub status: ResolveStatus,
-    pub expiry: Option<u64>,
+/// Reverse lookup: returns the Folder name owned by `owner` when it is active.
+pub fn reverse(env: &Env, owner: &Address) -> Option<String> {
+    let folder_name = storage::get_owner_folder(env, owner)?;
+    if storage::get_revocation(env, &folder_name).is_some() {
+        return None;
+    }
+    match lease_state(env, &folder_name) {
+        LeaseState::Active => Some(folder_name),
+        _ => None,
+    }
 }
 
 /// Resolves `folder_name` to its owner only when the lease is `Active`, and
@@ -159,7 +162,7 @@ pub fn claim_folder(env: &Env, owner: &Address, folder_name: &String) -> Result<
     if storage::is_blocked(env, owner) {
         return Err(ContractError::AddressBlocked);
     }
-    claim(env, owner, owner, folder_name)
+    claim(env, owner, owner, folder_name).map(|_| ())
 }
 
 /// Claim paid by `sponsor` and owned by `owner`; both must authorize.
@@ -183,11 +186,11 @@ pub fn sponsored_claim(
     }
     let now = Ledgers::now(env);
     if now > Ledgers(deadline_ledger) {
-        return Err(ContractError::SponsorshipExpired);
+        return Err(ContractError::InvalidAmount);
     }
     let fee = pricing::quote_claim(env, folder_name)?;
-    if fee > max_fee {
-        return Err(ContractError::FeeExceedsMax);
+    if fee.amount > max_fee {
+        return Err(ContractError::InvalidFee);
     }
     // Per-sponsor throughput limit, keyed by the sponsor so one sponsor's
     // activity never consumes another sponsor's budget.
@@ -289,7 +292,7 @@ pub fn reveal_claim(
         return Err(ContractError::CommitmentMismatch);
     }
     storage::remove_claim_commit(env, owner);
-    claim(env, owner, owner, folder_name)
+    claim(env, owner, owner, folder_name).map(|_| ())
 }
 
 /// Runs the claim plan and returns the fee actually charged, as reported by
@@ -447,29 +450,12 @@ pub(crate) fn apply_claim(
 
     record_claim_limit(env, None);
     storage::set_folder_owner(env, folder_name, owner);
-    if let Some(lease) = storage::get_lease_config(env) {
-        let expiry = Seconds::now(env)
-            .checked_add(Seconds(lease.period_secs))
-            .ok_or(ContractError::InvalidRenewal)?;
-        storage::set_folder_expiry(env, folder_name, expiry.0);
-        storage::set_folder_lease(
-            env,
-            folder_name,
-            &FolderLease {
-                expiry: expiry.0,
-                grace_secs: lease.grace_secs,
-            },
-        );
-    } else if let Some(expiry) = plan.expiry {
+    if let Some(expiry) = plan.expiry {
+        let grace_secs = storage::get_lease_config(env)
+            .map(|lease| lease.grace_secs)
+            .unwrap_or(0);
         storage::set_folder_expiry(env, folder_name, expiry);
-        storage::set_folder_lease(
-            env,
-            folder_name,
-            &FolderLease {
-                expiry,
-                grace_secs: 0,
-            },
-        );
+        storage::set_folder_lease(env, folder_name, &FolderLease { expiry, grace_secs });
     }
     if let Some(ttl) = plan.ttl_ledgers {
         storage::extend_owner_ttl(env, owner, ttl);
@@ -510,16 +496,14 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
         return Err(ContractError::FolderNotFound);
     }
 
-    let extra = Seconds(lease.period_secs)
-        .checked_mul(periods)
-        .ok_or(ContractError::InvalidRenewal)?;
-    let new_expiry = Seconds(expiry)
-        .checked_add(extra)
-        .ok_or(ContractError::InvalidRenewal)?;
+    let new_expiry = Seconds(
+        crate::money_core::renewal_expiry(expiry, lease.period_secs, periods)
+            .ok_or(ContractError::InvalidRenewal)?,
+    );
     // Cap the renewal horizon so pricing policy stays enforceable: a holder
     // cannot lock in a name for centuries at today's price.
     let now = env.ledger().timestamp();
-    if new_expiry.saturating_sub(now) > MAX_LEASE_HORIZON_SECS {
+    if new_expiry.raw().saturating_sub(now) > MAX_LEASE_HORIZON_SECS {
         return Err(ContractError::InvalidRenewal);
     }
     let mut quote = pricing::quote_claim(env, &folder_name)?;
@@ -528,19 +512,19 @@ pub fn renew_folder(env: &Env, owner: &Address, periods: u32) -> Result<u64, Con
         .checked_mul(periods as i128)
         .ok_or(ContractError::InvalidRenewal)?;
     let fee_paid = pricing::collect_fee(env, owner, &quote);
-    storage::set_folder_expiry(env, &folder_name, new_expiry);
+    storage::set_folder_expiry(env, &folder_name, new_expiry.raw());
     // Persist the grace snapshot so a later config change cannot shorten the
     // grace period of this name.
     storage::set_folder_lease(
         env,
         &folder_name,
         &FolderLease {
-            expiry: new_expiry,
+            expiry: new_expiry.raw(),
             grace_secs: lease.grace_secs,
         },
     );
-    events::folder_renewed(env, owner, &folder_name, new_expiry, fee_paid);
-    Ok(new_expiry)
+    events::folder_renewed(env, owner, &folder_name, new_expiry.raw(), fee_paid);
+    Ok(new_expiry.raw())
 }
 
 pub fn get_folder(env: &Env, folder_name: &String) -> Result<Address, ContractError> {
@@ -564,9 +548,34 @@ pub fn max_lease_horizon_secs() -> u64 {
 
 /// Contract limits exposed to clients, including the lease renewal horizon.
 pub fn get_limits(env: &Env) -> Limits {
-    let _ = env;
     Limits {
+        min_folder_label_len: crate::constants::MIN_FOLDER_LABEL_LEN,
+        max_folder_name_len: crate::constants::MAX_FOLDER_NAME_LEN,
+        folder_suffix: String::from_bytes(env, crate::constants::FOLDER_SUFFIX),
+        min_ipfs_cid_len: crate::constants::MIN_IPFS_CID_LEN,
+        max_ipfs_cid_len: crate::constants::MAX_IPFS_CID_LEN,
+        metadata_uri_scheme: String::from_bytes(env, crate::constants::METADATA_URI_SCHEME),
+        max_metadata_uri_len: crate::constants::MAX_METADATA_URI_LEN,
+        max_templates: crate::constants::MAX_TEMPLATES,
+        max_admins: crate::constants::MAX_ADMINS,
+        day_in_ledgers: crate::constants::DAY_IN_LEDGERS,
+        seconds_per_day: crate::constants::SECONDS_PER_DAY,
+        min_reveal_delay_ledgers: crate::constants::MIN_REVEAL_DELAY,
+        reveal_window_ledgers: crate::constants::REVEAL_WINDOW,
+        admin_timelock_ledgers: crate::constants::ADMIN_TIMELOCK_LEDGERS,
+        admin_timelock_secs: crate::constants::ADMIN_TIMELOCK_SECS,
+        recovery_delay_secs: crate::constants::RECOVERY_DELAY_SECS,
+        max_update_interval_ledgers: crate::constants::MAX_UPDATE_INTERVAL_LEDGERS,
+        persistent_bump_amount: crate::constants::PERSISTENT_BUMP_AMOUNT,
+        persistent_lifetime_threshold: crate::constants::PERSISTENT_LIFETIME_THRESHOLD,
+        instance_bump_amount: crate::constants::INSTANCE_BUMP_AMOUNT,
+        instance_lifetime_threshold: crate::constants::INSTANCE_LIFETIME_THRESHOLD,
         max_lease_horizon_secs: MAX_LEASE_HORIZON_SECS,
+        min_reveal_delay: crate::constants::MIN_REVEAL_DELAY,
+        reveal_window: crate::constants::REVEAL_WINDOW,
+        recovery_delay: crate::constants::RECOVERY_DELAY,
+        max_guardians: crate::constants::MAX_GUARDIANS,
+        max_cid_history: crate::constants::MAX_CID_HISTORY,
     }
 }
 

@@ -1,13 +1,12 @@
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
-use crate::constants::{
-    ADMIN_TIMELOCK_LEDGERS, MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES, RECOVERY_OVERRIDE_THRESHOLD,
-    UPGRADE_TIMELOCK_LEDGERS,
-};
+use crate::constants::{MAX_ADMINS, MAX_PENDING_ADMIN_CHANGES, RECOVERY_OVERRIDE_THRESHOLD};
 use crate::errors::ContractError;
 use crate::events;
 use crate::storage;
-use crate::time::{Ledgers, Seconds};
+use crate::time::{
+    Ledgers, Seconds, ADMIN_TIMELOCK, ADMIN_TIMELOCK_LEDGERS, UPGRADE_TIMELOCK_LEDGERS,
+};
 use crate::types::{AdminChange, AdminOp};
 
 /// Per-feature circuit breaker flags (issue #360).
@@ -254,9 +253,12 @@ pub fn queue_admin_change(
         return Err(ContractError::AdminChangeQueueFull);
     }
     let op_id = storage::next_admin_change_id(env);
-    let delay = match op {
-        AdminOp::Upgrade(_) => UPGRADE_TIMELOCK_LEDGERS,
-        _ => ADMIN_TIMELOCK_LEDGERS,
+    let (delay_ledgers, delay_seconds) = match op {
+        AdminOp::Upgrade(_) => (
+            UPGRADE_TIMELOCK_LEDGERS,
+            UPGRADE_TIMELOCK_LEDGERS.to_seconds_default(),
+        ),
+        _ => (ADMIN_TIMELOCK_LEDGERS, ADMIN_TIMELOCK),
     };
     let now_ledger = Ledgers::now(env);
     let now_ts = Seconds::now(env);

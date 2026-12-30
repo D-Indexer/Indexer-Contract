@@ -52,6 +52,7 @@ update → verify, with tx links) is in [`docs/testnet-smoke-run.md`](docs/testn
 | Contract upgrade entry point | ✅ | Timelocked (~3 days) via `AdminOp::Upgrade(wasm_hash)`; the queued hash is emitted in `adm_q` |
 | State export / import for contract-ID migration | ✅ | `tools/state-export` writes a canonical JSONL snapshot plus a Merkle root; the new deployment imports it during an `Importing` phase (`import_batch`, `finish_import`) and then permanently disables import. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). |
 | Fuzz / property tests | ⬜ | Validation is covered by example-based unit tests only ([#136](https://github.com/D-Indexer/Indexer-Contract/issues/136)) |
+| Formal verification | ✅ | Kani proofs cover royalty split, fee tiers, renewal arithmetic and withdrawal accounting ([docs/KANI.md](docs/KANI.md)); `scripts/kani-seeded-mutants.sh` checks each proof rejects a seeded bug |
 | Mainnet deployment | ⬜ | See [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) and [#127](https://github.com/D-Indexer/Indexer-Contract/issues/127) |
 
 ## Quick start

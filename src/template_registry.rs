@@ -1,7 +1,9 @@
 use soroban_sdk::{symbol_short, Address, Env, String, Symbol, Vec};
 
 use crate::access_control::{require_admin, require_not_blocked, require_owner};
-use crate::constants::{MAX_PENDING_TEMPLATE_SUBMISSIONS, MAX_TEMPLATES};
+use crate::constants::{
+    MAX_BATCH_REGISTER, MAX_PENDING_TEMPLATE_SUBMISSIONS, MAX_TEMPLATES, MAX_TEMPLATE_PAGE_SIZE,
+};
 use crate::errors::ContractError;
 use crate::events;
 use crate::identity_map;
@@ -90,6 +92,7 @@ pub fn plan_register_template(
         return Err(ContractError::TemplateLimitReached);
     }
 
+    let _ = list;
     let template = Template {
         template_id,
         metadata_uri: metadata_uri.clone(),
@@ -299,6 +302,51 @@ pub fn list_templates(env: &Env) -> Vec<u32> {
     storage::get_template_list(env)
 }
 
+/// Returns up to `MAX_TEMPLATE_PAGE_SIZE` templates starting at `start`.
+pub fn list_templates_page(env: &Env, start: u32, limit: u32) -> Vec<Template> {
+    let ids = storage::get_template_list(env);
+    let mut out = Vec::new(env);
+    if start >= ids.len() || limit == 0 {
+        return out;
+    }
+    let cap = limit.min(MAX_TEMPLATE_PAGE_SIZE);
+    let mut i = start;
+    while i < ids.len() && out.len() < cap {
+        if let Some(id) = ids.get(i) {
+            if let Some(template) = storage::get_template(env, id) {
+                out.push_back(template);
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    out
+}
+
+/// Templates are always allowed once registered; retained as an extension point.
+pub fn require_template_allowed(env: &Env, template_id: u32) -> Result<(), ContractError> {
+    storage::get_template(env, template_id).ok_or(ContractError::TemplateNotFound)?;
+    Ok(())
+}
+
+/// The current schema supports every registered template.
+pub fn require_schema_supported(_env: &Env, _template_id: u32) -> Result<(), ContractError> {
+    Ok(())
+}
+
+/// Keeps the owner's template selection and the global usage counters in sync
+/// with a freshly minted portfolio.
+pub fn sync_user_template_usage(env: &Env, owner: &Address, template_id: u32) {
+    let previous = storage::get_user_template(env, owner);
+    if previous == Some(template_id) {
+        return;
+    }
+    storage::set_user_template(env, owner, template_id);
+    if let Some(old_id) = previous {
+        storage::decrement_template_usage(env, old_id);
+    }
+    storage::increment_template_usage(env, template_id);
+}
+
 /// Validated, side-effect-free description of a user template assignment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetUserTemplatePlan {
@@ -462,8 +510,8 @@ pub fn approve_submission_with_meta(
     if !pending.contains(submission_id) {
         return Err(ContractError::SubmissionNotFound);
     }
-    let submission =
-        storage::get_template_submission(env, submission_id).ok_or(ContractError::SubmissionNotFound)?;
+    let submission = storage::get_template_submission(env, submission_id)
+        .ok_or(ContractError::SubmissionNotFound)?;
 
     // Registration performs all template-ID and URI validation.
     validation::require_valid_template_id(template_id)?;

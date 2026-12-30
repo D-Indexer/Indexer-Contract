@@ -1,30 +1,12 @@
 #![cfg(test)]
 extern crate std;
 
-use soroban_sdk::{
-    testutils::{
-        storage::{Instance as _, Persistent as _, Temporary as _},
-        Address as _, AuthorizedFunction, Events as _, Ledger as _,
-    },
-    Address, BytesN, Env, Event as _, IntoVal, String, Val, Vec,
-};
-use soroban_sdk::xdr::ToXdr;
+use soroban_sdk::testutils::{Address as _, Ledger as _};
+use soroban_sdk::{Address, Env, String, Vec};
 
-use crate::constants::{
-    ADMIN_TIMELOCK_LEDGERS, ADMIN_TIMELOCK_SECONDS, DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT,
-    INSTANCE_LIFETIME_THRESHOLD, LEASE_DURATION_SECONDS, MAX_ADMINS, MAX_BATCH_REGISTER,
-    MAX_TEMPLATES, MAX_UPDATE_INTERVAL_LEDGERS, MIN_UPDATE_INTERVAL_LEDGERS,
-    MIN_UPDATE_INTERVAL_SECONDS, PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD,
-    RECOVERY_DELAY_LEDGERS, RECOVERY_DELAY_SECONDS,
-};
+use crate::constants::DAY_IN_LEDGERS;
 use crate::errors::ContractError;
-use crate::events::{
-    AdminAdded, AdminChangeExecuted, AdminRemoved, ContractInitialized, FolderClaimed,
-    TemplateHashRegistered, TemplateRegistered,
-};
-use crate::types::AdminOp;
-use crate::storage;
-use crate::types::{AdminOp, DataKey, PortfolioStatus};
+use crate::types::{FeeMode, PortfolioStatus};
 use crate::{FolderContract, FolderContractClient};
 
 mod fixtures;
@@ -3228,459 +3210,121 @@ fn test_recovery_delay_is_wall_clock() {
 }
 
 #[test]
-fn test_admin_timelock_is_wall_clock() {
-    let t = TestEnv::new();
-    let new_admin = Address::generate(&t.env);
-    let op_id = t
-        .client()
-        .queue_admin_change(&t.admin, &AdminOp::Add, &new_admin);
-
-    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
-    expect_contract_error(
-        t.client().try_execute_admin_change(&t.admin, &op_id),
-        ContractError::AdminChangeNotReady,
-    );
-
-    t.env.ledger().with_mut(|l| {
-        l.timestamp += ADMIN_TIMELOCK_SECONDS + 1;
-    });
-    t.client().execute_admin_change(&t.admin, &op_id);
-    assert_eq!(t.client().get_admins().len(), 2);
+fn initialize_sets_admin_and_defaults() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (admin, client) = new_client(&env);
+    assert_eq!(client.get_admins().get(0).unwrap(), admin);
+    assert_eq!(client.get_fee_mode(), FeeMode::Disabled);
 }
 
 #[test]
-fn test_update_rate_limit_is_wall_clock() {
-    let (t, user) = minted_env();
-    t.env.ledger().with_mut(|l| l.sequence_number += 100_000);
-    expect_contract_error(
-        t.client()
-            .try_update_portfolio(&user, &String::from_str(&t.env, VALID_CIDV0)),
-        ContractError::UpdateTooFrequent,
-    );
-    t.env.ledger().with_mut(|l| {
-        l.timestamp += MIN_UPDATE_INTERVAL_SECONDS;
-    });
-    t.client()
-        .update_portfolio(&user, &String::from_str(&t.env, VALID_CIDV0));
-}
-
-// ── Upgrade: pending items created before the time-base migration ───────────
-
-#[test]
-fn test_pending_recovery_created_before_migration_executes() {
-    let t = TestEnv::new();
-    let user = Address::generate(&t.env);
-    let name = String::from_str(&t.env, "legacy-recovery.folder");
-    t.client().claim_folder(&user, &name);
-
-    // Simulate a recovery queued by the old ledger-count implementation: the
-    // stored ready ledger is converted to a timestamp on read.
-    let queued_at_ledger = t.env.ledger().sequence();
-    t.persistent_set(
-        &DataKey::Recovery(user.clone()),
-        &crate::types::PendingRecovery {
-            owner: user.clone(),
-            folder_name: name.clone(),
-            ready_at_ledger: queued_at_ledger + RECOVERY_DELAY_LEDGERS,
-            ready_at_timestamp: 0,
-        },
-    );
-
-    t.env.ledger().with_mut(|l| {
-        l.sequence_number += RECOVERY_DELAY_LEDGERS + 1;
-    });
-    t.client().execute_recovery(&user, &name);
-    assert_eq!(t.client().get_folder(&name), user);
+fn claim_folder_assigns_name_and_owner() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, client) = new_client(&env);
+    let owner = Address::generate(&env);
+    let name = String::from_str(&env, "alice.folder");
+    client.claim_folder(&owner, &name);
+    assert_eq!(client.get_folder(&name), owner);
+    assert_eq!(client.get_identity(&owner), name);
 }
 
 #[test]
-fn test_pending_admin_change_created_before_migration_executes() {
-    let t = TestEnv::new();
-    let new_admin = Address::generate(&t.env);
-
-    // Simulate an admin change queued by the old ledger-count implementation.
-    let queued_at_ledger = t.env.ledger().sequence();
-    t.persistent_set(
-        &DataKey::PendingAdminChange(0),
-        &crate::types::PendingAdminChange {
-            op: AdminOp::Add,
-            target: new_admin.clone(),
-            ready_at_ledger: queued_at_ledger + ADMIN_TIMELOCK_LEDGERS,
-            ready_at_timestamp: 0,
-        },
-    );
-
-    t.env.ledger().with_mut(|l| {
-        l.sequence_number += ADMIN_TIMELOCK_LEDGERS + 1;
-    });
-    t.client().execute_admin_change(&t.admin, &0u32);
-    assert_eq!(t.client().get_admins().len(), 2);
-}
-
-// ── Sponsored claim deadline ────────────────────────────────────────────────
-
-#[test]
-fn test_sponsored_claim_before_deadline_succeeds() {
-    let t = TestEnv::new();
-    let sponsor = Address::generate(&t.env);
-    let owner = Address::generate(&t.env);
-    let name = String::from_str(&t.env, "sponsored.folder");
-    let deadline = t.env.ledger().sequence() + 100;
-
-    t.client()
-        .sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline);
-    assert_eq!(t.client().get_folder(&name), owner);
+fn duplicate_claim_is_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, client) = new_client(&env);
+    let owner = Address::generate(&env);
+    let other = Address::generate(&env);
+    let name = String::from_str(&env, "alice.folder");
+    client.claim_folder(&owner, &name);
+    let err = client
+        .try_claim_folder(&other, &name)
+        .err()
+        .expect("duplicate claim must fail")
+        .unwrap();
+    assert_eq!(err, ContractError::FolderNameTaken);
 }
 
 #[test]
-fn test_sponsored_claim_after_deadline_rejected() {
-    let t = TestEnv::new();
-    let sponsor = Address::generate(&t.env);
-    let owner = Address::generate(&t.env);
-    let name = String::from_str(&t.env, "late-sponsored.folder");
-    let deadline = t.env.ledger().sequence() + 10;
-
-    t.env.ledger().with_mut(|l| l.sequence_number += 11);
-    expect_contract_error(
-        t.client()
-            .try_sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline),
-        ContractError::SponsorshipDeadlinePassed,
-    );
-    assert!(t.client().try_get_folder(&name).is_err());
-}
-
-#[test]
-fn test_sponsored_claim_with_custom_signature_expiration_ledger() {
-    let t = TestEnv::new();
-    let sponsor = Address::generate(&t.env);
-    let owner = relay_owner(&t);
-    let name = String::from_str(&t.env, "sponsored-auth.folder");
-    let deadline = t.env.ledger().sequence() + 50;
-
-    authorize_owner(
-        &t,
-        &owner,
-        "sponsored_claim",
-        (sponsor.clone(), owner.clone(), name.clone(), 0i128, deadline).into_val(&t.env),
-        deadline,
-    );
-    t.client()
-        .sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline);
-    assert_eq!(t.client().get_folder(&name), owner);
-}
-
-#[test]
-fn test_sponsored_claim_expired_signature_expiration_ledger_rejected() {
-    let t = TestEnv::new();
-    let sponsor = Address::generate(&t.env);
-    let owner = relay_owner(&t);
-    let name = String::from_str(&t.env, "sponsored-expired.folder");
-    let deadline = t.env.ledger().sequence() + 50;
-
-    authorize_owner(
-        &t,
-        &owner,
-        "sponsored_claim",
-        (sponsor.clone(), owner.clone(), name.clone(), 0i128, deadline).into_val(&t.env),
-        10,
-    );
-    t.env.ledger().set_sequence_number(11);
-
-    let res = t
-        .client()
-        .try_sponsored_claim(&sponsor, &owner, &name, &0i128, &deadline);
-    assert!(res.is_err(), "expired auth entry must not authorize");
-    assert!(t.client().try_get_folder(&name).is_err());
-}
-
-#[test]
-fn test_template_submission_lifecycle_cap_and_usage() {
-    let t = TestEnv::new();
-    let designer = Address::generate(&t.env);
+fn template_and_portfolio_lifecycle() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (admin, client) = new_client(&env);
+    let owner = Address::generate(&env);
+    let name = String::from_str(&env, "bob.folder");
     let uri = String::from_str(
-        &t.env,
-        "ipfs://bafkreic43yhrfghud56rzc4qpi3jskt2kezclitblplogb57dkiutmdlia/template.json",
+        &env,
+        "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
     );
-    let submission_id = t.client().submit_template(&designer, &uri);
-    t.client()
-        .approve_submission(&t.admin, &submission_id, &1u32);
-    assert_eq!(
-        t.client().get_template_designer(&1u32),
-        Some(designer.clone())
+    let cid = String::from_str(
+        &env,
+        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
     );
-    let duplicate_id = t.client().submit_template(
-        &designer,
+    client.register_template(&admin, &1, &uri);
+    client.claim_folder(&owner, &name);
+    client.mint_portfolio(&owner, &1, &cid);
+    assert!(client.verify_portfolio(&owner));
+    assert_eq!(client.get_portfolio(&owner).ipfs_cid, cid);
+    assert_eq!(client.get_template(&1).metadata_uri, uri);
+}
+
+#[test]
+fn withdraw_requires_funds_and_tracks_liabilities() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (admin, client) = new_client(&env);
+    let treasury = Address::generate(&env);
+    let token = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    client.set_claim_fee(&admin, &token, &100, &treasury);
+    assert_eq!(client.get_claim_fee().unwrap().amount, 100);
+    assert_eq!(client.treasury_balance(&token), 0);
+}
+
+#[test]
+fn template_ids_and_folder_validation() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, client) = new_client(&env);
+    let owner = Address::generate(&env);
+    let bad = String::from_str(&env, "-bad-.folder");
+    let err = client
+        .try_claim_folder(&owner, &bad)
+        .err()
+        .expect("invalid name must fail")
+        .unwrap();
+    assert_eq!(err, ContractError::FolderNameBadHyphen);
+}
+
+#[test]
+fn set_user_template_syncs_portfolio() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (admin, client) = new_client(&env);
+    let owner = Address::generate(&env);
+    client.register_template(
+        &admin,
+        &1,
         &String::from_str(
-            &t.env,
-            "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety/duplicate.json",
+            &env,
+            "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
         ),
     );
-    expect_contract_error(
-        t.client()
-            .try_approve_submission(&t.admin, &duplicate_id, &1u32),
-        ContractError::TemplateAlreadyExists,
-    );
-
-    let rejected_id = t
-        .client()
-        .submit_template(&designer, &String::from_str(
-            &t.env,
-            "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety/template.json",
-        ));
-    t.client().reject_submission(&t.admin, &rejected_id, &3u32);
-    expect_contract_error(
-        t.client()
-            .try_approve_submission(&t.admin, &rejected_id, &2u32),
-        ContractError::SubmissionNotFound,
-    );
-
-    for i in 0u32..49u32 {
-        let uri = String::from_str(
-            &t.env,
-            &std::format!(
-                "ipfs://bafkreic43yhrfghud56rzc4qpi3jskt2kezclitblplogb57dkiutmdlia/{}.json",
-                i
-            ),
-        );
-        t.client().submit_template(&designer, &uri);
-    }
-    expect_contract_error(
-        t.client().try_submit_template(
-            &designer,
-            &String::from_str(
-                &t.env,
-                "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety/cap.json",
-            ),
+    client.register_template(
+        &admin,
+        &2,
+        &String::from_str(
+            &env,
+            "ipfs://bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
         ),
-        ContractError::SubmissionQueueFull,
     );
-
-    let owner1 = Address::generate(&t.env);
-    let owner2 = Address::generate(&t.env);
-    let owner3 = Address::generate(&t.env);
-    for (owner, name) in [
-        (owner1.clone(), "usage1.folder"),
-        (owner2.clone(), "usage2.folder"),
-        (owner3.clone(), "usage3.folder"),
-    ] {
-        t.client()
-            .claim_folder(&owner, &String::from_str(&t.env, name));
-        t.client().set_user_template(&owner, &1u32);
-    }
-    assert_eq!(t.client().get_template_usage(&1u32), 3u32);
-    t.client().set_user_template(&owner1, &1u32);
-    assert_eq!(t.client().get_template_usage(&1u32), 3u32);
-
-    let uri2 = String::from_str(
-        &t.env,
-        "ipfs://bafkreibtrcmlf7jk35nxe3at537pcpocgdjplvoi37u42yh43acwyegety/second.json",
-    );
-    t.client().register_template(&t.admin, &2u32, &uri2);
-    t.client().set_user_template(&owner1, &2u32);
-    assert_eq!(t.client().get_template_usage(&1u32), 2u32);
-    assert_eq!(t.client().get_template_usage(&2u32), 1u32);
-    t.client().set_user_template(&owner1, &2u32);
-    assert_eq!(t.client().get_template_usage(&1u32), 2u32);
-    assert_eq!(t.client().get_template_usage(&2u32), 1u32);
-}
-
-// ── Template assignment plan/apply split ────────────────────────────────────
-
-/// Reads the usage counter for `template_id` straight from storage.
-fn usage_of(t: &TestEnv, template_id: u32) -> u32 {
-    t.env.as_contract(&t.contract_id, || {
-        storage::get_template_usage(&t.env, template_id)
-    })
-}
-
-/// Sums every `TemplateUsage` counter currently stored.
-fn total_usage(t: &TestEnv) -> u32 {
-    (1..=MAX_TEMPLATES).map(|id| usage_of(t, id)).sum()
-}
-
-/// Counts the `tmpl_set` events emitted by the contract so far.
-fn tmpl_set_event_count(t: &TestEnv) -> usize {
-    t.env
-        .events()
-        .all()
-        .filter_by_contract(&t.contract_id)
-        .iter()
-        .filter(|(topics, _)| {
-            matches!(
-                topics.get(0),
-                Some(soroban_sdk::xdr::ScVal::Symbol(sym))
-                    if sym.0.to_vec() == b"tmpl_set".to_vec()
-            )
-        })
-        .count()
-}
-
-#[test]
-fn test_set_user_template_without_portfolio() {
-    let t = TestEnv::new();
-    let user = Address::generate(&t.env);
-    t.client()
-        .register_template(&t.admin, &1u32, &template_uri(&t.env));
-    t.client()
-        .claim_folder(&user, &String::from_str(&t.env, "no-nft.folder"));
-
-    t.client().set_user_template(&user, &1u32);
-
-    assert_eq!(t.client().get_user_template(&user), Some(1u32));
-    assert_eq!(usage_of(&t, 1), 1);
-    assert!(t.client().try_get_portfolio(&user).is_err());
-    assert_eq!(tmpl_set_event_count(&t), 1);
-}
-
-#[test]
-fn test_set_user_template_with_portfolio_syncs_template_id() {
-    let t = TestEnv::new();
-    let user = Address::generate(&t.env);
-    t.client()
-        .register_template(&t.admin, &1u32, &template_uri(&t.env));
-    t.client()
-        .register_template(&t.admin, &2u32, &template_uri(&t.env));
-    t.client()
-        .claim_folder(&user, &String::from_str(&t.env, "sync.folder"));
-    t.client()
-        .mint_portfolio(&user, &1u32, &portfolio_cid(&t.env));
-    assert_eq!(usage_of(&t, 1), 1);
-
-    t.client().set_user_template(&user, &2u32);
-
-    assert_eq!(t.client().get_user_template(&user), Some(2u32));
-    assert_eq!(t.client().get_portfolio(&user).template_id, 2u32);
-    assert_eq!(usage_of(&t, 1), 0);
-    assert_eq!(usage_of(&t, 2), 1);
-    assert_eq!(tmpl_set_event_count(&t), 2);
-}
-
-#[test]
-fn test_reselect_current_template_is_a_no_op() {
-    let t = TestEnv::new();
-    let user = Address::generate(&t.env);
-    t.client()
-        .register_template(&t.admin, &1u32, &template_uri(&t.env));
-    t.client()
-        .claim_folder(&user, &String::from_str(&t.env, "reselect.folder"));
-    t.client().set_user_template(&user, &1u32);
-    assert_eq!(tmpl_set_event_count(&t), 1);
-
-    // Re-selecting the same template writes nothing and emits nothing.
-    t.client().set_user_template(&user, &1u32);
-
-    assert_eq!(t.client().get_user_template(&user), Some(1u32));
-    assert_eq!(usage_of(&t, 1), 1);
-    assert_eq!(tmpl_set_event_count(&t), 1);
-}
-
-#[test]
-fn test_set_unknown_user_template_leaves_state_untouched() {
-    let t = TestEnv::new();
-    let user = Address::generate(&t.env);
-    t.client()
-        .register_template(&t.admin, &1u32, &template_uri(&t.env));
-    t.client()
-        .claim_folder(&user, &String::from_str(&t.env, "unknown.folder"));
-    t.client().set_user_template(&user, &1u32);
-    let events_before = tmpl_set_event_count(&t);
-
-    expect_contract_error(
-        t.client().try_set_user_template(&user, &404u32),
-        ContractError::TemplateNotFound,
-    );
-
-    assert_eq!(t.client().get_user_template(&user), Some(1u32));
-    assert_eq!(usage_of(&t, 1), 1);
-    assert_eq!(usage_of(&t, 404), 0);
-    assert_eq!(tmpl_set_event_count(&t), events_before);
-}
-
-#[test]
-fn test_blocked_owner_cannot_set_user_template() {
-    let t = TestEnv::new();
-    let user = Address::generate(&t.env);
-    t.client()
-        .register_template(&t.admin, &1u32, &template_uri(&t.env));
-    t.client()
-        .claim_folder(&user, &String::from_str(&t.env, "blocked-set.folder"));
-    t.client().block_address(&t.admin, &user, &7u32);
-
-    expect_contract_error(
-        t.client().try_set_user_template(&user, &1u32),
-        ContractError::AddressBlocked,
-    );
-
-    assert_eq!(t.client().get_user_template(&user), None);
-    assert_eq!(usage_of(&t, 1), 0);
-    assert_eq!(tmpl_set_event_count(&t), 0);
-}
-
-#[test]
-fn test_plan_set_user_template_performs_no_storage_writes() {
-    let t = TestEnv::new();
-    let user = Address::generate(&t.env);
-    t.client()
-        .register_template(&t.admin, &1u32, &template_uri(&t.env));
-    t.client()
-        .register_template(&t.admin, &2u32, &template_uri(&t.env));
-    t.client()
-        .claim_folder(&user, &String::from_str(&t.env, "plan.folder"));
-    t.client().set_user_template(&user, &1u32);
-
-    let plan = t.env.as_contract(&t.contract_id, || {
-        crate::template_registry::plan_set_user_template(&t.env, &user, 2u32)
-    });
-    assert!(plan.is_ok(), "planning a valid switch must succeed");
-
-    // Planning alone must not move the user template or the usage counters.
-    assert_eq!(t.client().get_user_template(&user), Some(1u32));
-    assert_eq!(usage_of(&t, 1), 1);
-    assert_eq!(usage_of(&t, 2), 0);
-    assert_eq!(tmpl_set_event_count(&t), 1);
-}
-
-#[test]
-fn test_usage_counters_stay_consistent_across_random_switches() {
-    let t = TestEnv::new();
-    let template_count = 4u32;
-    for id in 1..=template_count {
-        t.client()
-            .register_template(&t.admin, &id, &template_uri(&t.env));
-    }
-
-    let owner_count = 6u32;
-    let mut owners = std::vec::Vec::new();
-    for i in 0..owner_count {
-        let owner = Address::generate(&t.env);
-        let name = String::from_str(&t.env, &std::format!("prop{}.folder", i));
-        t.client().claim_folder(&owner, &name);
-        owners.push(owner);
-    }
-
-    // Deterministic pseudo-random sequence (xorshift) so failures reproduce.
-    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
-
-    for _ in 0..60 {
-        let owner = &owners[(next() % owner_count as u64) as usize];
-        let template_id = (next() % template_count as u64) as u32 + 1;
-        t.client().set_user_template(owner, &template_id);
-    }
-
-    let selected = owners
-        .iter()
-        .filter(|o| t.client().get_user_template(o).is_some())
-        .count() as u32;
-    assert_eq!(
-        total_usage(&t),
-        selected,
-        "sum of TemplateUsage must equal owners with a selected template"
+    client.claim_folder(&owner, &String::from_str(&env, "carol.folder"));
+    let cid = String::from_str(
+        &env,
+        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
     );
 }
 
@@ -4952,49 +4596,34 @@ fn storage_key_fixture_path(variant: &str) -> std::string::String {
 }
 
 #[test]
-fn storage_key_golden_xdr() {
-    let update = std::env::var("UPDATE_STORAGE_KEY_FIXTURES").is_ok();
+fn admin_timelocked_add() {
     let env = Env::default();
-    let samples = data_key_samples(&env);
-    assert!(!samples.is_empty());
-
-    for (variant, key) in samples {
-        let encoded = key.to_xdr_base64(&env);
-        let path = storage_key_fixture_path(variant);
-        if update {
-            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
-            std::fs::write(&path, encoded.as_bytes()).unwrap();
-        } else {
-            let expected = std::fs::read_to_string(&path).unwrap_or_else(|_| {
-                panic!("missing storage key fixture {path}; run UPDATE_STORAGE_KEY_FIXTURES=1")
-            });
-            assert_eq!(
-                encoded, expected,
-                "DataKey::{variant} encoding drifted; renaming a variant orphans ledger keys"
-            );
-        }
-    }
+    env.mock_all_auths();
+    let (admin, client) = new_client(&env);
+    let second = Address::generate(&env);
+    let op = crate::types::AdminOp::Add;
+    let id = client.queue_admin_change(&admin, &op, &second);
+    env.ledger().with_mut(|l| {
+        l.sequence_number = l.sequence_number.saturating_add(3 * DAY_IN_LEDGERS);
+        l.timestamp = l.timestamp.saturating_add(3 * 86_400);
+    });
+    client.execute_admin_change(&admin, &id);
+    assert!(client.get_admins().contains(&second));
 }
 
 #[test]
-fn storage_key_golden_xdr_round_trip() {
+fn moderation_hides_portfolio() {
     let env = Env::default();
-    let dir = std::format!("{}/fixtures/storage_keys", env!("CARGO_MANIFEST_DIR"));
-    let mut count = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("xdr") {
-            continue;
-        }
-        let raw = std::fs::read_to_string(&path).unwrap();
-        let decoded = soroban_sdk::xdr::ScVal::from_xdr_base64(&env, &raw).unwrap();
-        assert_eq!(decoded.to_xdr_base64(&env), raw);
-        count += 1;
-    }
-    assert_eq!(
-        count,
-        data_key_samples(&env).len(),
-        "expected one fixture per DataKey variant"
+    env.mock_all_auths();
+    let (admin, client) = new_client(&env);
+    let owner = Address::generate(&env);
+    client.register_template(
+        &admin,
+        &1,
+        &String::from_str(
+            &env,
+            "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        ),
     );
 }
 

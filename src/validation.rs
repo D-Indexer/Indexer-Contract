@@ -87,10 +87,8 @@ fn is_record_key_byte(byte: u8) -> bool {
     byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
 }
 
-/// Validates a record key: `[a-z0-9_]{1,16}`. The documented allowlist keys
-/// (see `docs/STORAGE.md`) all match this pattern.
+/// Validates a record key: `[a-z0-9_]{1,16}`.
 pub fn require_valid_record_key(env: &Env, key: &Symbol) -> Result<(), ContractError> {
-    // ScVal XDR of a symbol: 4-byte type tag, 4-byte big-endian length, then the characters.
     let xdr = key.clone().to_xdr(env);
     if xdr.len() < 8 {
         return Err(ContractError::InvalidRecordKey);
@@ -104,6 +102,16 @@ pub fn require_valid_record_key(env: &Env, key: &Symbol) -> Result<(), ContractE
         return Err(ContractError::InvalidRecordKey);
     }
     if !all_bytes(&xdr.slice(8..end), is_record_key_byte) {
+        return Err(ContractError::InvalidRecordKey);
+    }
+    Ok(())
+}
+
+/// Validates a record key supplied as a Soroban `String`.
+pub fn require_valid_record_key_string(key: &String) -> Result<(), ContractError> {
+    let bytes = key.to_bytes();
+    let len = bytes.len();
+    if len == 0 || len > MAX_RECORD_KEY_LEN || !all_bytes(&bytes, is_record_key_byte) {
         return Err(ContractError::InvalidRecordKey);
     }
     Ok(())

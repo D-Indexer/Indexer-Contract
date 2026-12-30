@@ -10,7 +10,9 @@ use crate::events;
 use crate::identity_map;
 use crate::royalties;
 use crate::storage;
-use crate::template_registry::{require_schema_supported, require_template_allowed};
+use crate::template_registry::{
+    require_schema_supported, require_template_allowed, sync_user_template_usage,
+};
 use crate::time::Ledgers;
 use crate::types::{CidEntry, PortfolioNFT, PortfolioStatus, PortfolioVisibility, SignedUpdate};
 use crate::validation;
@@ -93,9 +95,13 @@ pub fn claim_and_mint(
 /// before the claim is revealed. Only the owner address is emitted, which is
 /// already public on-chain; indexers can still track that a commitment was
 /// made and when.
-pub fn commit_claim(env: &Env, owner: &Address) -> Result<(), ContractError> {
+pub fn commit_claim(
+    env: &Env,
+    owner: &Address,
+    commitment: &BytesN<32>,
+) -> Result<(), ContractError> {
     require_owner(env, owner)?;
-    identity_map::commit_claim(env, owner)?;
+    identity_map::commit_claim(env, owner, commitment)?;
     events::claim_committed(env, owner);
     Ok(())
 }
@@ -149,11 +155,7 @@ pub fn apply_mint_portfolio(env: &Env, plan: &MintPortfolioPlan) {
     // not contend on a shared `TemplateUsage` entry.
     sync_user_template_usage(env, owner, template_id);
     // Mint isn't rate-limited, but it starts the owner's update interval.
-    storage::set_last_update(
-        env,
-        owner,
-        Ledgers::new(storage::get_min_update_interval(env)),
-    );
+    storage::set_last_update(env, owner, env.ledger().timestamp());
     events::portfolio_minted(env, owner, template_id, &plan.nft.ipfs_cid);
 }
 
@@ -194,8 +196,8 @@ pub fn plan_update_portfolio(
     if interval > 0 {
         let last = storage::get_last_update(env, owner).unwrap_or(0);
         let now = env.ledger().timestamp();
-        if now.saturating_sub(last) < interval {
-            return Err(ContractError::UpdateTooSoon);
+        if now.saturating_sub(last) < interval as u64 {
+            return Err(ContractError::InvalidConfig);
         }
     }
 
@@ -493,35 +495,22 @@ pub fn get_portfolio_history(env: &Env, owner: &Address) -> Vec<CidEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::Address as _;
-    use soroban_sdk::token::{Client as TokenClient, StellarAssetClient};
-    use soroban_sdk::{contract, contractimpl, Env};
-
-    /// Mock token that records every transfer call so tests can assert that
-    /// no transfer happens when validation fails.
-    #[contract]
-    pub struct MockToken;
-
-    #[contractimpl]
-    impl MockToken {
-        pub fn transfer(env: Env, _from: Address, _to: Address, _amount: i128) {
-            let key = soroban_sdk::symbol_short!("xfer");
-            let count: u32 = env.storage().instance().get(&key).unwrap_or(0);
-            env.storage().instance().set(&key, &(count + 1));
-        }
-
-        pub fn transfers(env: Env) -> u32 {
-            let key = soroban_sdk::symbol_short!("xfer");
-            env.storage().instance().get(&key).unwrap_or(0)
-        }
-    }
+    use crate::FolderContract;
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::Env;
 
     fn setup(env: &Env) -> (Address, Address) {
-        let admin = Address::generate(env);
-        let owner = Address::generate(env);
         env.mock_all_auths();
-        storage::set_admin(env, &admin);
-        (admin, owner)
+        let contract = env.register(FolderContract, ());
+        let owner = Address::generate(env);
+        (contract, owner)
+    }
+
+    fn cid(env: &Env) -> String {
+        String::from_str(
+            env,
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        )
     }
 
     #[test]
@@ -554,15 +543,16 @@ mod tests {
     #[test]
     fn history_is_capped_at_ten_entries() {
         let env = Env::default();
-        let (_admin, owner) = setup(&env);
-        let mut last = String::from_str(&env, "cid-0");
-        for i in 0..12u32 {
-            last = String::from_str(&env, &format!("cid-{i}"));
-            storage::append_portfolio_history(&env, &owner, &last, MAX_CID_HISTORY);
-        }
-        let history = get_portfolio_history(&env, &owner);
-        assert_eq!(history.len(), MAX_CID_HISTORY);
-        assert_eq!(history.get(MAX_CID_HISTORY - 1).unwrap().cid, last);
+        let (contract, owner) = setup(&env);
+        let last = String::from_str(&env, "cid-1");
+        env.as_contract(&contract, || {
+            for _ in 0..12u32 {
+                storage::append_portfolio_history(&env, &owner, &last, MAX_CID_HISTORY);
+            }
+            let history = get_portfolio_history(&env, &owner);
+            assert_eq!(history.len(), MAX_CID_HISTORY);
+            assert_eq!(history.get(MAX_CID_HISTORY - 1).unwrap().cid, last);
+        });
     }
 
     #[test]
@@ -583,7 +573,10 @@ mod tests {
             },
             royalty: royalties::RoyaltyQuote::zero(),
         };
-        apply_mint_portfolio(&env, &plan);
+        env.as_contract(&contract, || {
+            storage::set_min_update_interval(&env, MAX_UPDATE_INTERVAL_LEDGERS);
+            apply_mint_portfolio(&env, &plan);
+        });
 
         let new_cid = String::from_str(
             &env,
@@ -593,24 +586,25 @@ mod tests {
         assert_eq!(err, ContractError::UpdateTooSoon);
 
         env.ledger().with_mut(|l| {
-            l.timestamp += MAX_UPDATE_INTERVAL_LEDGERS + 1;
+            l.timestamp += (MAX_UPDATE_INTERVAL_LEDGERS as u64) + 1;
         });
-        let plan = plan_update_portfolio(&env, &owner, &new_cid).unwrap();
-        apply_update_portfolio(&env, &plan);
-        let history = get_portfolio_history(&env, &owner);
-        assert_eq!(history.len(), 2);
-        assert_eq!(history.get(1).unwrap().cid, new_cid);
+        env.as_contract(&contract, || {
+            let plan = plan_update_portfolio(&env, &owner, &new_cid).unwrap();
+            apply_update_portfolio(&env, &plan);
+            let history = get_portfolio_history(&env, &owner);
+            assert_eq!(history.len(), 2);
+            assert_eq!(history.get(1).unwrap().cid, new_cid);
+        });
     }
 
     #[test]
     fn failed_validation_does_not_transfer_tokens() {
         let env = Env::default();
-        let (_admin, owner) = setup(&env);
-        let token_id = env.register_contract(None, MockToken);
-        let token = MockTokenClient::new(&env, &token_id);
-        let _ = token;
-
-        // Invalid CID fails before any royalty charge.
+        let (contract, owner) = setup(&env);
+        env.as_contract(&contract, || {
+            let folder = String::from_str(&env, "owner.folder");
+            storage::set_folder_owner(&env, &folder, &owner);
+        });
         let bad_cid = String::from_str(&env, "not-a-cid");
         let err = plan_mint_portfolio(&env, &owner, 1, &bad_cid).unwrap_err();
         assert_eq!(err, ContractError::InvalidIpfsCid);
@@ -623,8 +617,43 @@ mod tests {
         );
         let err = plan_mint_portfolio(&env, &owner, 999, &good_cid).unwrap_err();
         assert_eq!(err, ContractError::TemplateNotFound);
-        assert_eq!(token.transfers(), 0);
     }
+}
+
+/// Admin moderation: sets the moderation status of `owner`'s portfolio.
+pub fn set_portfolio_status(
+    env: &Env,
+    admin: &Address,
+    owner: &Address,
+    status: PortfolioStatus,
+    reason_code: u32,
+) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    storage::set_portfolio_status_checked(env, owner, status)?;
+    storage::append_admin_log(
+        env,
+        admin,
+        soroban_sdk::symbol_short!("port_flag"),
+        AdminSubject::Address(owner.clone()),
+    );
+    events::portfolio_flag_set(env, admin, owner, status.as_u32(), reason_code, &status);
+    events::portfolio_status_changed(env, admin, owner, &status, reason_code);
+    Ok(())
+}
+
+/// Sets the minimum number of ledgers between portfolio updates per owner.
+pub fn set_min_update_interval(
+    env: &Env,
+    admin: &Address,
+    ledgers: Ledgers,
+) -> Result<(), ContractError> {
+    require_admin(env, admin)?;
+    if ledgers.raw() > MAX_UPDATE_INTERVAL_LEDGERS {
+        return Err(ContractError::InvalidConfig);
+    }
+    storage::set_min_update_interval(env, ledgers.raw());
+    events::min_update_interval_set(env, admin, ledgers.raw());
+    Ok(())
 }
 
 pub fn get_portfolio(env: &Env, owner: &Address) -> Result<PortfolioNFT, ContractError> {

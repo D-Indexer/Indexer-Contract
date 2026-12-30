@@ -1106,6 +1106,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "indexer-contract-fuzz"
+version = "0.0.0"
+dependencies = [
+ "indexer-contract",
+ "libfuzzer-sys",
+ "soroban-sdk",
+]
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -63,6 +63,9 @@ cargo-check:
 clippy:
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 
+kani-mutants:
+	./scripts/kani-seeded-mutants.sh
+
 test:
 	cargo test --workspace --locked
 
